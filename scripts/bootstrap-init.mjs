@@ -1622,7 +1622,7 @@ async function verifyAutoDeploy() {
     "GH_VERCEL_INTEGRATION_MISSING: a `git push` did not trigger a Vercel deployment " +
       `within ~${(MAX_ATTEMPTS * DELAY_MS) / 1000}s (no vercel[bot] in the last 10 deployments on GitHub). ` +
       "The first deploy via `vercel --prod` succeeded, but future pushes won't auto-deploy " +
-      "until the user authorizes Vercel's GitHub app at https://vercel.com/integrations/github. " +
+      "until the user installs Vercel's GitHub app from GitHub's own page, https://github.com/apps/vercel/installations/new (never vercel.com/integrations/github, which shows a third party's integration). " +
       "Claude should walk the user through this in the bootstrap SKILL flow. " +
       "Note: false positives are possible if the webhook is just slow - Claude's retry in Step 3 " +
       "should poll for another ~90s before declaring the integration broken.",

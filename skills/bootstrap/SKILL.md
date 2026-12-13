@@ -351,11 +351,13 @@ This is an authorization **in a browser** - you cannot automate it. Display to t
 > ⚠️ One small thing to sort out: your Vercel account does not have (or not fully) access to your GitHub repos, so your future `git push`es will not deploy automatically. Once fixed, it holds for all your future projects.
 >
 > **If you have never connected Vercel to GitHub:**
-> 1. Go to **https://vercel.com/integrations/github**
-> 2. Click **Add GitHub Account**, authorize access
+> 1. Go to **https://github.com/apps/vercel/installations/new** (GitHub's own page that installs Vercel's application)
+> 2. If GitHub asks where to install it, choose the account your repositories are created in
 > 3. Select **All repositories** (recommended: you will never have to come back to this)
-> 4. Confirm the install
+> 4. Click **Install** (GitHub may ask for your password again, that is normal); if you are then brought back to Vercel, accept what it offers
 >
+**Never send the user to `vercel.com/integrations/github`**, even from memory: that address shows a third party's integration, which Vercel itself marks as unreviewed and which asks for access to the account's environment variables. A user who says they already authorized it removes it in Vercel: **Integrations**, then **Manage** next to that integration.
+
 > **If Vercel is already linked to your GitHub** (you log into Vercel with GitHub, for example): it is probably the list of authorized repos that does not contain the new one. In GitHub:
 > 1. Go to **https://github.com/settings/installations**
 > 2. **Vercel** row → click **Configure**
@@ -800,7 +802,7 @@ It prints one JSON object (`state`, `url`, `inspectorUrl`) and exits with its ve
 
 - **0 (`READY`)** → ✅ Continue calmly to 8c.
 - **1 (`ERROR`, `CANCELED`, or no deployment for this commit)** → ❌ **Do NOT move on to 8c**. The prod deployment is broken, or the GitHub-to-Vercel integration did not register it. Procedure:
-  1. Open `inspectorUrl` (the Vercel build page) and read the build logs: `vercel inspect --logs <inspectorUrl>`. No deployment at all for this commit: the integration is not responding; mention in Part 2 that the user must reactivate it at https://vercel.com/integrations/github, and deploy with `vercel --prod` as a fallback (the guardrail asks the user to confirm).
+  1. Open `inspectorUrl` (the Vercel build page) and read the build logs: `vercel inspect --logs <inspectorUrl>`. No deployment at all for this commit: the integration is not responding; mention in Part 2 that the user must reactivate it from GitHub's own page, https://github.com/apps/vercel/installations/new (or, when Vercel's application is already installed, give it this repository at https://github.com/settings/installations), and deploy with `vercel --prod` as a fallback (the guardrail asks the user to confirm).
   2. Identify the exact error (TS error, prerender error on a client page, missing env var, etc.).
   3. Fix the cause in the code (for example: wrap `useSearchParams` in a `<Suspense>`, fix a type, add a missing env var via `_push-env-vars`).
   4. `git add <the files you fixed> && git commit -m "fix: <description>" && git push` (stage by name; the push asks the user to confirm, which is expected)
@@ -902,7 +904,7 @@ For the actions that remain (genuinely manual), give **step-by-step** instructio
 **If GitHub-to-Vercel auto-deploy was not fixed at Step 3:**
 
 > **6. Enable the GitHub-to-Vercel auto-deploy**
-> Your future `git push`es will not deploy automatically. Go to https://vercel.com/integrations/github, authorize Vercel to access your repositories, then confirm. Once done, any `git push` will trigger a deploy.
+> Your future `git push`es will not deploy automatically. Go to https://github.com/apps/vercel/installations/new, choose your account, select your repositories, then click Install. Once done, any `git push` will trigger a deploy.
 
 **If the core was chosen at Step 4, include:**
 

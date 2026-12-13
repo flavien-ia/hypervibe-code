@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.4.40 (13 décembre 2026)
+
+### Sécurité
+- **La page qui installe l'application de Vercel chez GitHub** : `/start` et `/bootstrap` vous envoyaient sur une adresse de Vercel qui affiche aujourd'hui l'intégration d'un tiers, que Vercel signale lui-même comme non vérifiée. Ils vous envoient désormais sur la page de GitHub qui installe la vraie application de Vercel.
+- **Si vous avez suivi l'ancienne adresse** : ouvrez Vercel, menu « Integrations », et retirez par « Manage » une intégration appelée « github » que vous n'auriez pas choisie. L'application « Vercel » installée dans GitHub, elle, est la bonne.
+
 ## v3.4.39 (6 décembre 2026)
 
 ### Améliorations

@@ -37,7 +37,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const INSTALL_URL = "https://vercel.com/integrations/github";
+// GitHub's own page that installs Vercel's application. Never vercel.com/integrations/github: that
+// address is a listing of Vercel's marketplace, which anybody can publish under that name; on
+// 13/12/2026 it showed a third party's integration, marked by Vercel as an unreviewed community
+// integration, which asked for access to the account's environment variables.
+export const INSTALL_URL = "https://github.com/apps/vercel/installations/new";
 
 /** The API's base: Vercel's, or a recette's fake on the loopback (never anything else). */
 export function apiBase(env = process.env) {

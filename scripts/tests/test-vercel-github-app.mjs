@@ -100,7 +100,7 @@ try {
 
   reply = { status: 200, body: [ns({ slug: "quelqu-un-d-autre" })] };
   r = await run(["--account", "atelier"]);
-  check("missing: Vercel's page that installs it", r.json?.status === "missing" && r.json.installUrl === INSTALL_URL, r.out);
+  check("missing: GitHub's own page that installs it, never a listing of Vercel's marketplace", r.json?.status === "missing" && r.json.installUrl === INSTALL_URL && INSTALL_URL === "https://github.com/apps/vercel/installations/new" && !/vercel\.com\/integrations/.test(INSTALL_URL), r.out);
 
   for (const [status, body, label] of [
     [401, { error: { code: "forbidden" } }, "a key Vercel refuses"],

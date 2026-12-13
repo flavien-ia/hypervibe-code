@@ -525,16 +525,18 @@ It reads, without changing anything, what Vercel says of its application on the 
 - `installed` → ✅ **Vercel's GitHub application: installed, all repositories**. Nothing to say.
 - `missing` → ⚠️ not installed on this account. It is an authorization in the browser: guide it, never do it in the user's place. Open the page:
   ```bash
-  node "${CLAUDE_SKILL_DIR}/../../scripts/open-url.mjs" "https://vercel.com/integrations/github"
+  node "${CLAUDE_SKILL_DIR}/../../scripts/open-url.mjs" "https://github.com/apps/vercel/installations/new"
   ```
   > One more thing, so that your future `git push`es put your site online by themselves: Vercel needs its application on your GitHub account.
-  > 1. On the page that just opened, click **Add GitHub Account** and authorize access
+  > 1. On the page that just opened (GitHub's own page for Vercel's application), choose your account if GitHub asks where to install it
   > 2. Choose **All repositories** (recommended: the projects you create later will be seen too)
-  > 3. Confirm the install
+  > 3. Click **Install** (GitHub may ask for your password again, that is normal); if you are then brought back to Vercel, accept what it offers
   >
   > ⚠️ Signing in to Vercel "with GitHub" is not enough: it is a sign-in, not the right to read your repositories.
   >
   > Tell me **"done"** when it is done.
+
+  **Never send the user to `vercel.com/integrations/github`**, even from memory: that address shows a third party's integration, which Vercel itself marks as unreviewed and which asks for access to the account's environment variables. A user who says they already authorized it removes it in Vercel: **Integrations**, then **Manage** next to that integration.
 - `restricted` → ⚠️ installed, but Vercel says its access is restricted: usually limited to **Only select repositories**, which does not see the projects created later (the sneakiest case: the user thinks everything is connected). Open `configureUrl` from the JSON (the installation's settings on GitHub):
   ```bash
   node "${CLAUDE_SKILL_DIR}/../../scripts/open-url.mjs" "<configureUrl>"
