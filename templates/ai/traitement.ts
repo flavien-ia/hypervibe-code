@@ -68,7 +68,7 @@ function extraireJson(texte: string): unknown {
 export async function traiterAvecIA(
   contenu: string,
   opts: { userId?: string | null } = {},
-): Promise<{ resultat: Resultat; coutUsd: number }> {
+): Promise<{ resultat: Resultat; cout: number; devise: string }> {
   const reponse = await appelerIA({
     usage: "traitement",
     userId: opts.userId ?? null,
@@ -89,5 +89,5 @@ export async function traiterAvecIA(
     );
   }
 
-  return { resultat: valide.data, coutUsd: reponse.coutUsd };
+  return { resultat: valide.data, cout: reponse.cout, devise: reponse.devise };
 }

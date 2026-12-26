@@ -24,7 +24,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const IGNORED_DIRS = new Set(["node_modules", ".next", "dist", "build", "out", ".turbo", ".vercel", ".git", "coverage", "public"]);
+// A hidden folder is never read (the walk below skips any name that starts with a dot): the
+// folders the hosts' own tools keep in a project are hidden ones, and need no name here.
+const IGNORED_DIRS = new Set(["node_modules", ".next", "dist", "build", "out", ".turbo", ".git", "coverage", "public"]);
 const SOURCE = /\.(tsx|jsx)$/;
 const MAX_FILES = 3000;
 
@@ -59,8 +61,9 @@ const blankComments = (text) =>
   text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/^[ \t]*\/\/.*$/gm, (m) => m.replace(/./g, " "));
 
 /** A file whose JSX is not a page for people: a PDF (react-pdf) or an image drawn by the server
- *  (next/og, satori). Its <Image> has no alternative to give, its layout no keyboard to serve. */
-const NOT_A_PAGE = /from\s+["'](@react-pdf\/renderer|next\/og|@vercel\/og|satori)["']/;
+ *  (next/og, satori, a host's own `@<scope>/og`). Its <Image> has no alternative to give, its
+ *  layout no keyboard to serve. */
+const NOT_A_PAGE = /from\s+["'](@react-pdf\/renderer|next\/og|@[a-z0-9-]+\/og|satori)["']/;
 
 /** Every opening tag of these names: {name, attrs, start, end, selfClosing}. */
 function openingTags(text, names) {
@@ -93,7 +96,32 @@ function innerOf(text, tag) {
   const srOnly = /sr-only|visually-hidden/.test(inner);
   const withoutTags = inner.replace(/<[^>]*>/g, " ");
   const expression = /\{[^}]*\}/.test(withoutTags.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, ""));
-  return { text: withoutTags.replace(/\{[^}]*\}/g, " ").replace(/\s+/g, " ").trim(), expression: expression || srOnly };
+  // An image inside gives the element its name by its text alternative (a logo in a link, the
+  // <Image> of next/image as much as <img>): `alt="..."` not empty, or an expression.
+  const alt = /<(?:img|Image)\b[^>]*?\balt\s*=\s*(?:"[^"]*\S[^"]*"|'[^']*\S[^']*'|\{[^}]*\S[^}]*\})/.test(inner);
+  return { text: withoutTags.replace(/\{[^}]*\}/g, " ").replace(/\s+/g, " ").trim(), expression: expression || srOnly || alt };
+}
+
+/** A trap field for spam robots (a honeypot): out of the keyboard's reach (tabIndex -1) AND hidden
+ *  from people on purpose, by aria-hidden on itself or on an element around it, by the autocomplete
+ *  turned off that goes with it, or by its name. Nobody is meant to fill it: it needs no label (seen
+ *  on 2026-11-11: four of eight "critical" findings were such fields). */
+function isTrapField(text, t) {
+  if (value(t.attrs, "tabIndex") !== "-1") return false;
+  if (/aria-hidden\s*=\s*(?:"true"|\{\s*true\s*\})|aria-hidden(?=[\s/>]|$)/.test(t.attrs)) return true;
+  if (/^off$/i.test(value(t.attrs, "autoComplete") ?? "")) return true;
+  if (/honey|trap|pi[eè]ge|^hp[-_]|bot[-_]?field/i.test(`${value(t.attrs, "name") ?? ""} ${value(t.attrs, "id") ?? ""} ${value(t.attrs, "className") ?? ""}`)) return true;
+  // An element around it hidden from assistive technologies: its opening tag before the field,
+  // and its closing tag after it.
+  const before = text.slice(0, t.start);
+  for (const m of before.matchAll(/<(\w+)\b[^>]*\baria-hidden\s*=\s*(?:"true"|\{\s*true\s*\})[^>]*>/g)) {
+    const name = m[1];
+    const between = before.slice(m.index + m[0].length);
+    const opened = (between.match(new RegExp(`<${name}(?=[\\s>])`, "g")) ?? []).length;
+    const closed = (between.match(new RegExp(`</${name}>`, "g")) ?? []).length;
+    if (closed <= opened) return true;
+  }
+  return false;
 }
 
 // ─── The rules on one file ───────────────────────────────────────────────────
@@ -171,6 +199,7 @@ export function scanFile(source, file, { focusClasses = new Set() } = {}) {
     if (["hidden", "submit", "button", "reset", "image"].includes(type) || named(t.attrs) || spreads(t.attrs)) continue;
     // Taken out of the page (display: none, a file field opened by a button): nobody reaches it.
     if (/(^|\s)hidden(\s|$)/.test(value(t.attrs, "className") || "")) continue;
+    if (isTrapField(text, t)) continue;
     const id = value(t.attrs, "id");
     if (id && labelled.has(id)) continue;
     if (labelRanges.some(([a, b]) => t.start > a && t.start < b)) continue;
@@ -363,9 +392,9 @@ const USAGE = `Usage: node a11y-audit.mjs scan [--dir <projet>]
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

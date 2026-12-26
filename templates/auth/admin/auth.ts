@@ -2,6 +2,7 @@ import NextAuth, { CredentialsSignin, type DefaultSession } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { verifyPassword, getAdminPasswordHash } from "~/lib/password";
 import { checkRateLimit } from "~/lib/rate-limit";
+import { accountKey, clientIp } from "~/lib/client-ip";
 
 // Module augmentation: NextAuth's default Session.User has `id?: string`. We
 // know `id` is always set (we set it in the jwt → session callbacks below),
@@ -16,9 +17,9 @@ declare module "next-auth" {
 
 /**
  * Too many sign-in attempts: from one address (at most 5 in 15 minutes, ~/lib/rate-limit), or on
- * the account from every address together (at most 20 in 15 minutes: a second count, which does
- * not depend on the address). A request that carries no address is counted on the account only,
- * never in a count shared by everyone, which five attempts of anyone would close for all.
+ * the account from every address together (a second count, which does not depend on the address).
+ * The address is read where this project's host gives it (~/lib/client-ip), never in a header's
+ * first value by habit: a visitor who writes that value starts a new count at each request.
  * Thrown by authorize(): Auth.js answers the sign-in form as it answers a wrong
  * password, with `code: "too_many_attempts"`, and the form says so. The limit lives
  * here and not in the API route: a 429 sent by the route broke next-auth's client
@@ -38,8 +39,9 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
         password: { label: "Password", type: "password" },
       },
       async authorize(credentials, request) {
-        const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-        const ip = forwarded === "" ? null : forwarded;
+        // Without an address (local development), only the count by account applies: no count
+        // shared by everyone, which five attempts of anyone would close for all.
+        const ip = clientIp(request.headers);
         if (ip && !checkRateLimit(`login:${ip}`).allowed) throw new TooManyAttempts();
 
         const username = credentials?.username as string | undefined;
@@ -49,13 +51,11 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
         // Always run the password verification (even on a username mismatch) so
         // the response time does not reveal whether the username was correct.
         const expectedUsername = process.env.ADMIN_USERNAME ?? "admin";
-        // The account's own count, whatever address asks: what stops its password being guessed
-        // from many addresses at once. Four counts of five, chosen by the address: twenty tries in
-        // 15 minutes, and one address fills only its own quarter. Only the one name that can sign
-        // in is counted.
-        let slot = 0;
-        for (const ch of ip ?? "") slot = (slot * 31 + ch.charCodeAt(0)) % 4;
-        if (username === expectedUsername && !checkRateLimit(`login:account:admin:${slot}`).allowed) throw new TooManyAttempts();
+        // The account's own count, whatever address asks: what stops its password being
+        // guessed from many addresses at once. Only the one name that can sign in is counted.
+        if (username === expectedUsername && !checkRateLimit(accountKey(request.headers, "login:account:", "admin")).allowed) {
+          throw new TooManyAttempts();
+        }
         const hash = getAdminPasswordHash();
         const ok = await verifyPassword(password, hash);
         if (username !== expectedUsername || !ok) return null;

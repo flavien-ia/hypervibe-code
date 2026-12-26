@@ -13,33 +13,32 @@ Adds a task that runs automatically at a fixed time in your project. Ideal for s
 
 1. **Task description**: you describe in one sentence what the task should do (e.g.: *"send a weekly SEO report by email"*, *"reset user quotas at midnight"*).
 
-2. **When to run it**: you specify the schedule in natural language (*"every day at 9am"*, *"every Monday morning"*, *"every hour"*). Hypervibe converts it into a UTC cron expression.
+2. **When to run it**: you specify the schedule in natural language (*"every day at 9am"*, *"every Monday morning"*, *"every hour"*). Hypervibe Code translates it for the clock, timezone included.
 
-3. **Short name**: you give a kebab-case name for the task (`rapport-hebdo`, `sync-clients`, `nettoyage`).
+3. **Short name**: you give a short name for the task, in lowercase with dashes (`rapport-hebdo`, `sync-clients`, `nettoyage`).
 
 4. **Automatic clock choice**: Hypervibe decides for itself which clock to use (you have no choice to make):
-  - **Your shared clock** (the default, for virtually everything): a single mechanism that serves **all** your projects. Precise to the minute, and zero extra cost no matter how many tasks you add. It is the same clock that already handles your database backups and your quota watch.
-  - **Dedicated Cloudflare Worker** (rare): only when the task needs its own isolated resources on Cloudflare (its own R2, KV or D1 space, or a secret that must not be shared with your other projects).
-  - **GitHub Action** (fallback): used only when Cloudflare is not set up on your computer. Free on a public repository, and within GitHub's 2,000 free minutes a month on a private one (each run counts at least one minute), but with **a possible 30-60 min delay**.
+  - **Your shared clock** (the default, for virtually everything): a single mechanism that serves **all** your projects. Precise to the minute. On the default stack it costs nothing more, however many tasks you add; on a stack paid by use, count a few cents a month, and Hypervibe warns you before accepting a task that would keep your database awake. It is the same clock that already handles your database backups and your quota watch.
+  - **The schedule of your project's own repository** (fallback): used only when no shared clock is set up on your computer. The forge that keeps your code (GitHub, by default) runs the task itself, from the project's repository. Free on a public repository; on a private one, each run counts at least one minute of the monthly automation allowance. A run can start **late at busy times** (up to an hour).
 
-5. **Automatic configuration**: Hypervibe scaffolds everything, the protected endpoint `/api/cron/<name>` on the Next.js side, the `CRON_SECRET` key (generated if missing), the registration of the schedule on the chosen clock (and the GitHub secrets if the GitHub clock is used).
+5. **Automatic configuration**: Hypervibe sets everything up, the protected address `/api/cron/<name>` on the Next.js side, the `CRON_SECRET` key (generated if missing), the registration of the schedule on the chosen clock (and, on the repository's schedule, the key put in the repository's secrets, then the task published). Before telling you the task is in place, Hypervibe runs it once and follows that run to its end.
 
-6. **Recap**: Hypervibe explains in one sentence **which clock was chosen and why** (for example: *"I put it on your shared clock: precise to the minute, it serves all your projects at zero extra cost"*).
+6. **Recap**: Hypervibe explains in one sentence **which clock was chosen and why** (for example: *"I put it on your shared clock: precise to the minute, it serves all your projects"*).
 
 7. **Up to you to code the logic**: the task is in place but does nothing yet. Hypervibe has prepared the file where you (or Claude) will write what it should run.
 
 ## What it creates for you
 
 - A **protected route** `/api/cron/<name>` on the Next.js side (with `CRON_SECRET` verification)
-- The task **registered on the right clock** (your shared clock by default; dedicated Worker or GitHub Action when justified)
-- On the shared clock: the schedule saved in a small **versioned registry** on your computer (every change is recorded, you can always see what changed and when)
-- The `CRON_SECRET` key in `.env` + Vercel
+- The task **registered on the right clock** (your shared clock by default; the schedule of the project's repository when no shared clock is set up)
+- On the shared clock: the schedule kept by the clock itself, read back at its provider before the task is said registered
+- The `CRON_SECRET` key in `.env` and on your hosting
 - An update to `CLAUDE.md` with the task recap
 
 ## Prerequisites
 
-- The project must be Next.js deployed on Vercel (typically via `/bootstrap`)
-- For the shared clock (and dedicated Workers): Cloudflare connected to your computer (`/start` handles it). If Cloudflare is not available, Hypervibe automatically switches to GitHub Action.
+- The project must be a Next.js app put online by Hypervibe (typically via `/bootstrap`)
+- For the shared clock: your clock set up (`/start-hypervibe-code` handles it). Without one, Hypervibe automatically uses the schedule of the project's repository (the project must then be at its forge: `/bootstrap` handles it).
 
 ## Tips
 
@@ -49,14 +48,15 @@ Once the task is in place, simply tell Hypervibe:
 - *"show me the latest triggers"*, history
 - *"change the schedule to 10am"*, cron modification
 - *"delete this task"*, full deletion
+- *"move this task to my shared clock"*, once your clock is set up, for a task the project's repository runs
 
 You have **nothing** to type in a terminal.
 {{/callout}}
 
 {{callout:info|One clock for everything}}
-Behind the scenes, all your projects share **a single clock** (a mutualized Cloudflare mechanism called `hypervibe-jobs`). It handles your scheduled tasks, your database backups and your quota watch, ticks every minute, and consumes a single Cloudflare cron slot in total, whether you have 1 task or 50 spread across 10 projects. Its schedule list is versioned (git) on your computer, so every change leaves a trace. A dedicated clock is created only when a task really needs its own isolated resources.
+Behind the scenes, all your projects share **a single clock**, on the provider you chose for it. It handles your scheduled tasks, your database backups and your quota watch, whether you have 1 task or 50 spread across 10 projects. It keeps the list of its tasks itself, and Hypervibe reads it back at its provider before saying a task is registered.
 {{/callout}}
 
 {{callout:warning|Bad candidate for /add-cron}}
-If your need requires a **continuous process** (24/7), **persistent in-memory state** between runs, or takes **more than 60 seconds** per run, you should run `/add-automation` instead (not `/add-cron`). Hypervibe detects this case and redirects you automatically.
+A scheduled task runs inside your site: it must finish within the time your host allows. Longer work gets cut: your app records what is to be done, and the task handles a few at each pass. A program that never stops (a permanent connection, 24/7) is not a scheduled task, and Hypervibe does not build one. If an event should start the work, rather than a time, run `/add-automation`.
 {{/callout}}

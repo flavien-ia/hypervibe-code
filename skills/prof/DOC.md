@@ -1,6 +1,6 @@
 # /prof
 
-Explains to you in plain language how Hypervibe works and what each technical building block is for. With everyday analogies and as many questions as you want, so you can become self-sufficient without having to be a developer.
+Explains to you in plain language how Hypervibe Code works and what each technical building block is for. With everyday analogies and as many questions as you want, so you can become self-sufficient without having to be a developer.
 
 ## When to use it
 
@@ -30,7 +30,7 @@ If you say "everything" or "start from the beginning", it goes through the 8 top
 
 Nothing on your computer, it's a purely conversational session. But by the end, you understand:
 - What a "web app" is and how it's built
-- What GitHub, Vercel, Neon, and the other services do
+- What the forge, the host, the database and the other services do (by default GitHub, Vercel, Neon)
 - Why Hypervibe makes this or that technical choice
 - How to go about evolving your app
 

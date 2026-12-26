@@ -8,9 +8,9 @@ Enables **Google Analytics** on your site, with an **RGPD-compliant cookie banne
 - You want to **comply with the RGPD** without having to configure everything by hand
 - You want to receive a **regular email report** (weekly or monthly) with your statistics
 
-## How it goes
+## How it works
 
-1. **Check**: if GA4 is already in place, Hypervibe offers you a menu (switch GA property, reinstall the cookie banner, set up an email report, etc.).
+1. **Check**: if GA4 is already in place, Hypervibe Code offers you a menu (switch GA property, reinstall the cookie banner, set up an email report, etc.).
 
 2. **Domain advice**: if you are still on a Vercel URL, Hypervibe recommends connecting your real domain first (`/add-domain`). You can still continue with the Vercel URL and update the web data stream on the GA4 side later.
 

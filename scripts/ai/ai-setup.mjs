@@ -4,20 +4,28 @@
  *
  *   node ai-setup.mjs modeles --gamme eco
  *   node ai-setup.mjs estimer --gamme eco --profil chat --par-jour 50
- *   node ai-setup.mjs cle --nom mon-projet --plafond 10 [--reset-quotidien]
+ *   node ai-setup.mjs cle --nom mon-projet --plafond 10 [--reset-quotidien] [--projet <dossier>] [--local]
  *   node ai-setup.mjs cles
  *   node ai-setup.mjs revoquer --hash <hash>
+ *
+ * `cle` pose la clé dans le .env du dossier `--projet` et chez l'hébergeur de son site ;
+ * avec `--local`, dans le .env de ce dossier seulement, jamais chez un hébergeur.
  *
  * Sort du JSON sur stdout (la skill le lit), et rien d'autre : les messages
  * destinés à l'humain passent par la skill, pas par ce script.
  *
- * Codes de sortie : 0 succès, 1 erreur d'usage, 2 coffre verrouillé,
- * 3 catalogue ou API OpenRouter injoignable.
+ * Codes de sortie : 0 succès, 1 erreur d'usage, 2 le coffre (`raison` dit
+ * lequel : `coffre-verrouille`, `cle-absente`, ou `coffre-illisible` quand sa
+ * réponse n'est ni une clé ni une absence), 3 catalogue ou API OpenRouter
+ * injoignable, 7 geste de l'administrateur (`cle`, `cles` et `revoquer` dans le
+ * harnais du collaborateur, qui ne tient pas la clé de gestion).
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { dotenvLine } from "../_env-line.mjs";
 import {
   candidats,
   creerCleProjet,
@@ -30,6 +38,19 @@ import {
 
 const ICI = path.dirname(fileURLToPath(import.meta.url));
 const VAULT = path.join(ICI, "..", "vault", "vault.mjs");
+
+/** Le harnais qui porte ce script (le même fichier dans les trois). Celui du
+ *  collaborateur ne tient jamais la clé de gestion : c'est celle de
+ *  l'organisation, dans l'espace de son administrateur (revue finale 4.17). */
+const HARNAIS = (() => {
+  try {
+    return String(JSON.parse(readFileSync(path.join(ICI, "..", "..", ".claude-plugin", "plugin.json"), "utf8")).name ?? "");
+  } catch {
+    return "";
+  }
+})();
+/** Ce qui lit la clé de gestion : des gestes de l'administrateur, en équipe. */
+const GESTES_DE_LA_CLE_DE_GESTION = ["cle", "cles", "revoquer"];
 
 const args = process.argv.slice(2);
 const commande = args[0];
@@ -85,19 +106,73 @@ function cleGestion() {
         2,
       );
     }
+    // Absente, seulement quand le coffre l'a dit : l'élément (4) ou son champ (5).
+    if (code === 4 || code === 5) {
+      sortir(
+        {
+          ok: false,
+          raison: "cle-absente",
+          message:
+            "Aucune clé de management OpenRouter dans le coffre (item OPENROUTER, champ management_key).",
+        },
+        2,
+      );
+    }
+    // Toute autre réponse (une erreur du coffre, un coffre qui ne sait pas lire,
+    // aucun module de coffre) n'est pas une absence : la mise en place rangerait
+    // une seconde clé de gestion par-dessus la première, qui resterait valide
+    // chez le fournisseur sans que personne ne la retire (revue finale 4.8).
+    const dit = String(e.stderr ?? "").trim().split("\n")[0].slice(0, 200);
     sortir(
       {
         ok: false,
-        raison: "cle-absente",
-        message:
-          "Aucune clé de management OpenRouter dans le coffre (item OPENROUTER, champ management_key).",
+        raison: "coffre-illisible",
+        code: code ?? null,
+        message: `Le coffre n'a pas pu être lu (code ${code ?? "inconnu"}${dit ? ` : ${dit}` : ""}) : ce n'est pas une clé absente, rien n'a été créé. Ne refaites pas la mise en place : réglez ce que dit le coffre, puis relancez.`,
       },
       2,
     );
   }
 }
 
+/** Une ligne du .env d'un dossier, écrite comme la partie locale de
+ *  push-env-vars.mjs : la ligne de même nom remplacée, les autres gardées, la
+ *  valeur écrite comme le chargeur du site la relira (_env-line.mjs), le .env
+ *  ignoré par git. Rend le journal, jamais la valeur. */
+function ecrireLocal(dossier, nom, valeur) {
+  const fichier = path.join(dossier, ".env");
+  const ligne = dotenvLine(nom, valeur);
+  const avant = existsSync(fichier) ? readFileSync(fichier, "utf8") : "";
+  const gardees = avant.split("\n").filter((l) => {
+    const m = l.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
+    return !m || m[1] !== nom;
+  });
+  while (gardees.length > 0 && gardees[gardees.length - 1].trim() === "") gardees.pop();
+  gardees.push(ligne);
+  writeFileSync(fichier, gardees.join("\n") + "\n");
+  const journal = ["[env] Updated .env (1 var)"];
+  const ignore = path.join(dossier, ".gitignore");
+  const gi = existsSync(ignore) ? readFileSync(ignore, "utf8") : "";
+  if (!gi.split("\n").some((l) => l.trim() === ".env")) {
+    writeFileSync(ignore, gi + (gi.length === 0 || gi.endsWith("\n") ? "" : "\n") + ".env\n");
+    journal.push("[env] Added .env to .gitignore");
+  }
+  return journal;
+}
+
 async function principal() {
+  // Le collaborateur sous l'un de ses trois noms (Hypervibe Code Enterprise depuis la 3.5.0, celui de la 2.5.0, le plus ancien).
+  if (/^hypervibe-(?:code-enterprise|enterprise|team)-collab$/.test(HARNAIS) && GESTES_DE_LA_CLE_DE_GESTION.includes(commande)) {
+    sortir(
+      {
+        ok: false,
+        raison: "geste-administrateur",
+        message:
+          "Créer, lister ou révoquer une clé d'IA est un geste de l'administrateur de l'organisation, qui tient sa clé de gestion : ce poste ne la tient pas, et rien n'a été fait. La clé du projet vient de l'administrateur (/add-ai-to-project), puis de /pull-project-secrets.",
+      },
+      7,
+    );
+  }
   switch (commande) {
     case "modeles": {
       const gamme = opt("gamme", "eco");
@@ -167,12 +242,44 @@ async function principal() {
       });
 
       // La valeur ne SORT PAS de ce processus : le script la pose lui-même
-      // dans le .env du projet et sur Vercel, puis ne rend que de quoi en
+      // dans le .env du projet et chez son hébergeur, puis ne rend que de quoi en
       // parler. Aucun appelant n'a besoin de la voir, donc aucun appelant ne
       // peut la divulguer, y compris en plantant.
       // Sur l'entrée standard, jamais en argument : un argument se lit dans la liste des
       // processus par tout ce qui tourne sur la machine.
       const projet = opt("projet", process.cwd());
+      // `--local` : le .env de ce dossier seulement, jamais l'hébergeur. C'est la
+      // clé propre d'un programme à part : son dossier, apps/<agent>, n'a
+      // pas de site chez un hébergeur, mais la poussée y lisait le manifeste du
+      // dépôt en remontant jusqu'à sa racine, trouvait celui du SITE, et la clé
+      // de l'agent y remplaçait la sienne, en production (revue finale 4.1).
+      if (drapeau("local")) {
+        let journal;
+        try {
+          journal = ecrireLocal(projet, "OPENROUTER_API_KEY", creee.valeur);
+        } catch {
+          sortir({
+            ok: false,
+            hash: creee.hash,
+            plafondUsd: creee.plafondUsd,
+            nom: etiquette,
+            installeeDans: projet,
+            local: true,
+            journal: [],
+            message:
+              "La clé est créée mais n'a pas pu être écrite dans le projet. Elle est visible sur openrouter.ai/settings/keys : révoquez-la et relancez plutôt que de la récupérer à la main.",
+          });
+        }
+        sortir({
+          ok: true,
+          hash: creee.hash,
+          plafondUsd: creee.plafondUsd,
+          nom: etiquette,
+          installeeDans: projet,
+          local: true,
+          journal,
+        });
+      }
       const pousse = spawnSync(
         process.execPath,
         [path.join(ICI, "..", "push-env-vars.mjs"), "--stdin"],

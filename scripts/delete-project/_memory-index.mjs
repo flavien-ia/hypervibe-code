@@ -3,7 +3,7 @@
 //
 // The deletion removes the memory FILES whose name carries the project. The
 // index used to be trimmed by another rule, every line that mentioned the
-// project, and the two diverged both ways (outside review, 3.1.7): a line of
+// project, and the two diverged both ways (3.1.7): a line of
 // another subject that cited the project in passing was removed, and a file
 // kept for review lost its line. One rule now: an index line goes when its
 // link points to a file that was actually deleted in this run.

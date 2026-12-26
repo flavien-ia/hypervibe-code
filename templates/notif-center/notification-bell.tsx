@@ -52,7 +52,7 @@ export function NotificationBell() {
   }, [utils]);
 
   // Pastille : filet de sécurité toutes les 5 min. Ne JAMAIS redescendre sous
-  // 300 s : un poll plus court garde la base Neon éveillée en continu pour
+  // 300 s : un poll plus court garde la base éveillée en continu pour
   // chaque onglet actif (elle ne s'autosuspend qu'après 5 min sans requête).
   // Le retour sur l'onglet est déjà couvert par refetchOnWindowFocus (défaut
   // TanStack Query), et le temps réel par le push ci-dessus quand il existe.

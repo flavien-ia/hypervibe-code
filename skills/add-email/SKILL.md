@@ -1,18 +1,14 @@
 ---
 name: add-email
-description: Add transactional email support (Brevo or Resend) to an existing T3 project. The skill auto-detects which provider to use based on env vars - no question asked when the choice is unambiguous. Can be called by /bootstrap or standalone.
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+description: "Add transactional email to an existing T3 project: the sender chosen by one rule (proposed, never taken in silence), the code, a key of the project's own, and an address at the project's domain through the facades. Called by /bootstrap or standalone."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
-# Add Email - Brevo or Resend
+# Add Email - The project's sender
 
-Adds transactional email support to the current project. **Supports two providers** (Resend and Brevo) with a single unified flow: the skill decides which one to install based on the user's existing API keys, without asking when the choice is unambiguous.
+Adds transactional email to the current project. The sender (any provider this harness ships a module for) is chosen by one rule, the email facade's: the one the project already holds, else the organisation's choice, else a proposal with its reason that the user confirms. Everything goes through the facades (`scripts/email/email.mjs` for the sender, `scripts/dns/dns.mjs` for the domain's zone), which read their keys from the vault themselves.
 
-The deterministic core (SDK install, `mail.ts` + contact tRPC router scaffolding, `root.ts` patching, env var push) is handled by `scripts/setup-email.mjs --provider <resend|brevo>`. This SKILL takes care of: provider selection, prereqs validation, re-config detection, the project's own sending key (`scripts/email-key.mjs`), post-install steps (domain config, contact page, RGPD update), and the final summary.
-
-**A project never holds the account's key** (3.4.16). The key of the whole email account (Resend or Brevo) stays in the vault, for the harness's gestures on the account itself: a sending domain and its records, the senders, the quotas, and the projects' keys. Each project gets a sending key of its own (Step 2b): one `.env` seen on a screen (a filmed training), one repository or hosting that leaks, and only that project's sending is exposed, never the whole account (its domains, its contacts, every other project).
-
-**At Brevo, the project's key is a sending application** (3.4.34): an application of the Brevo account made by the plugin through Brevo's API, that can only send transactional emails (it opens neither the contacts, nor the campaigns, nor the account). The project holds its client id and its secret (`BREVO_CLIENT_ID`, `BREVO_CLIENT_SECRET`), and its `mail.ts` asks Brevo for a token of an hour with them. Until 3.4.33 the person made a key by hand in Brevo's console (`BREVO_API_KEY`), which opens the whole account: such a project is offered the move to its own application at Step 0, without a break in its emails. Two limits of Brevo, to say when they matter: a token already given keeps working up to an hour after the application is deleted or its secret renewed, and Brevo's applications route is not in its published reference (when it refuses, Step 2b falls back on the key made by hand, so that nothing blocks the user).
+The deterministic core (the sender's package, `mail.ts` and the contact tRPC router from the sender's module, `root.ts` patched, the sender's variables pushed) is `scripts/setup-email.mjs --provider <p>`. This skill takes care of: the choice, the prerequisites, re-configuration, **the project's own key** (decision D1: never the account's key in a project), the address at the domain, the contact page, the privacy policy and the summary.
 
 ## Communication
 - Detect the user's language from the conversation (the user's own messages, anywhere in the session - not just this invocation: a bare slash command like `/bootstrap` carries no language signal by itself). If nothing in the conversation gives a signal, fall back to the OS locale (`node -e "console.log(Intl.DateTimeFormat().resolvedOptions().locale)"`) before defaulting to English. ALWAYS reply in that language for every user-facing message: questions, progress, confirmations, summaries, errors - including any example text quoted in this skill, which is illustrative and must be translated, never sent verbatim.
@@ -21,6 +17,11 @@ The deterministic core (SDK install, `mail.ts` + contact tRPC router scaffolding
 - Show progress as a short natural-language checklist (in-progress and done states).
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -34,173 +35,107 @@ This skill pulls content in from outside (documentation, an API response, a web 
 
 ## Preflight - vault unlocked
 
-This skill reads the email key (Resend/Brevo) from the vault, so first make sure it is unlocked (follow **`_ensure-vault`**): `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" status` then if `locked`/`expired`, run `launch.mjs unlock` (window; the vault then stays open 12 hours, and locks itself again); if the vault does not exist yet, delegate to `_add-keyring`.
+The facades read the sender's account key from the vault, so first make sure it is unlocked: follow **`_ensure-vault`**.
 
 ---
 
-## Step 0 - Preflight: is a provider already configured in THIS project?
+## Step 0 - Which sender, for THIS project?
 
-**First of all**, invoke `_check-deps email` to detect the project state:
-
-```bash
-result=$(node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" email)
-email_ok=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).email.ok)")
-email_provider=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).email.provider || 'none')")
-```
-
-### If `email_ok = true` then silent re-configuration mode (Resend or Brevo)
-
-The project already has a provider installed (`$email_provider` is in {`resend`, `brevo`}). **Stay on that provider** (no question, no automatic switch). Do NOT run `setup-email.mjs` (the script refuses to overwrite existing `mail.ts` + `contact.ts`).
-
-**First, which key the project holds.** The script compares, in its own process, the project's key with the account's key in the vault, and never prints a key (exit 2/3: open the vault first, then run it again):
+Invoke `_detect-project-root` to get `PROJECT_NAME`, `WEB_DIR`, `IS_NEXTJS`. Abort if `IS_NEXTJS=no`. Then:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" status --project-dir "<WEB_DIR>"
+EMAIL="${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs"
+node "$EMAIL" which --project-dir "<WEB_DIR>"
 ```
 
-- `holds: "own"` → the project holds its own key (at Brevo, its own sending application): nothing to do on it, go to the menu.
-- `holds: "account"` → the project holds the key of the WHOLE email account (projects set up before 3.4.16): anyone who sees its `.env` (a screen share, a filmed training), a repository or a hosting that leaks, opens the whole account. Say it plainly, and propose before the menu to give the project its own key (recommended):
-  - Resend: `node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" mint --project-dir "<WEB_DIR>" --name "<PROJECT_NAME>" --replace`. The project's key, limited to sending, replaces the account's in `.env` and at the hosting; the site uses it from its next deployment (offer to deploy), and keeps sending with the account's key until then;
-  - Brevo: the move of `holds: "legacy"` below (the project's own sending application, its `mail.ts`, a deployment, then the old variable taken away), followed by the renewal of the account's key said next.
-  Then say it once: *"Once each of your projects holds its own key (re-run `/add-email` in each one), renew the account's key at <Resend: API Keys / Brevo: SMTP & API, API keys>, then store the new one in your vault (`launch.mjs add --name <RESEND|BREVO>`), and have `/quotas` register its alert again (the shared clock keeps a copy of the account's key to send it): the old copies of the account's key (in `.env` files, at the hosting, in recordings) then stop working."* Renewing it is the user's gesture at the provider, never done for them.
-- `holds: "legacy"` (Brevo, 3.4.34) → the project still holds `BREVO_API_KEY`, a key a person made for it in Brevo's console, which may open the whole Brevo account, while the project can now hold a sending application that can only send. Say it plainly, and propose the move (recommended). It goes in this order, so that the site never stops sending:
-  1. Unless `ownAlready: true` (the project's application is already there, beside the old key): its sending application, made and written to `.env` and the hosting, `BREVO_API_KEY` left where it is for now:
-     ```bash
-     node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" mint --project-dir "<WEB_DIR>" --name "<PROJECT_NAME>" --replace
-     ```
-     Exit 7: Brevo did not make the application this time. The project keeps the key it holds, nothing else changes: say it in one sentence, and go to the menu (a later `/add-email` offers the move again).
-  2. The mail layer that uses it: Brevo's `src/server/mail.ts` replaces the project's whole. Read the project's copy first: when it holds code the plugin did not write (anything beyond `sendMail`, `escapeForBrevo`, the refusal of local links and their helpers), say what would be lost and ask before replacing. Then:
-     ```bash
-     node "${CLAUDE_SKILL_DIR}/../../scripts/setup-email.mjs" --provider brevo --name "<PROJECT_NAME>" --web-dir "<WEB_DIR>" --mail-only
-     cd "<WEB_DIR>" && pnpm tsc --noEmit && pnpm lint
-     ```
-     The new layer reads `BREVO_CLIENT_ID` and `BREVO_CLIENT_SECRET` first, and `BREVO_API_KEY` only when the two are missing: it works with both, before and after the move. `@getbrevo/brevo` is no longer used by it and may stay in `package.json`.
-  3. The site deployed with both, and that deployment followed to its end: commit `src/server/mail.ts` by its name, ask the user before pushing (a push publishes), push, then wait for it:
-     ```bash
-     node "${CLAUDE_SKILL_DIR}/../../scripts/vercel/check-deploy.mjs" --project-dir "<WEB_DIR>" --sha "$(git -C "<WEB_DIR>" rev-parse HEAD)" --timeout 600
-     ```
-  4. Only once it is ready (exit 0): the old variable taken out of `.env` and of the hosting (a confirmed gesture, names only):
-     ```bash
-     node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" retire-legacy --project-dir "<WEB_DIR>"
-     ```
-  5. Then the user's gesture at Brevo, said plainly: the key made for the project is deleted in Brevo's console (SMTP & API, API keys: `toDeleteByHand` names it when the manifest recorded it). With `holds: "account"`, the account's key is renewed instead (`accountKey` in the answer), as said above.
+(With `--domain <domain>` when the user or the calling skill has already named the domain the project sends from.)
 
-  A push declined, or a deployment failed or timed out: nothing is taken out, `BREVO_API_KEY` stays until the next run (`ownAlready: true` then skips step 1).
-- `holds: "other"` → the project holds a key this harness did not make (made by hand, or an account key renewed since). Say so, and offer the same replacement (`--replace`): the user decides.
-- `holds: "none"` → a provider is installed but the project holds no key: Step 2b, then back here.
+- **`how: "project"`**: the project already sends through `provider` (its key's variable or its package is there). **Stay on it** (no question, no switch), and do NOT run `setup-email.mjs` (it refuses to overwrite `mail.ts` and `contact.ts`). Show the re-configuration menu below.
+- **`ambiguous: true`**: the project holds the keys of several senders (`candidates`) and nothing chooses between them: ask the user which one sends. Never pick one in silence.
+- **`how: "organisation"`**: a fresh install, with the sender the organisation chose (`provider`): say it in one line. Step 1. When the answer also carries `withDomain`, the stack proposes another sender (`withDomain.displayName`) for a project that has a domain of its own, and none is known for this one: ask it in the same line, plainly (*"Will this project send from an address at a domain of its own, such as contact@yourdomain.com?"*). Yes, with the domain: run `which` again with `--domain <that domain>` and read its answer as below. No, or not yet: the organisation's sender, Step 1.
+- **`provider: null`** with `proposed` and `organisation`: the stack names `organisation` as its sender, and proposes `proposed.provider` first for a project that has a domain of its own (`proposed.domain`, named or recorded in the project's manifest). Ask ONE question: `proposed.provider` first, marked recommended, with its `proposed.reason` in plain words; the organisation's sender as the other option, for whoever prefers it. Never take either in silence. Step 1 with the sender chosen. The proposed one keeps no test address and sends only from that domain once it is verified: Step 2 asks for the address at that domain, and Step 6 sets the domain up.
+- **`provider: null`** with `proposed` alone: a fresh install, nothing chosen yet. Propose `proposed.provider` with its `proposed.reason`, in plain words (for example: each project then gets a key of its own that can only send), and let the user confirm, or name another sender this harness ships (`node "$EMAIL" providers`; a sender with `proposal.only` is offered only in its own case, never here; a service that list does not name can be added as a module of the person's own, `/add-module`). Step 1 with the sender confirmed.
 
-Show a menu tailored to the provider:
+Store the sender in `PROVIDER` (and say it: "↳ Sender: **<displayName>** ✅").
 
-> ## 📬 ${email_provider === "resend" ? "Resend" : "Brevo"} is already set up on your project
+### The project already sends: which key does it hold?
+
+Before the menu below, the facade compares the key in the project's environment with the account's key in the vault, in its own process, and never prints either (decision 21):
+
+```bash
+node "$EMAIL" held-key --provider <PROVIDER> --project-dir "<WEB_DIR>"
+```
+
+- **`holds: "own"`**: the project holds its own key. Nothing to do on it: the menu.
+- **`holds: "account"`**: the project holds the key of the WHOLE sender account (a project set up before 3.4.16): anyone who reads its environment (a screen shared, a filmed training, a repository or a host that leaks) opens the whole account, its domains and every other project. Say it plainly, and propose, before the menu, to give the project its own key (recommended): **Step 3b**. Its key replaces the account's in `.env` and at the site's host; the site uses it from its next deployment and keeps sending with the account's key until then (offer to deploy it, as Step 3b says for a rotation). Then say it once: *"Once each of your projects holds its own key (re-run `/add-email` in each one), renew your account's key in the sender's dashboard: I then store the new one in your vault and put it back on the shared clock, which keeps a copy of the account's key to send your quota alerts. The old copies (in `.env` files, at the host, in recordings) then stop working."* Renewing it is the user's gesture at the sender, never done for them. Storing the new one: `node "$EMAIL" requirements --provider <PROVIDER>` gives its `item` and `field` (`launch.mjs add --lang <LANG> --name <item> --service "<displayName>" --fields "<field>:secret"`), then `node "${CLAUDE_SKILL_DIR}/../../scripts/clock/clock.mjs" refresh-secrets --machine` (the guardrail asks; its `put` names what it put, never a value).
+  When the answer carries `legacyVariable`, the move is the one `holds: "legacy"` describes below (the project's own key under its new variables, then the old variable taken away), followed by that renewal of the account's key.
+- **`holds: "legacy"`** (Hypervibe 3.5.0): the project still holds `legacyVariable`, a key of the earlier kind that a person made for it, and that may open the whole sender account, while this sender now gives each project a key of its own that can only send, under other variables (`variables`). Say it plainly, and propose the move (recommended). It goes in this order, so that the site never stops sending:
+  1. Unless `ownAlready: true` (the project's own key is already there, beside the old one): **Step 3b** makes and files the project's own key; `legacyVariable` stays where it is for now. Exit 6 there: the sender did not make it this time; the project keeps the key it holds, nothing else changes, and the menu.
+  2. The mail layer that uses it: the sender's `src/server/mail.ts` replaces the project's whole. Read the project's copy first: when it holds code the plugin did not write (anything beyond `sendMail`, the escaping function and their helpers), say what would be lost and ask before replacing. Then `node "$EMAIL" template mail --write --replace --provider <PROVIDER> --project-dir "<WEB_DIR>"`, and check it compiles (`cd "<WEB_DIR>" && pnpm tsc --noEmit && pnpm lint`).
+  3. The site deployed with both, and that deployment followed to its end: exactly as **"Revoking an older key, once the site runs with the new one"** below says (how the project goes online asked first, the user's yes for a push or a deployment), with the files of step 2 committed by their name.
+  4. Only once it is ready: the old variable taken out of `.env` and of the site's host, names only:
+
+     ```bash
+     node "${CLAUDE_SKILL_DIR}/../../scripts/push-env-vars.mjs" --remove <legacyVariable>
+     ```
+
+  5. Then the user's gesture at the sender, said plainly: the key made for the project is deleted in its dashboard (the setup sheet's `#project-key-manual` section says where: `node "$EMAIL" requirements --provider <PROVIDER>` gives the sheet); with `holds: "account"`, the account's key is renewed instead, as said above.
+
+  A deployment declined, failed or timed out: nothing is taken out, the old variable stays until the next run. The answer without `legacyVariable` (a sender whose key keeps one variable) has nothing of this.
+- **`holds: "other"`**: a key the project's manifest does not record. At a sender whose keys a person makes (`level: "dedicated"`), it is the key made for the project (Step 3b): nothing to do, the menu. Elsewhere, a key this harness did not make (made by hand, or an account key renewed since): say so, and offer the same replacement (Step 3b); the user decides.
+- **`holds: "none"`**: the sender is installed but the project holds no key: Step 3b, then back to the menu.
+- Exit 2/3: the vault closed again (`launch.mjs unlock`, then again). Exit 7: the account's key is not in the vault: Step 1 files it, then again.
+
+### The project already sends: re-configuration menu
+
+> ## 📬 <displayName> is already set up on your project
 >
 > What do you want to do?
 >
 > 1. **Change the sending address** (e.g. switch to `contact@yourdomain.com`)
 > 2. **Change the address where you receive messages** from the contact form
 > 3. **Create the `/contact` page** if it does not exist yet
-> 4. **Start over from scratch** (if the config is broken - first delete the current keys from `.env` AND the files `src/server/mail.ts` + `src/server/api/routers/contact.ts`)
+> 4. **Start over from scratch** (if the config is broken)
 > 5. **Something else** - tell me what you want
 
-Wait for the answer.
-
-**Depending on the answer**:
-
-| Choice | Resend action | Brevo action |
-|---|---|---|
-| 1 (change sender) | Jump to **Step 6** (domain config via `_dns-resend`). | Ask for the new `BREVO_SENDER_EMAIL`. If custom domain, invoke `_dns-brevo`. Then `_push-env-vars BREVO_SENDER_EMAIL=<email>` (and `BREVO_SENDER_NAME` if changed). Reminder: the sender must be verified in the Brevo dashboard (Settings then Senders & IPs). |
+| Choice | Action |
+|---|---|
+| 1 (change sender) | **Step 6**. |
 | 2 (change recipient) | Invoke `_create-contact-page` in "update recipient only" mode - run just its Step 2 (`CONTACT_RECIPIENT_EMAIL`) and skip creation if it already exists. |
 | 3 (create contact page) | Invoke `_create-contact-page` directly. |
-| 4 (start over) | For Resend: revoke the project's own key (`node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" revoke --project-dir "<WEB_DIR>" --id <its id, from status>`, a confirmation is asked) and delete `RESEND_API_KEY` from `.env`. For Brevo: delete the project's sending application the same way (`revoke --id <its id, from the "apps" of status>`: a token it gave keeps working up to an hour, say it) and delete `BREVO_CLIENT_ID` and `BREVO_CLIENT_SECRET` from `.env`; a `BREVO_API_KEY` made by hand is deleted from `.env` too, and the user deletes that key in Brevo's console (SMTP & API, API keys). In both cases: delete `src/server/mail.ts` + `src/server/api/routers/contact.ts`. Then go back to the normal **Step 1**. |
+| 4 (start over) | The project's own key is revoked first, through the facade (`node "$EMAIL" project-keys --project-dir "<WEB_DIR>"` lists those its manifest records; `node "$EMAIL" revoke-project-key <id> --project-dir "<WEB_DIR>"` revokes one, a confirmed gesture); a sender whose keys a person makes revokes it where its setup sheet says (`#project-key`). Then delete the key's variables from `.env` (`variables.projectKey` of the sender in `node "$EMAIL" providers`) and the files `src/server/mail.ts` + `src/server/api/routers/contact.ts`, and go back to **Step 1**. |
 | 5 (other) | Ask for clarification. Do not run the install flow by default. |
 
 **At the end**, jump straight to **Step 9** (summary).
 
-### If `email_ok = false` then fresh install, continue to Step 1
+---
+
+## Step 1 - The sender's account
+
+The facade makes the project's key with the account's key, and checks the domains with it. Read where it stands:
+
+```bash
+EMAIL="${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs"
+node "$EMAIL" status --provider <PROVIDER> --project-dir "<WEB_DIR>"
+```
+
+- Signed in: Step 2. When the answer also says `missing` (lines the account's key lacks for this sender, a key made before the sender joined the stack) with `refresh`, say it simply before anything else (*"Your <displayName> key lacks one permission for sending emails. I can add it: a sign-in page opens, you sign in, and I add it to the key you already have. Nothing changes in your vault."*), and on a yes run `node "${CLAUDE_SKILL_DIR}/../../<refresh.script>" <refresh.args>` in the foreground, with the longest timeout a command may have (10 minutes); then `status` again. Exit 2 or 3: the vault closed, open it and run it again. Exit 4: no such key in the vault, Step 1's procedure files one. Exit 1: say its `reason` in one line, and follow the `procedure` of the answer (the same lines, added by hand). Without `refresh`: the `procedure`, by hand.
+- A closed vault: open it (`_ensure-vault`), run it again.
+- No key in the vault: `node "$EMAIL" requirements --provider <PROVIDER>` describes it (`secrets`: its vault `item`, its `field`, the `rights` it needs, the dashboard `page` and the setup sheet's `procedure`). Guide the user through that section of the setup sheet, then have them paste the key in the masked window (never in the conversation):
+
+  ```bash
+  node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> --name <item> --service "<displayName>" --fields "<field>:secret"
+  ```
+
+  Run this window **in the background** (`run_in_background`): the person makes the key in the sender's dashboard while the window waits, which takes minutes, and the conversation stays open for their questions. Go on only once the command has ended, on its exit code (`_collect-secret`).
+
+  Then run the status again.
 
 ---
 
-## Step 1 - Choose the provider (automatic, no question)
+## Step 2 - The sender's address (a sender without a test address)
 
-Read the user-scope API keys:
-
-```bash
-HAS_RESEND_KEY=$(node "${CLAUDE_SKILL_DIR}/../../scripts/_read-user-env.mjs" RESEND_API_KEY 2>/dev/null | grep -c . || echo 0)
-HAS_BREVO_KEY=$(node "${CLAUDE_SKILL_DIR}/../../scripts/_read-user-env.mjs" BREVO_API_KEY 2>/dev/null | grep -c . || echo 0)
-```
-
-Apply the **decision rule** (NO question to the user):
-
-| Available user keys | Chosen provider | Flag in the final summary? |
-|---|---|---|
-| None | **Brevo** | ✅ "I went with Brevo by default. Create your Brevo account if you have none, then its API key: I will store it in your vault (item `BREVO`) to finish. Resend stays available if you prefer signing in with GitHub: re-run `/add-email` once its key is in your vault." |
-| Resend only | **Resend** | no (silent) |
-| Brevo only | **Brevo** | no (silent) |
-| Both | **Brevo** | ✅ "You have both keys. I went with Brevo. To switch back to Resend later: delete your Brevo config and re-run `/add-email`." |
-
-Store `CHOSEN_PROVIDER` (in {resend, brevo}) and `CHOICE_NOTE` (string or empty) for the following Steps.
-
-Show a short message to the user, for example:
-
-> ↳ Provider detected: **Brevo** (Brevo key detected) ✅
-
-Or for the Brevo default with no key (decision of 23/11/2026: Brevo is proposed first, Resend stays available):
-
-> ↳ No email key detected - I am setting up **Brevo by default**. I guide you through creating the account (if needed), then the key. ✅
-
----
-
-## Step 2 - Detect project + validate prereqs
-
-Invoke `_detect-project-root` to get `PROJECT_NAME`, `WEB_DIR`, `IS_NEXTJS`. Abort if `IS_NEXTJS=no`.
-
-### If `CHOSEN_PROVIDER = resend`
-
-**No more Resend CLI.** Check that the Resend key is in the vault (the app sends via the SDK + `RESEND_API_KEY`, not via the CLI):
-
-```bash
-VAULT="${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs"
-node "$VAULT" get RESEND api_key >/dev/null 2>&1; RC=$?
-```
-- `RC=0` then key present, move on to Step 3.
-- `RC=2/3` (vault locked/expired) then warn the user, `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>` (blocking), retry.
-- `RC=4` (key missing) then have it created + stored in the vault:
-  > To send emails, I need your Resend account's key (just once - I store it in your vault). It stays there: with it, I make each project a key of its own, limited to sending, and I set up your sending domains.
-  > 1. Go to **https://resend.com/api-keys** then **Create API Key** then **Full Access** and copy it.
-  > 2. A window will open: paste it in (masked input).
-  ```bash
-  node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> --name RESEND --service Resend --fields "api_key:secret"
-  ```
-  Run this window **in the background** (`run_in_background`): the person is about to make the key in Resend's console, which takes minutes. The conversation stays open for their questions; go on when the command has ended, on its exit code (`_collect-secret`).
-  Then retry the `get`.
-
-⚠️ This is the ACCOUNT's key: it never goes into the project. `scripts/email-key.mjs mint` reads it from the vault in its own process to make the project's key (Step 2b), which is why it must be there BEFORE.
-
-### If `CHOSEN_PROVIDER = brevo`
-
-Check that the Brevo account's key is in the vault (it makes the project's sending application at Step 2b, and never goes into the project):
-
-```bash
-VAULT="${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs"
-node "$VAULT" get BREVO api_key >/dev/null 2>&1; RC=$?
-```
-- `RC=0` then key present, move on to Step 3.
-- `RC=2/3` (vault locked/expired) then warn the user, `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>` (blocking), retry.
-- `RC=4` (key missing) then have it created + stored in the vault:
-  > To use Brevo, I need your Brevo account's key (just once - I store it in your vault). It stays there: with it, I make each project a sending application of its own, that can only send, and I set up your senders and your sending domain.
-  > 1. No Brevo account yet? Create one for free on **https://www.brevo.com** (**Sign up free**), and confirm your email address.
-  > 2. Go to **https://app.brevo.com/settings/keys/api** then **Generate a new API key** (name `claude-code`) and copy it (`xkeysib-...`).
-  > 3. A window will open: paste it in (masked input).
-  ```bash
-  node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> --name BREVO --service Brevo --fields "api_key:secret"
-  ```
-  Run this window **in the background** (`run_in_background`): the person is about to make the key in Brevo's console, which takes minutes. The conversation stays open for their questions; go on when the command has ended, on its exit code (`_collect-secret`).
-  Then retry the `get`.
-
-⚠️ This is the ACCOUNT's key: it never goes into the project. The scripts read it from the vault in their own process for the senders (Step 6) and to make the project's sending application (Step 2b), which is why it must be there BEFORE.
-
-### Decide on the sender (Brevo only)
-
-For Brevo, the script needs `--brevo-sender <email>`. By default, **ask the user** for their desired sending email, OR take the email from the user's Resend / Brevo account (found in their user doc or their `.env`). For `--brevo-sender-name`, default = `<PROJECT_NAME>`.
+A sender that keeps a test address (`testSender` in `node "$EMAIL" providers`) starts with it, and Step 6 offers an address at a domain: nothing to ask here. One that keeps none (`testSender: null`) needs an address now: ask the user for the sending address (an address they own, at a domain the sender knows or will know) and a sender name (default: `<PROJECT_NAME>`).
 
 ### Is it for a contact form?
 
@@ -208,85 +143,20 @@ The script writes a contact form's back-end (the `contact.send` procedure) unles
 
 Whatever the sending is for, one rule holds for every public form (it is also written in the project's CLAUDE.md): **never send an email to the address typed in the form while that address is not verified.** The message goes to the site's owner, or else one single confirmation link leaves, with no free text, through `rateLimitedProcedure`. A form that mails what was typed to the address that was typed lets anyone make the site write to a third party, under the site's own domain.
 
-For Resend, no need - by default the script writes `RESEND_FROM_EMAIL=onboarding@resend.dev` (test sender) and we ask at Step 6 whether the user wants a custom domain.
-
----
-
-## Step 2b - The project's own sending key
-
-Never the account's key in a project (see the top of this skill). The project gets a key of its own, in its `.env` and at its hosting only, and recorded in its manifest (kind `email-key`), where `/rotate-secret` and `/delete-project` find it.
-
-### If `CHOSEN_PROVIDER = resend`
-
-Made by Resend's API, with the account's key read in the script's own process (never shown), limited to sending, and to the project's sender domain once Resend has verified it:
-
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" mint --project-dir "<WEB_DIR>" --name "<PROJECT_NAME>"
-```
-
-- Exit 0 → one JSON line: `key.id`, `key.domain` (null on Resend's test sender: the key can then send from the account's verified domains; Step 6 limits it to the project's domain), `hosting` (`written`, or `local only` before the project is linked to its hosting). Never a key.
-- Exit 5 → the project holds a key already: read `holds` and follow Step 0 (`own`: keep it; `account` or `other`: the replacement).
-- Exit 2/3 → open the vault (`launch.mjs unlock`), retry. Exit 4 → the account's key is missing: Step 2.
-
-### If `CHOSEN_PROVIDER = brevo`
-
-The project's sending application, made by Brevo's API with the account's key read in the script's own process (never shown), limited to transactional email (`transactional.email:write`), a token tried before anything is filed; its two variables go to `.env` and the hosting in one gesture:
-
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" mint --project-dir "<WEB_DIR>" --name "<PROJECT_NAME>" --provider brevo
-```
-
-- Exit 0 → one JSON line: `key.id` (the application's id at Brevo), `key.variables` (`BREVO_CLIENT_ID`, `BREVO_CLIENT_SECRET`), `hosting` (`written`, or `local only` before the project is linked to its hosting). Never a secret. An application made but that does not prove itself is deleted at once.
-- Exit 5 → the project holds a key already: read `holds` and follow Step 0 (`own`: keep it; `legacy`, `account` or `other`: the move or the replacement).
-- Exit 2/3 → open the vault (`launch.mjs unlock`), retry. Exit 4 → the account's key is missing: Step 2. Exit 1 → Brevo refused (the account's key, a limit, an unknown address): the message says it, retry once it is fixed.
-- **Exit 7, `fallback: "dashboard-key"`** → Brevo's route did not make the application this time (it is not in Brevo's published reference). Say it in one sentence (*"Brevo did not make the project's sending application automatically this time: you make its key in Brevo's console, once"*), then the key made by hand below, so that nothing blocks the user; a later `/add-email` offers the project its own application in its place (Step 0, `holds: "legacy"`).
-
-#### The key made by hand (the fallback of exit 7 only)
-
-> This project needs a Brevo key of its own (never your account's, which stays in your vault).
-> 1. On the page I am opening, click **Generate a new API key**.
-> 2. Name it **`<PROJECT_NAME>`**: it is how you will find it the day the project goes.
-> 3. Copy it, then paste it in the small window that opens (masked input): it goes into this project only, never into our conversation.
-
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" collect-env --lang <LANG> \
-  --keys "BREVO_API_KEY:secret" --project-dir "<WEB_DIR>" --url "https://app.brevo.com/settings/keys/api"
-node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" record --project-dir "<WEB_DIR>" --provider brevo --key-name "<PROJECT_NAME>"
-```
-
-Run the two commands together **in the background** (`run_in_background`): the person makes the key in Brevo's console while the window waits, and the conversation stays open for their questions. Go on when they have ended, on their exit codes (`_collect-secret`).
-
-- `collect-env` non-zero → the user cancelled: stop there, say so.
-- `record` exit 5 with `holds: "account"` → the user pasted the ACCOUNT's key: say so plainly, and redo the window with a key made for the project (it is already in `.env`: the window replaces it).
-- `record` exit 0 → recorded in the project's manifest by its name (Brevo gives it no identifier the harness can read).
-
 ---
 
 ## Step 3 - Run setup-email.mjs
 
-Run the script with the chosen `--provider`:
-
-### Resend
 ```bash
 node "${CLAUDE_SKILL_DIR}/../../scripts/setup-email.mjs" \
-  --provider resend \
+  --provider <PROVIDER> \
   --name "<PROJECT_NAME>" \
   --web-dir "<WEB_DIR>"
 ```
 
-### Brevo
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/setup-email.mjs" \
-  --provider brevo \
-  --name "<PROJECT_NAME>" \
-  --brevo-sender "<sender-email>" \
-  --brevo-sender-name "<PROJECT_NAME>" \
-  --web-dir "<WEB_DIR>"
-```
+For a sender without a test address, add `--sender "<the address>" --sender-name "<the name>"`. Add `--no-contact-router` when the email is not for a contact form (Step 2).
 
-Add `--no-contact-router` to either command when the need is not a contact form (Step 2).
-
-The script chains 7 sub-steps: preflight, the project's own key (read in its `.env`: at Brevo its sending application, else the key made by hand; the account's key is refused there, compared in the script's process), install SDK (Resend only: Brevo's `mail.ts` sends with `fetch`, no package), write `mail.ts`, write contact tRPC router, register `contactRouter` in `root.ts`, push the sender's env vars (never the key: it reached `.env` and the hosting at Step 2b). The two contact router steps are skipped with `--no-contact-router`, and also when the project's tRPC has no `rateLimitedProcedure` (the router needs it: written anyway, it would break the build). The script then says so in a warning, and its last line carries `contactRouter: "skipped:no-rate-limit"`: say it in the summary, and do not propose the contact page before the security setup of `/bootstrap` is in place.
+The script installs the sender's package, writes `mail.ts` and the contact router from the sender's module, registers the router in `root.ts`, and pushes the sender's variables the project lacks (never one it has). **It writes no key**: the project's own key is Step 3b. The two contact router steps are skipped with `--no-contact-router`, and also when the project's tRPC has no `rateLimitedProcedure` (the router needs it: written anyway, it would break the build). The script then says so in a warning, and its last line carries `contactRouter: "skipped:no-rate-limit"`: say it in the summary, and do not propose the contact page before the security setup of `/bootstrap` is in place.
 
 ### During execution
 
@@ -295,10 +165,7 @@ The script prints live:
 - `✅ <result>` at the end of each one
 - `⚠️ <warning>` for non-blocking warnings (rateLimitedProcedure missing, etc.)
 - At the end, a structured **handoff banner**
-- On the last line on success, a parseable JSON object:
-  - Resend: `{"success":true,"provider":"resend","envVars":["RESEND_FROM_EMAIL"]}`
-  - Brevo: `{"success":true,"provider":"brevo","envVars":["BREVO_SENDER_EMAIL","BREVO_SENDER_NAME"],"contactRouter":"written"}`
-  - `contactRouter`: `written`, `skipped:asked` (`--no-contact-router`), `skipped:no-rate-limit` or `skipped:no-trpc`
+- On the last line on success, a parseable JSON object: `{"success": true, "provider": ..., "envVars": [...], "projectKey": "<what Step 3b does>", "contactRouter": "written"}`; `contactRouter` is `written`, `skipped:asked` (`--no-contact-router`), `skipped:no-rate-limit` or `skipped:no-trpc`
 
 Let the output through live (no `> /tmp/...`, no capture).
 
@@ -308,151 +175,232 @@ Let the output through live (no `> /tmp/...`, no capture).
 2. **Identify the failed step** in the banner (`❌ Failed at: <step>`). The name maps 1:1 to a function in the script - open `setup-email.mjs` and read the function to understand.
 3. **Diagnose**:
    - `preflight` then usually an already existing file (`mail.ts` or `contact.ts`) or no Next.js / no tRPC. Handle specifically.
-   - `getApiKey` Resend/Brevo then the project holds no key of its own, or holds the account's: Step 2b (and Step 0's replacement for the account's key). A locked vault: `launch.mjs unlock`, then re-run.
    - `installSdk` then a pnpm error (network, registry). Retry by hand: `cd <WEB_DIR> && pnpm add <pkg>`.
    - `writeMailTs` / `writeContactRouter` then FS permission (rare).
    - `registerRouter` then T3 may have reorganized `root.ts`. Patch manually: add `import { contactRouter } from "~/server/api/routers/contact";` + `contact: contactRouter,` in the `createTRPCRouter({...})`.
    - `pushEnvVars` then all the code is in place, only the env vars did not land. Invoke `_push-env-vars` manually.
 4. **Continue** the remaining steps manually, drawing on the script's functions.
 
+### Then: compile
+
+A `root.ts` patch gone wrong or a missing import would otherwise show only at deployment:
+
+```bash
+cd "<WEB_DIR>" && pnpm tsc --noEmit
+```
+
+An error in the files this skill has just written (`mail.ts`, `contact.ts`, `root.ts`) is fixed now; an error elsewhere in the project is reported, left as it is.
+
+## Step 3b - The project's own key (decision D1)
+
+A project never holds the account's key: it would open the whole account to anyone who reads the project's environment, and revoking it would cut every project at once. The project gets a key of its own:
+
+```bash
+EMAIL="${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs"
+node "$EMAIL" project-key "<PROJECT_NAME>" --project-dir "<WEB_DIR>"
+```
+
+- **Exit 0**: made with the account's key, limited to sending, filed in the project's environment (`.env` and the site's host) in the same process, and recorded in the project's manifest. The answer gives its id and its limits, **never its value**. Say it: "↳ This project has its own sending key ✅".
+  - Where it went is in `filed.filed`. When it holds `.env` alone, `filed.hostSkipped` says why (no site linked to the folder yet): the key is in the local `.env` only, and the site does not have it. Say so, and never say it is on the site: it reaches the site with the project's other variables once the site is linked (`grep '^<VARIABLE>=' .env | node "${CLAUDE_SKILL_DIR}/../../scripts/push-env-vars.mjs" --stdin`, with `filed.variable` for `<VARIABLE>`).
+  - `manifest` other than `recorded`: the key is not in the project's manifest, so neither `/delete-project` nor a later rotation will see it. Say so, with its id: it is revoked by hand at the sender when the project goes.
+  - `key.expiresAt` is a date: the sender's account caps the life of its keys, and the site stops sending emails that day unless the key is renewed before. Put the date on the clock, which emails a reminder 30, 14, 7, 3 and 1 day(s) before (the guardrail asks: say first what is about to happen). The same after a rotation, whose answer carries it too: a new date replaces the reminder already there.
+
+    ```bash
+    CLOCK="${CLAUDE_SKILL_DIR}/../../scripts/clock/clock.mjs"
+    printf '%s' '{"project":"<PROJECT_NAME>","task":"expiry-email-key","kind":"expiry","schedule":"0 7 * * *","expiresAt":"<key.expiresAt>","what":"email-key"}' | node "$CLOCK" register --project-dir "<WEB_DIR>"
+    ```
+
+    `registered: true` → say in one line that an email will come 30 days before the date (plus "no address receives the clock's emails yet: `/quotas` sets one" when `alert` is `missing`). `registered: false`, or a non-zero exit → say plainly that the project's sending key expires on <date> and that nothing will remind them. No date in the answer: the key does not expire, nothing to do.
+- **Exit 1 with a `keyId`**: the sender made a key it could not read back or that could not be filed; the answer says whether it was revoked at once (`revoked`). `revoked: false`: say it plainly, with the id, to revoke by hand at the sender. An unreadable project manifest is refused before anything is made: say which file, to fix first.
+- **Exit 6**: this sender cannot make a key limited to sending. A project's key there opens the whole account, so it exists only once the person who manages the account has accepted it, in writing. With `fallback: "dashboard-key"` in the answer, the sender can make one, but its route refused this time (the answer's `error` says it in the sender's words, and whether a key it made all the same was revoked at once): say it in one sentence (*"<displayName> did not make the project's key automatically this time"*), then the same path as below, the key made by the user in the sender's dashboard (its `procedure`), so that nothing blocks them; a later `/add-email` offers the project its own key in its place. Read where it stands:
+
+  ```bash
+  node "$EMAIL" relaxation
+  ```
+
+  - Not accepted for this sender: ask ONE question the person can answer, with the whole picture in it, never the risk alone followed by a step that removes it. Say, in plain words: at this sender the harness cannot make the project's key itself, so the person makes it, in about two minutes, guided; where the sender's dashboard allows it (its sheet's `#project-key` section says so), that key is limited to sending emails, and a leak of this project's keys then opens nothing else; the harness cannot check that limit from here, and a key left unlimited would open the whole sender account. Then ask whether they agree to make that key themselves. Only on an explicit yes:
+
+    ```bash
+    node "$EMAIL" relax --provider <PROVIDER> --by "<who accepts it>"
+    ```
+
+    (the guardrail asks too). A no: the project sends through another sender (back to Step 0's proposal), or not at all. When the sender is the one the machine's stack names (`node "$EMAIL" which` answers `how: "organisation"`), say before they choose that another sender leaves that stack, and where it keeps its data: a stack chosen for where its providers are is not left by accident.
+  - Accepted: the key is made by the user, one per project, as the sender's setup sheet says (its `procedure`, section `#project-key`: named exactly `<PROJECT_NAME>`), then pasted in the masked window, which files it in the project's environment only (the variable is the account's key variable, `secrets[0].env[0]` in `node "$EMAIL" requirements --provider <PROVIDER>`):
+
+    ```bash
+    node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" collect-env --lang <LANG> --project-dir "<WEB_DIR>" --keys "<that variable>:secret"
+    ```
+
+    Run this window **in the background** (`run_in_background`): the person makes the key in the sender's dashboard while the window waits, which takes minutes, and the conversation stays open for their questions. Go on only once the command has ended, on its exit code (`_collect-secret`).
+
+    The sheet's procedure makes the key limited to sending (**Restricted**, transactional email only) at a sender whose dashboard allows it: say that step to the user, it is what keeps a leak of the project's environment from opening the whole account. A window that ends with a non-zero exit is **not** a "no": the user may have closed it early, or not made the key yet. Never conclude that they cancelled and stop. Say the key is not filed yet, wait for them to say it is ready, and open the same window again; stop only when they say they give up.
+
+    Then make sure it is not the account's key pasted by mistake, compared in the facade's process, never printed: `node "$EMAIL" held-key --provider <PROVIDER> --project-dir "<WEB_DIR>"`. `holds: "account"`: the user pasted the sender ACCOUNT's key, not one made for the project. Say it plainly, and run the same window again with a key made for the project (it replaces the one in `.env`). `holds: "other"`, or `holds: "legacy"` at a sender whose own keys live under other variables (the fallback above): the project's own key, made by hand: go on.
+
+- **Exit 5: the project already holds a key** (a re-run: its manifest records one at this sender). Nothing was made: the facade never gives a project a second key in silence, the first would stay valid. Keep the key it has, unless the user wants it renewed. Changing it takes two gestures, never one: a value changed at the host only takes effect at the site's next deployment, and the live site sends with the older key until then.
+  1. `node "$EMAIL" rotate-project-key "<PROJECT_NAME>" --project-dir "<WEB_DIR>"` (a confirmed gesture) makes and files the new key and **revokes nothing**: `toRevoke` lists the older keys, still valid, and `siteHasIt` says whether the new one reached the site.
+  2. Once the site runs with the new key, each key of `toRevoke` is revoked, as the next section says.
+
+  A key that **leaked** (seen in a commit, a screen, a message): where the sender can renew a key in place, `node "$EMAIL" renew-project-secret "<PROJECT_NAME>" --project-dir "<WEB_DIR>"` (a confirmed gesture) refuses the old value at once and files the new one; the live site cannot send until it is deployed with it, so deploy right away, as the next section says, with nothing to revoke after. Exit 6: the sender cannot, the two gestures above, the older key revoked as soon as the site runs with the new one.
+
+### Revoking an older key, once the site runs with the new one
+
+- `siteHasIt: false` (no site linked to the folder yet: the new key is in the `.env` alone): **revoke nothing**. The older key is the one the live site holds; it stays valid until the site has the new one (pushed with the project's other variables once the site is linked) and runs with it. Say so, with the ids of `toRevoke`.
+- `siteHasIt: true`: the site takes the new key at its next deployment. **How this project goes online is asked first, never assumed**: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/publish.mjs" --check --project-dir "<WEB_DIR>"`. `how: "repository"`: go on as written here. `how: "host"`: the site is built at its host from this machine, where a push publishes nothing and the project may have no repository at all: follow that answer's `do` in place of the push, the redeployment and the wait written here. Where a push deploys: with the user's explicit yes, first read what deploys the site and its production branch, the repository's default branch read at the forge, never assumed to be `main` (`defaultBranch` in the answer of `node "${CLAUDE_SKILL_DIR}/../../scripts/setup-ci.mjs" status --project-dir "<WEB_DIR>"`). Not `ready`: start a deployment of that branch (a direct deployment to production: the guardrail asks too), and wait for THAT deployment, by the id it returns:
+
+  ```bash
+  node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" deploy --ref <defaultBranch> --project-dir "<WEB_DIR>"
+  node "${CLAUDE_SKILL_DIR}/../../scripts/host/wait-deploy.mjs" --project-dir "<WEB_DIR>" --id <the id it returned> --timeout 600
+  ```
+
+  A deployment of a branch builds the repository's REMOTE state, never this machine's: the facade compares the two first. Exit `1` with `reason: "unpushed"` → this machine holds commits that are not pushed (`unpushed` names them) and nothing was deployed: say it plainly, name them, and ask whether to push (a push needs the user's explicit yes). Deploy the remote state as it is (`--remote-state`) only when the user chooses it, knowing those commits will not be online. `reason: "not-on-remote"` → the branch was never pushed: the same question. After a deployment, `source.deployedSha` is the commit served and `source.localHead` this machine's: when `matchesLocal` is `false`, or a `warning` comes back (changes not committed, commits not fetched), relay it as it is, and never call the change online.
+
+  A site the repository's automations deploy (the status says `ready`) is never deployed from this machine: push an empty commit on `<defaultBranch>` instead, with the same yes (`git commit --allow-empty -m "chore: redeploy with the project's new sending key" && git push`), then `wait-deploy.mjs --project-dir "<WEB_DIR>" --sha $(git rev-parse HEAD) --target production --timeout 600`. Only once the waiter exits 0 (ready), revoke each key of `toRevoke` (a confirmed gesture), read back gone:
+
+  ```bash
+  node "$EMAIL" revoke-project-key <an id of toRevoke> --project-dir "<WEB_DIR>"
+  ```
+
+  Its answer: `revoked: true` (with `wasGone` when it was already gone), the key no longer works and has left the manifest (`manifest`). An error: the key is **still valid**; say it plainly with its id, and run the same command again later.
+
+- A deployment declined, failed or timed out: **revoke nothing**. Say that the older key stays valid while the live site uses it, and give the ids of `toRevoke` with the command above, for once the site runs with the new key.
+
 ---
 
 ## Step 4 - Update CLAUDE.md
 
-Invoke `_update-claude-md` with **the sections tailored to the chosen provider**.
+Nothing here is written by provider: the sender's module says it.
 
-### If Resend
+1. **The sender's own rules go into the rule block the plugin keeps in the project's CLAUDE.md** (the author's decision of 16/10/2026): its module declares them, and the block's script writes them, brings an untouched one up to date, and takes away the untouched ones of a sender the project no longer uses (an edited one stays the person's):
 
-- `stack`: `- **Email**: Resend (transactional emails via \`sendMail()\` in \`<WEB_DIR>/src/server/mail.ts\`)`
-- `env-vars`:
-  - `- \`RESEND_API_KEY\` - the project's own Resend key (sending only; the account's key stays in the vault)`
-  - `- \`RESEND_FROM_EMAIL\` - default sender email`
-  - `- \`CONTACT_RECIPIENT_EMAIL\` - contact form recipient (optional, falls back to \`RESEND_FROM_EMAIL\`); preferably a real inbox: an address relayed by Email Routing can send the messages to spam`
-- `conventions`:
-  - `- Email: always use \`escapeHtml()\` from \`~/server/mail\` on user data before injecting it into an email's HTML.`
+   ```bash
+   node "${CLAUDE_SKILL_DIR}/../../scripts/rules/update-project-claude-md.mjs" --dir "<project-root>"
+   ```
 
-### If Brevo
+   `added` names the rules it wrote, `kept` the ones the person edited.
 
-- `stack`: `- **Email**: Brevo (its API through \`fetch\`, with the project's own sending application) - transactional emails via \`sendMail()\` in \`<WEB_DIR>/src/server/mail.ts\``
-- `env-vars`:
-  - `- \`BREVO_CLIENT_ID\`, \`BREVO_CLIENT_SECRET\` - the project's own Brevo sending application (sending only; the account's key stays in the vault). \`sendMail()\` asks a token of an hour with them, always with the scope \`transactional.email:write\`, keeps it in memory and asks again on its own; the token and the secret are never logged`
-  - when Step 2b fell back on the key made by hand (exit 7), instead: `- \`BREVO_API_KEY\` - the project's own Brevo key, made in Brevo's console under the project's name (the account's key stays in the vault); /add-email offers to move it to a sending application`
-  - `- \`BREVO_SENDER_EMAIL\` - default sender email`
-  - `- \`BREVO_SENDER_NAME\` - default sender name`
-  - `- \`CONTACT_RECIPIENT_EMAIL\` - contact form recipient (optional, falls back to \`BREVO_SENDER_EMAIL\`); preferably a real inbox: an address relayed by Email Routing can send the messages to spam`
-- `conventions`:
-  - `- Email: always pipe user data through \`escapeForBrevo()\` (from \`~/server/mail\`) before inserting into \`htmlContent\`. NEVER let a raw \`{{\` (user input, stack trace, JSON) through into \`htmlContent\` or \`textContent\` - Brevo does a silent Mustache-style templating pass that drops the email with no visible error.`
-
-**Also add a dedicated section** about the Brevo quirk (under the heading `## Email - Brevo quirk`):
-
-```markdown
-## Email - Brevo quirk
-
-Brevo runs implicit Mustache-style templating on \`htmlContent\` and \`textContent\` at send time. Any \`{{\` in the body (stack traces, malformed JSON, user input) raises an async parse failure - Brevo's API already answered 201 by then, so the \`try/catch\` sees nothing and the email is silently dropped.
-
-**Rules:**
-- Always pipe user-provided or error-derived strings through \`escapeForBrevo()\` before inserting into \`htmlContent\`.
-- For \`textContent\`, at minimum split every pair of braces with \`.replace(/\{(?=\{)/g, "{ ")\` (it turns \`{{{\` into \`{ { {\`, where \`.replace(/\{\{/g, "{ {")\` left \`{ {{\`).
-- Treat \`await sendMail(...)\` as "best effort, not confirmed sent" - for critical flows (password resets, payments), add a Brevo webhook to catch async failures.
-```
+2. **Then invoke `_update-claude-md`** with the project's own lines, read in `node "$EMAIL" providers` (the chosen sender's `displayName`, its `projectKey`, and its `variables`):
+   - `stack`: `- **Email**: <displayName> (transactional emails via \`sendMail()\` in \`<WEB_DIR>/src/server/mail.ts\`)`
+   - `env-vars`, one line per variable of `variables`:
+     - for each variable of `variables.projectKey`: `- \`<variable>\` - the project's own <displayName> key` (with `(sending only)` when its `projectKey` says `sending: true`)
+     - `- \`<sender>\` - default sender email`
+     - `- \`<senderName>\` - default sender name` (only when the sender has one)
+     - `- \`CONTACT_RECIPIENT_EMAIL\` - contact form recipient (required by the form: without it, it answers an error, never a fallback on the sending address); preferably a real inbox: an address its domain only relays elsewhere can send the messages to spam`
+   - `conventions`:
+     - `- Email: user data inserted into an email goes through the escaping function \`~/server/mail\` exports (\`<the name it exports>\`, read in \`<WEB_DIR>/src/server/mail.ts\`); the sender's own rules are in the plugin's rule block of this file.`
 
 ---
 
 ## Step 5 - RGPD: privacy policy
 
-Add the provider to the project's RGPD subprocessor registry:
+Add the sender to the project's RGPD subprocessor registry, with the entry its module words (the facade writes it through the registry's own checks):
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --add <provider>
+EMAIL="${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs"
+node "$EMAIL" subprocessor --provider <PROVIDER> --apply --project-dir "<WEB_DIR>"
 ```
 
-(where `<provider>` = `resend` or `brevo` depending on `CHOSEN_PROVIDER`). The helper is idempotent. If the page `politique-de-confidentialite/page.tsx` exists, it updates automatically.
-
-Note: Brevo (Sendinblue SAS) is EU-resident - no outside-EU transfer mechanism to declare. Resend is in the US - a transfer mechanism (standard contractual clauses) is already documented in the template.
+Exit 0: written (`applied: true`, under its `key`); running it again changes nothing. A refusal says why. If the page `politique-de-confidentialite/page.tsx` exists, it updates automatically. The registry's entry says where the sender processes the data (inside the EU or not, and the transfer mechanism when not).
 
 ---
 
-## Step 6 - Custom sender / domain (optional, last step before the contact page)
+## Step 6 - The sending address at a domain (optional, last step before the contact page)
 
-At this point, the scaffolding is in place. What remains is to decide on the final sender.
+At this point, the scaffolding is in place. What remains is the final sending address.
 
-### If Resend (current sender = `onboarding@resend.dev`, test sender)
-
-Show:
-
-> ## ✅ The setup is in place - last step: choose the sending email
+> ## ✅ The setup is in place - last step: the sending email
 >
-> For now I set the Resend test address (`onboarding@resend.dev`). It works but can only send to your own email (your Resend account's). Great for testing, not for writing to users.
+> <A sender with a test address: For now your emails go out from its test address (`<testSender>`): it works, but can only write to your own email. Great for testing, not for writing to users.>
 >
-> If you want to send from your own address (e.g. `contact@mydomain.com`), I can configure your domain now in Resend (add DNS records + verification, 1-2 min).
+> If you want to send from your own address (e.g. `contact@mydomain.com`), I can set your domain up at <displayName> now (its records written in the domain's zone, then checked).
 >
-> Three options:
->
-> 1. **Leave the test address for now**
+> 1. **Leave it as it is for now**
 > 2. **Use my domain** - tell me the email
-> 3. **I already have a Resend domain configured** - tell me the email to use
 
-#### Case 1 - Leave the default then skip to Step 7.
+### 1 - Leave it
 
-#### Case 2 - Custom email, domain not yet in Resend
-
-Extract the domain. Check it is not already verified (Resend API, key from the vault):
+A sender that keeps its senders apart (`node "$EMAIL" senders --provider <PROVIDER>` answers) and has no test address sends from the address given at Step 2 only once that address is one of its senders: otherwise every message fails on its side. Add it, and read it back:
 
 ```bash
-RTOK=$(node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" get RESEND api_key)
-printf 'header = "Authorization: Bearer %s"\n' "$RTOK" | curl -s --config - "https://api.resend.com/domains"
+EMAIL="${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs"
+node "$EMAIL" add-sender --address <the Step 2 address> --name "<the Step 2 name>" --provider <PROVIDER>
 ```
 
-If the domain is there with `status == "verified"` then go to Case 3. Otherwise check Cloudflare:
+`verified: true`: nothing more to do. `verified: false` (a domain the sender has not authenticated yet): the sender emails a confirmation to that address, which the user opens once (its `procedure` says where to look), or the domain is set up by path 2. Exit 6: this sender keeps no senders apart, nothing to add. Then Step 7.
 
-```bash
-result=$(node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" cloudflare)
-cf_ok=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).cloudflare.ok)")
-```
+### 2 - An address at a domain
 
-If `cf_ok = true`, check that the domain is in a CF zone:
+Extract `<domain>` from the address. Then, in order:
 
-```bash
-VAULT="${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs"
-CLOUDFLARE_API_TOKEN=$(node "$VAULT" get CLOUDFLARE api_token)
-printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -s --config - \
-  "https://api.cloudflare.com/client/v4/zones?name=<domain>" \
-  | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.result?.[0]?.id ? 'EXISTS' : 'NOT_FOUND');"
-```
+1. **Is the domain known and verified at the sender?**
 
-- `EXISTS` then invoke `_dns-resend` with the domain. That skill creates the domain in Resend, adds SPF/DKIM/MX via the CF API, polls the verification, updates `RESEND_FROM_EMAIL`.
-- `NOT_FOUND` then propose `/add-domain` (which will switch DNS to CF then chain Resend).
+   ```bash
+   EMAIL="${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs"
+   node "$EMAIL" domain <domain> --provider <PROVIDER>
+   ```
 
-If `cf_ok = false` then propose `/start` to configure Cloudflare, or to leave the default.
+   Unknown, or not verified yet: 2. Verified: the sender may remember records the zone has since lost (a deleted project's), so run `publish-records` once (the second command of 3). It writes nothing over a setup that is there. `restored: true` in its answer: the records were all gone and are back, go to 4. Otherwise, or exit 4, 6 or 7 (a zone the harness does not write): go to 5.
 
-#### Case 3 - Custom email, domain already verified
+2. **Is the domain's zone one the harness writes?**
 
-Invoke `_push-env-vars` with `RESEND_FROM_EMAIL=<email>`.
+   ```bash
+   DNS="${CLAUDE_SKILL_DIR}/../../scripts/dns/dns.mjs"
+   node "$DNS" zone <domain>
+   ```
 
-#### The project's key, limited to its domain (Cases 2 and 3)
+   `zone: null`, or exit 7 (no key of the zone host on this machine: the domain's DNS is kept elsewhere): the harness does not write that zone. Propose `/add-domain` (it connects the domain, then comes back here), or keep the DNS where it is: then run only the first command of 3 (`add-domain`: it finds or adds the domain at the sender, and records it in the project's manifest), then `node "$EMAIL" records <domain> --provider <PROVIDER> --project-dir "<WEB_DIR>"`: its `byHand` gives the records to create where the domain's DNS is managed, under the rules the zone would have kept (a DMARC the sender suggests stricter already at `p=none`, the observation DMARC to create only where the domain has none, `onlyIfNone`), with its `notes` (one SPF and one DMARC per name: merge with what is there). Give them plainly (each type, name and value, and the notes), **skip `publish-records`**, and go to 4 once they say it is done. The same command lists them again at any time (each `present: null`: the harness cannot read that zone). Exit 2 or 3: the vault is closed, open it and run it again. Another error: a read that failed, say it and stop.
 
-The key made at Step 2b was not limited to a domain while the sender was Resend's test address. Once the sender's domain is verified, make it again, limited to that domain, then revoke the first one:
+3. **The domain at the sender, and its records in the zone:**
 
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" mint --project-dir "<WEB_DIR>" --name "<PROJECT_NAME>" --rotate
-node "${CLAUDE_SKILL_DIR}/../../scripts/email-key.mjs" revoke --project-dir "<WEB_DIR>" --id <each id of toRevoke>
-```
+   ```bash
+   EMAIL="${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs"
+   node "$EMAIL" add-domain <domain> --provider <PROVIDER> --project-dir "<WEB_DIR>"
+   node "$EMAIL" publish-records <domain> --provider <PROVIDER> --project-dir "<WEB_DIR>"
+   ```
 
-A confirmation is asked before the revocation. Within this same run nothing was deployed with the first key, so it goes at once; if the site has been deployed since it was made, revoke it only after the next deployment (until then, the live site sends with it).
+   `add-domain` finds the domain at the sender, or adds it (once), and records it in the project's manifest. A sender that keeps a plan for each project needs one before a project's first domain: when the answer carries `offer` with `chosen: true`, the project had none and the harness chose the sender's pay-as-you-go plan for it (no commitment, `offer.includedMonthlyEmails` emails a month included). Say it in one plain line: *"The email service is now on for this project, on its pay-as-you-go plan: 300 emails a month are included, and nothing commits you."* (the figure is the answer's). `offer` with `chosen: false`: a plan was in place, left as it is, nothing to say. An error whose `procedure` ends in `#offer`: the project has no plan and none could be chosen, which is not a matter of the key's rights; follow that section of the sender's sheet with the user (the plan chosen once in the sender's console), then run `add-domain` again. An error saying the domain is not listed yet when read back: the sender is only late, run the same command again a moment later (the domain is found, never added twice). `publish-records` writes the records the sender asks for through the zone's facade, each with its own type: never a second SPF, DMARC or DKIM key under one name (one in place is kept, and said), the observation DMARC where the sender asks for none and the zone has none, a DMARC the sender asks for written at `p=none` whatever policy it suggests (`dmarcAtNone` in the answer), nothing over a domain the sender already says verified, unless the zone has lost every one of its records (`restored: true`: say it in one line). A sending domain under the domain the zone serves (`mail.<domain>`) gets no DMARC of its own when that domain has one: it covers it (`keptDmarc`, its `at` names where it lives); say so, and write one there only on the user's word. `keptBesides`: a record the sender asks for only where its name holds none of its type (an `MX` that would take part of the domain's mail away from its mailboxes), left out because the domain already has one: say it in one line, the domain's own mail stays where it is. What it could not write is said, in its own words.
 
-### If Brevo (sender already defined at Step 2)
+   Then the sender's own account signature, which some senders add beside the domain's records (B4, 06/11/2026: without it, the test message of 6 shows a `dkim=permerror`, and the mail went back and forth for it):
 
-The Brevo sender was passed to the script at Step 3 and is already in place. If the user wants to **change** it now:
+   ```bash
+   node "$EMAIL" account-key <domain> --provider <PROVIDER>
+   ```
 
-Ask which sender they want. If custom domain, invoke `_dns-brevo` with the domain to configure it in Brevo (SPF, DKIM, DMARC) + via the Cloudflare API. Then `_push-env-vars BREVO_SENDER_EMAIL=<new>`.
+   `found: true` → the account's key is read on its other domains: publish it in the same gesture as the records above, `node "$EMAIL" account-key <domain> --provider <PROVIDER> --publish` (never over another record of that name: an answer saying the name holds another record changes nothing, show the person what is there). `found: false` (the account's first domain: nowhere to read it), or exit 6 (a sender that signs with the domain's own records only): nothing to do here, 6 says what to do if the test shows it. Any other error: say it in one line and go on, it is not what makes the domain verified.
 
-**The sender at Brevo, checked through its API** (the Brevo key is in the vault: it was needed at Step 2). Whatever the sender (the one passed at Step 3, or the new one):
+4. **Checked at the sender:**
 
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/brevo-domain.mjs" sender <sender-email> --name "<PROJECT_NAME>"
-```
+   ```bash
+   node "$EMAIL" verify-domain <domain> --provider <PROVIDER> --wait
+   ```
 
-It creates the sender when the account has none for this address (`created: true`), and reads its state. `active: true` -> nothing to do. `active: false` -> the address is on a domain Brevo has not authenticated: Brevo sends a confirmation message to that address, which the user must open once; or authenticate the domain (`_dns-brevo`), which makes the sender active. Say which one, in plain words. Only when the vault cannot be opened does it come back to a manual check in the Brevo dashboard (Settings then Senders & IPs).
+   Run it with a timeout of at least 3 minutes: `--wait` gives the zone's records time to be seen (15 seconds, then up to three more tries 30 seconds apart), reading the domain back each time. Verified: go on. Not yet: a zone takes from a few minutes to an hour to publish; say so, and run it again a little later (what is still missing is said). **Never announce a domain as verified until the sender says so.**
+
+5. **The sender's address.** A sender that keeps its senders apart (`node "$EMAIL" senders --provider <PROVIDER>` answers): add the address (`node "$EMAIL" add-sender --address <email> --name "<the name>" --provider <PROVIDER>`, read back; an address on a domain it has not authenticated yet waits for the code it emails). Then the project's variables: `node "$EMAIL" sender-plan --provider <PROVIDER> --address <email> --name "<the name>" --project-dir "<WEB_DIR>"` answers `pushed` (the variables the project lacks, with their value) and `kept` (those it already holds). The user asked for this address: invoke `_push-env-vars` with every line of `pushed`, and with each variable of `kept` set to the new address or name.
+
+6. **The proof: a test message, and how it was signed.** The records can look right and the mail still fail its checks: the only proof is a real message. Ask the user which inbox should receive it (their own address), then:
+
+   ```bash
+   node "$EMAIL" test <domain> --from <the sender address> --to <their inbox> --provider <PROVIDER>
+   ```
+
+   Ask them to open it (its subject ends with the `code` returned) and to show you how it was authenticated:
+
+   > I have just sent a test message to <their inbox>. Could you open it and copy the lines that describe its authentication here? In Gmail: the three dots, then "Show original" (the DKIM, SPF and DMARC lines at the top). In Outlook: "View", then "View message source", the line starting with `Authentication-Results`. They contain no password or key.
+
+   - **Expected**: `dkim=pass` with `header.d=<domain>` (the signature aligned on the domain), and no `permerror` anywhere. Confirm it to the user.
+   - **`dkim=permerror` under a selector that is none of the domain's records** (`header.s=` names it): the sender also signs with its account's own key, which this domain does not publish yet. `node "$EMAIL" account-key <domain> --provider <PROVIDER>` says whether that key can be read on the account's other domains (`found`), and with `--publish` writes it in the domain's zone, never over another record of that name; then send the test again. `found: false`, or exit 6 (a sender that signs with the domain's own records only): say it plainly, and that as long as one signature passes aligned on the domain, the mail still passes DMARC.
+   - **Any other failure**: give the user the line as it reads, and tighten nothing.
+
+   The domain's DMARC stays at `p=none` until this test has passed. Only then may you suggest a stricter policy (`p=quarantine`), as the user's decision, in one sentence.
+
+7. **The project's key limited to its domain** (a sender whose keys can be): once the domain is verified, the project's key can send from that domain only. Offer it, and on a yes:
+
+   ```bash
+   node "$EMAIL" rotate-project-key "<PROJECT_NAME>" --domain <domain> --project-dir "<WEB_DIR>"
+   ```
+
+   (a confirmed gesture: the new key is made and filed, and the older one stays valid until the site runs with the new one; then it is revoked as Step 3b says, in "Revoking an older key, once the site runs with the new one".) Exit 6: this sender cannot limit a key to a domain: nothing to do.
 
 ---
 
@@ -472,7 +420,7 @@ Do not propose it when the script did not write the contact router because of a 
 
 ### If accepted
 
-Invoke `_create-contact-page`. That skill automatically detects the provider via `_check-deps email` and adapts what it creates. It also asks where the form's messages go: when the sender's domain relays its addresses to another inbox (Email Routing), the recipient must be that final inbox, not an address of the domain (its Step 2 checks it).
+Invoke `_create-contact-page`. That skill reads the project's sender itself, adapts what it creates, and asks for the address that receives the messages (`CONTACT_RECIPIENT_EMAIL`): without it the form answers an error, never a fallback on the sending address. It also checks whether that address's domain only relays its addresses to another inbox (a message sent there can end up in spam): the recipient must then be the final inbox (its Step 2).
 
 ### If declined
 
@@ -486,42 +434,32 @@ Skip - mention at Step 9 that they can ask *"create me a contact page"* later.
 
 ## Step 9 - Final summary
 
-Adapt depending on the provider and the situation:
+Adapt depending on the sender and the situation:
 
-### Case A - Resend installed with `onboarding@resend.dev`
+### The sender's test address
 
-> ✅ Resend is configured. Your emails will go out from `onboarding@resend.dev` - a test sender that can only write to your own email for now. Enough for testing. When you want to send to your users, tell me *"configure my domain for email sending"*.
+> ✅ <displayName> is configured. Your emails will go out from `<testSender>` - a test sender that can only write to your own email for now. Enough for testing. When you want to send to your users, tell me *"configure my domain for email sending"*.
 
-### Case B - Resend installed with verified custom sender
+### An address at a verified domain
 
-> ✅ Resend is configured. Your emails will go out from `<email>`. You can write to anyone now.
+> ✅ <displayName> is configured. Your emails will go out from `<email>`. You can write to anyone now.
 
-### Case C - Brevo installed
+### A sender that keeps its senders apart
 
-> ✅ Brevo is configured (`sendMail()` + `escapeForBrevo()` in `<WEB_DIR>/src/server/mail.ts`).
+> ✅ <displayName> is configured (`sendMail()` in `<WEB_DIR>/src/server/mail.ts`).
 >
-> The sender `<sender-email>` is <active at Brevo / waiting for its confirmation: open the message Brevo sent to that address>. (Read at Step 6 through Brevo's API; without an active sender, emails fail silently on the Brevo side.)
->
-> A note on the Brevo templating quirk has been added to CLAUDE.md (`## Email - Brevo quirk`) so future Claude sessions do not reintroduce the silent-send bug.
+> ⚠️ Check that `<sender-email>` is a verified sender there (`node "$EMAIL" senders --provider <PROVIDER>` says it). Without it, emails fail silently on its side.
+
+When the block's script added rules of the sender (`added` holds `email-` ids), add: *The sender's own rules have been added to the project's CLAUDE.md, in the plugin's rule block, so future sessions do not reintroduce its traps.*
 
 ### In all cases, add:
 
-- *The project holds its own sending key* (Resend: limited to sending, and to `<domain>` when it is set; Brevo: its own sending application, which can only send transactional emails, or, after Brevo's fallback, the key `<PROJECT_NAME>` made in its console). *Your account's key stays in your vault: none of your projects holds it.*
-- *The sending engine is ready (the `contact.send` tRPC procedure, with honeypot + escape + rate limiting)*
+- When the script wrote it (`contactRouter: "written"`): *The sending engine of a contact form is ready (the `contact.send` tRPC procedure, with honeypot + escape + rate limiting)*
+- *This project sends with a key of its own* (or, for a sender whose keys a person makes: *the key you made for this project*)
 - If the contact page was created: *Your `/contact` page is ready, you can test it right away*
 - Otherwise: *When you want a contact page, tell me "create me a contact page"*
-- Provider free plan:
-  - Resend: 3,000 emails/month, 100/day
-  - Brevo: 300 emails/day (≈ 9,000/month)
-- Dashboard:
-  - Resend: https://resend.com
-  - Brevo: https://app.brevo.com
+- The sender's free plan and its dashboard: `node "$EMAIL" quotas --provider <PROVIDER>` and `requirements` give them, dated.
 
-### If `CHOICE_NOTE` is non-empty (cf. Step 1)
-
-**Always add** the choice note at the start or the end of the summary. Examples:
-
-- "no key" case then "Note: you had no email key. I installed **Resend** by default. Create a key at https://resend.com/api-keys and I will store it in your vault (item `RESEND`)."
-- "both keys" case then "Note: you had **both keys** (Resend AND Brevo) in your user env vars. I went with **Brevo** by default. If you prefer Resend for this project, delete the config (`.env` + `mail.ts` + `contact.ts`) and re-run `/add-email`."
+If the sender was proposed in Step 0 (nothing chosen before), recall it in one line: which one, and why.
 
 If any warnings were raised by the script (e.g. `rateLimitedProcedure` missing), mention them here as well.

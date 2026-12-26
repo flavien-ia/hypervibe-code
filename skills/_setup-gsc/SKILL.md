@@ -1,9 +1,9 @@
 ---
 name: _setup-gsc
-description: Internal helper to connect Google Search Console via a service account stored in the Bitwarden vault (no MCP, no Python, no restart). Guides the one-time creation of a Google service account, stores its JSON key in the vault (item GSC_SERVICE_ACCOUNT), and grants it owner access on the GSC property. Triggered by /gsc when GSC is not yet configured. Not meant to be invoked directly by users.
+description: Internal helper to connect Google Search Console via a service account stored in the vault (no MCP, no Python, no restart). Guides the one-time creation of a Google service account, stores its JSON key in the vault (item GSC_SERVICE_ACCOUNT), and grants it owner access on the GSC property. Triggered by /gsc when GSC is not yet configured. Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash Read
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Setup GSC (via vault) - Internal helper
@@ -34,12 +34,7 @@ This skill pulls content in from outside (documentation, an API response, a web 
 
 ## Step 1 - Is the vault ready?
 
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" status 2>/dev/null
-```
-- `unlocked` → continue to Step 2.
-- `expired` / `locked` → open the unlock: `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>` (blocking), then re-test.
-- Error (no `bw`, no account) → the vault is not installed: delegate to **`_add-keyring`** first, then come back here.
+Follow **`_ensure-vault`**, then continue to Step 2.
 
 ---
 
@@ -72,12 +67,12 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/open-url.mjs" "https://console.cloud.goo
 > 4. **Service account name**: `claude-code-gsc` → **CREATE AND CONTINUE** → roles empty (skip) → **DONE**
 > 5. Click the created service account → **KEYS** tab → **ADD KEY** → **Create new key** → **JSON** → **CREATE**
 > 6. A `.json` file downloads (often into `~/Downloads/`)
->
-> If a page does not look like what I describe, take a screenshot and paste it here: I'll guide you.
 
 Ask for the path:
 
 > Give me the **full path** of the downloaded JSON file (e.g. Windows: `C:\Users\<you>\Downloads\claude-...json`; Mac/Linux: `~/Downloads/claude-...json`).
+>
+> If a page does not look like what I describe, take a screenshot and paste it here: I'll guide you.
 
 ---
 

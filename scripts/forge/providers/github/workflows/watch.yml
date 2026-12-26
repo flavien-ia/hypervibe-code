@@ -1,0 +1,63 @@
+name: Clock watch
+
+# Reads, on a schedule, when the account's clock last ran at its provider, with a key that can
+# only read, and fails when the clock is silent, cannot be read, or carries a task that is late or
+# failed. The forge then tells of the failure by itself: that is the alert.
+#
+# Written and updated by the harness (its clock facade: watch-setup). The script is the clock
+# module's own (.github/scripts/clock-watch.mjs): changing clock changes that file, never this one.
+#
+# Repository secret (set by the harness, never by hand in this file):
+#   CLOCK_TOKEN   a key that can only READ the clock at its provider
+# What it watches is written below, and is not secret.
+
+on:
+  schedule:
+    - cron: "{{SCHEDULE}}"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+# One watch at a time; a watch never cancels the one before.
+concurrency:
+  group: clock-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOCK_PROVIDER: "{{PROVIDER}}"
+      CLOCK_SPACE: "{{SPACE}}"
+      CLOCK_ID: "{{ID}}"
+      CLOCK_WATCH_EVERY: "{{EVERY}}"
+      CLOCK_WATCH_NOTIFIES: "{{NOTIFIES}}"
+    steps:
+      # Nothing is installed: the forge's machines carry Node and the forge's command line, and
+      # the script asks for nothing else. A watch that depends on less fails for fewer reasons
+      # that are not the clock's.
+      - uses: actions/checkout@v5
+        with:
+          # The run's key is not left in the copy: nothing here pushes (the forge is read with it
+          # below, handed in a step's environment).
+          persist-credentials: false
+
+      # When the watch before this one started: what failed since then is said once, and nothing
+      # that failed between two watches is missed. Empty when it cannot be read: the script then
+      # looks back over one interval.
+      - name: When the previous watch started
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/clock-watch.yml/runs?status=completed&per_page=1" --jq '.workflow_runs[0].run_started_at // empty' 2>/dev/null || true)
+          echo "since=${since}" >> "$GITHUB_OUTPUT"
+
+      - name: Read the clock
+        env:
+          CLOCK_TOKEN: ${{ secrets.CLOCK_TOKEN }}
+          CLOCK_WATCH_SINCE: ${{ steps.previous.outputs.since }}
+        run: node .github/scripts/clock-watch.mjs

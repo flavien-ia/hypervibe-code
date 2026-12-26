@@ -11,7 +11,7 @@ Finds what is expensive in your application, on the server side, and fixes it. Q
 
 ## How it works
 
-1. **Measure first, read the code after**: Hypervibe starts by looking at what your services actually consume, and how fast. Without that figure, a flaw found in the code means nothing. It is also what makes it possible to rank findings by cost rather than by order of appearance.
+1. **Measure first, read the code after**: Hypervibe Code starts by looking at what your services actually consume, and how fast. Without that figure, a flaw found in the code means nothing. It is also what makes it possible to rank findings by cost rather than by order of appearance.
 
 2. **Search for the known causes**: seven families of problems are reviewed.
   - **Oversized queries** (asking the database for everything when the screen only shows a few columns)
@@ -41,7 +41,7 @@ Finds what is expensive in your application, on the server side, and fixes it. Q
 - A readable report of what your application consumes and what is left to gain
 - A reference figure to compare against a few days later, to confirm it worked
 
-## Requirements
+## Prerequisites
 
 - No particular requirement, `/optimize` runs on any project built with the plugin
 - If there is no database, the families that concern it are simply skipped, and Hypervibe tells you so

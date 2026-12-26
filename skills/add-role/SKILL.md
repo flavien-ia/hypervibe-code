@@ -2,7 +2,7 @@
 name: add-role
 description: "Adds a user roles system (member, editor, moderator...) to the project. Creates the mechanics (hasRole/getRoles helpers, roles[] column on the users table, admin management page). Prerequisite: /add-auth in users mode. If admin auth is missing, the skill sets it up beforehand automatically to protect the administration page."
 argument-hint: "[list,of,roles]"
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Role : Orchestrator
@@ -16,6 +16,11 @@ compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; 
 Lightweight orchestrator for the user roles system. Detects the current state via the `// hypervibe:roles <list>` marker at the top of `src/lib/roles.ts`, offers a context-aware menu based on what is already installed, and delegates to the `setup-role.mjs` script for fresh installs. For UPGRADES (adding / removing / renaming a role), Claude drives the contextual editing of `schema.ts` + `roles.ts` itself.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0 : Detect the current state and context-aware menu
 
@@ -53,8 +58,8 @@ No menu. Skip to **Step 1**.
 | 2 | UPGRADE section : Case B (removal + reassignment). |
 | 3 | UPGRADE section : Case C (renaming). |
 | 4 | UPGRADE section : Case D (changing the default). |
-| 5 | Retrieve the current list from `roles.ts`, rewrite the page from the `role/pages/users-page.tsx` and `role/pages/users-table.tsx` templates (the page calls `requireAdmin()` first; `src/server/require-admin.ts` from `auth/admin/require-admin.ts` if the project lacks it). |
-| 6 | List the files / migrations to remove manually (roles.ts, admin-users router, admin page, roles column in the schema, pgEnum type) then ask to re-run. Refuse to do it automatically. |
+| 5 | Retrieve the current list from `roles.ts`, rewrite the page (in `admin/(protected)/users/`, under `src/app/`, or `src/app/[locale]/` on a multilingual site) from the `role/pages/users-page.tsx` and `role/pages/users-table.tsx` templates (the page calls `requireAdmin()` first; `src/server/require-admin.ts` from `auth/admin/require-admin.ts` if the project lacks it). |
+| 6 | List the files / migrations this involves (roles.ts, admin-users router, admin page, roles column in the schema, pgEnum type), and remove them yourself only once the user has approved that list, then ask to re-run. Never without that approval. |
 | 7 | Ask for clarification. |
 
 ---
@@ -110,11 +115,11 @@ Default suggestion : the first role in the list (the most restricted). Present v
 
 ### Q3 : Migration of existing users (skip if DB empty)
 
-Run a small check : `psql` via Drizzle or a throwaway tsx script to count the rows in `user` :
+Run a small check : a throwaway tsx script to count the rows in `user` (a count, never the table itself) :
 
 ```bash
 cd <WEB_DIR>
-npx tsx -e "import { db } from '~/server/db'; import { users } from '~/server/db/schema'; const c = await db.select().from(users); console.log(c.length);"
+npx tsx -e "import { count } from 'drizzle-orm'; import { db } from '~/server/db'; import { users } from '~/server/db/schema'; const [c] = await db.select({ n: count() }).from(users); console.log(c.n);"
 ```
 
 If 0 → skip Q3, `backfillRole = defaultRole`.
@@ -164,7 +169,7 @@ The script prints its own `▸ <step>` as it goes ; relay it in natural language
 - `▸ Backfilling existing users with role "membre"` → `↳ I'm assigning the "membre" role to your existing users.`
 - `▸ Writing src/lib/roles.ts` → `↳ I'm placing the role-checking helpers in the project.`
 - `▸ Patching src/server/auth.ts (expose roles in JWT + session)` → `↳ I'm wiring the roles into the login system, so they are available everywhere in your app.`
-- `▸ Writing src/app/admin/(protected)/users/page.tsx` → `↳ I'm creating the user management page in your admin (it checks that it is you before showing anything).`
+- `▸ Writing src/app/admin/(protected)/users/page.tsx` (under `src/app/[locale]/` on a multilingual site) → `↳ I'm creating the user management page in your admin (it checks that it is you before showing anything).`
 - `▸ Running pnpm tsc --noEmit` → `↳ I'm checking that everything compiles correctly.`
 
 At the end, the script prints a JSON (last line of stdout). Parse it to confirm success :
@@ -185,7 +190,7 @@ At the end, the script prints a JSON (last line of stdout). Parse it to confirm 
 - `patchSchema` failed → the schema has an unexpected shape. Inspect and patch by hand.
 - `pushSchema` failed with **"Schema patched on disk but NOT pushed"** → the users table (or another) holds data that `schema.ts` does not declare, and the push would have deleted it (list printed just above). Show it to the user in plain words; declare those columns in `schema.ts` or get an explicit go, then `cd <WEB_DIR> && npx drizzle-kit push` (never `--force`).
 - `pushSchema` failed otherwise → DB unreachable or `drizzle-kit` crashes. Check `DATABASE_URL`, re-run.
-- `patchAuthTs` failed → the project's auth.ts was manually modified and no longer matches the pattern. Patch the callbacks by hand, taking inspiration from the script's `replace()` calls.
+- **Warning "The roles could not be wired into src/server/auth.ts"** → the project's auth.ts was modified by hand and is not recognised; the file was left as it is, and no role counts yet. Do what the warning says, by hand: the roles are read with the account at every read of the session (`roles: true` among the columns of `accountOf`, then `token.roles = account.roles ?? [];` after its checks), never only at sign-in, the admin (`token.id === "admin"`) let through before any read.
 
 ---
 
@@ -228,6 +233,8 @@ Show a clear, jargon-free recap :
 
 ## UPGRADE section : Modifying existing roles (Claude drives, no script)
 
+**First, whatever the choice: do the roles follow the account?** A project where `/add-role` ran before 22/12/2026 put them in the session only at sign-in (in `src/server/auth.ts`, `if (user) token.roles = ...` in the `jwt` callback and nothing else sets `token.roles`): a role taken away then keeps counting for up to 30 days. Say it in one plain sentence and repair it in the same pass: `roles: true` among the columns `accountOf` reads, `token.roles = account.roles ?? [];` just before the last `return token;` of the callback, and the sign-in line removed. Without an `accountOf` in the file, take it and its check from `${CLAUDE_SKILL_DIR}/../../templates/auth/users/auth.ts`.
+
 No script : the risk of corrupting `roles.ts` + `schema.ts` + the references in the code is too high. Claude reads the existing setup, applies the changes by hand, and checks `pnpm tsc --noEmit` at the end.
 
 ### Case A : Add a new role
@@ -248,16 +255,16 @@ No script : the risk of corrupting `roles.ts` + `schema.ts` + the references in 
 
 1. Ask which role to remove. Prevent removal of `defaultRole` (unless the user picks a new one right after).
 2. Count the users who have this role. Ask which role to reassign them to (suggest the default role).
-3. **UPDATE the users** : remove the role from their array, add the replacement role if necessary. Via tsx :
+3. **UPDATE the users** : remove the role from their array, add the replacement role if necessary. Via tsx, on the project's own table object (its real name carries a prefix; `import { users } from "~/server/db/schema"`) :
    ```ts
    await db.execute(sql\`
-     UPDATE "user"
+     UPDATE ${users}
      SET roles = array_remove(roles, 'supprime')
      WHERE 'supprime' = ANY(roles);
    \`);
    // If reassignment is necessary (users who had ONLY this role) :
    await db.execute(sql\`
-     UPDATE "user"
+     UPDATE ${users}
      SET roles = array_append(roles, 'replacement')
      WHERE cardinality(roles) = 0;
    \`);

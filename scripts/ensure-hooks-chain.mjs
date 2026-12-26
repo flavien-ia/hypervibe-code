@@ -25,7 +25,7 @@
 // THE OPT-IN. `.hooks/*` files are versioned: they arrive with a clone. Git
 // does not version its own hooks precisely so that cloning a repository can
 // never execute code, and a chain that ran any repository's `.hooks/` reopened
-// that door on every machine set up by /start (outside review, 3.1.4: a
+// that door on every machine set up by /start-hypervibe-code (3.1.4: a
 // cloned `.hooks/pre-commit` ran at the first commit, before the secret scan,
 // with no execute bit needed since `sh` launches it). So the hand-over happens
 // only in a checkout whose LOCAL git config says `hypervibe.hooks = true`:
@@ -35,11 +35,11 @@
 // on stderr at the first commit or push, never run. The notice does not spell
 // the opt-in command out: that text reaches the model in the output of its
 // commit, and a person must be the one deciding (the guardrail asks before
-// any write of hypervibe.hooks, outside review 3.1.6).
+// any write of hypervibe.hooks, 3.1.6).
 //
 // The refresh: a global hook written by an earlier version carries the ungated
-// block. Every run replaces it in place, in both hooks, so that /start,
-// /add-test and /update-hypervibe all close the door on an existing machine.
+// block. Every run replaces it in place, in both hooks, so that /start-hypervibe-code,
+// /add-test and /update-hypervibe-code all close the door on an existing machine.
 //
 //   node scripts/ensure-hooks-chain.mjs            prints OK / INSTALLED / REFRESHED / LOCAL / FOREIGN
 //                                                  (LOCAL: no global hooks path, nothing written)
@@ -47,7 +47,7 @@
 //                                                  without a global hooks path, writes the chain
 //                                                  into this repository's hooks (LOCAL TRUSTED)
 //
-// Exported for setup-gitleaks-global.mjs, which calls it at every /start.
+// Exported for setup-gitleaks-global.mjs, which calls it at every /start-hypervibe-code.
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -68,7 +68,7 @@ export function chainBlock(hook) {
 # in a checkout that opted in: \`git config ${TRUST_KEY} true\`, a LOCAL value a
 # clone never carries. Git does not version its hooks precisely so that cloning
 # can never execute code; running any repository's versioned hooks would reopen
-# that door (outside review, 3.1.4). Placed BEFORE anything optional (like the
+# that door (3.1.4). Placed BEFORE anything optional (like the
 # gitleaks scan) on purpose: a repository's own checks must never depend on a
 # third-party tool being installed.
 TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null)
@@ -181,7 +181,7 @@ export function ensureHooksChain({ repoDir = process.cwd(), trust = false } = {}
   if (!trust) return "LOCAL";
   // `--git-path hooks` names the folder git really reads: in a linked worktree
   // the hooks live in the common directory, and from a subfolder git answers an
-  // absolute path. Joining `--git-dir` behind repoDir broke both (outside review).
+  // absolute path. Joining `--git-dir` behind repoDir broke both.
   const hooksRel = run(`git -C "${repoDir}" rev-parse --git-path hooks`);
   if (!hooksRel) return "OK";
   const localHooks = resolve(repoDir, hooksRel);
@@ -195,9 +195,9 @@ export function ensureHooksChain({ repoDir = process.cwd(), trust = false } = {}
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

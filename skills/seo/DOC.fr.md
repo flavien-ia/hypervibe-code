@@ -1,6 +1,6 @@
 # /seo
 
-Audite et améliore le référencement Google de votre site. Hypervibe scanne tout ce qui compte pour Google (contenu, technique, performance, accessibilité), vous explique chaque problème en langage simple et corrige ce qu'elle peut.
+Audite et améliore le référencement Google de votre site. Hypervibe Code scanne tout ce qui compte pour Google (contenu, technique, performance, accessibilité), vous explique chaque problème en langage simple et corrige ce qu'elle peut.
 
 ## Quand l'utiliser
 

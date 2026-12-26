@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // gsc-token.mjs - Mint a Google OAuth2 access token for Search Console from the service
-// account stored in the Bitwarden vault (item GSC_SERVICE_ACCOUNT, field "credentials").
+// account stored in the vault (item GSC_SERVICE_ACCOUNT, field "credentials").
 //
 // Cross-OS (pure Node). The SA JSON is read from the vault via vault.mjs (in-memory), the JWT
 // is signed with the private key, exchanged for an access token, printed to stdout. Nothing

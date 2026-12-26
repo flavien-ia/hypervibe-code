@@ -10,7 +10,7 @@ Adds push notifications: your app can alert its users on their phone, even when 
 
 ## How it works
 
-1. **PWA check (essential prerequisite)**: push notifications rely on the PWA's "service worker", the component that receives and displays notifications even with the app closed. **Without a PWA, push is technically impossible.** If your app is not one, Hypervibe explains this and offers to turn it into a PWA right away (`/add-pwa`), then continues.
+1. **PWA check (essential prerequisite)**: push notifications rely on the PWA's "service worker", the component that receives and displays notifications even with the app closed. **Without a PWA, push is technically impossible.** If your app is not one, Hypervibe Code explains this and offers to turn it into a PWA right away (`/add-pwa`), then continues.
 
 2. **Other prerequisites**: a database (`/add-db`) to remember which devices are subscribed, and user accounts (`/add-auth`) to know who each device belongs to.
 

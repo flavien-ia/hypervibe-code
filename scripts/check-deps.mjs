@@ -2,12 +2,13 @@
 // Check project dependencies (DB, email, auth, etc.) with robust heuristics.
 //
 // Usage:
-//   node check-deps.mjs <check1> [<check2> ...] [--include-vercel]
+//   node check-deps.mjs <check1> [<check2> ...] [--web-dir <dir>] [--include-host]
 //
-// With --include-vercel : runs `vercel env pull` to fetch production env vars from Vercel
-// and merges them into the local env map (Vercel values override local on conflict).
-// Requires the Vercel CLI installed and the project linked (`.vercel/project.json` present).
-// Slower (network call), so opt-in.
+// With --include-host: reads the production
+// variables at the project's host, through its facade (scripts/host/host.mjs), and merges them
+// into the local env map (the host's values override local on conflict; a secret the host never
+// gives back never hides a local value). Needs a site recorded for the project or linked in its
+// folder. Slower (network call), so opt-in.
 //
 // Output:
 //   JSON object on stdout, one key per check requested.
@@ -15,16 +16,17 @@
 //
 // Supported checks:
 //   db           - is a real cloud DB wired up? (not a T3 placeholder / localhost default)
-//   email        - is an email provider configured? (Resend or Brevo)
+//   email        - which sender, its key in the project's environment, its code in place
 //   auth         - is NextAuth installed & configured? (detects admin vs users mode)
-//   vercel       - is the project linked to Vercel? (.vercel/project.json present & valid)
-//   github-repo  - is the project pushed to a GitHub remote?
+//   host         - is a site recorded for the project, or linked in its folder? (no network)
+//   repository   - is the project pushed to its forge? (the origin, at a host of the project's forge)
 //   i18n         - is next-intl installed? (for localized page generation)
 //   stripe       - is Stripe configured? (STRIPE_SECRET_KEY non-placeholder)
-//   storage      - is Cloudflare R2 configured? (R2_ACCOUNT_ID + R2_ACCESS_KEY_ID)
+//   storage      - is object storage configured? (endpoint, bucket and S3 keys; residency)
 //   analytics    - is Google Analytics (GA4) configured? (NEXT_PUBLIC_GA_ID)
 //   tests        - is the project equipped by /add-test? (vitest + docs/recette.md + checker)
-//   cloudflare   - is the Cloudflare API token set and valid? (env var + live API verify)
+//   zone         - is the zone host's key in place and valid, with its rights? (read by its facade,
+//                  the vault first; lot 8, step 5d)
 //   dark-mode    - is next-themes installed AND ThemeProvider mounted in the root layout?
 //
 // Example:
@@ -32,19 +34,24 @@
 //   → {"db":{"ok":true,...},"email":{"ok":false,...},"auth":{"ok":true,...}}
 
 import { readFileSync, existsSync, unlinkSync } from "node:fs";
-import { resolve, join, dirname } from "node:path";
-import { tmpdir, homedir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { resolve, join } from "node:path";
+import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
-import { readUserEnv } from "./_read-user-env.mjs";
+import { EXIT } from "./stack/contract.mjs";
+import { appOf, openHost, readVars } from "./host/host.mjs";
+import { readProjectEnv } from "./storage/project-env.mjs";
+import { resolveConnection } from "./db/connection.mjs";
 
 const args = process.argv.slice(2);
 const checks = [];
-let includeVercel = false;
+let includeHost = false;
+let webDir = ".";
 
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--include-vercel") {
-    includeVercel = true;
+  if (args[i] === "--web-dir" && args[i + 1]) {
+    webDir = args[++i];
+  } else if (args[i] === "--include-host") {
+    includeHost = true;
   } else if (args[i].startsWith("--")) {
     console.error(`Unknown flag: ${args[i]}`);
     process.exit(1);
@@ -54,95 +61,61 @@ for (let i = 0; i < args.length; i++) {
 }
 
 if (checks.length === 0) {
-  console.error("Usage: check-deps.mjs <check1> [<check2> ...] [--include-vercel]");
-  console.error("Supported checks: db, email");
+  console.error("Usage: check-deps.mjs <check1> [<check2> ...] [--web-dir <dir>] [--include-host]");
+  // Every key of the dispatchers table below, and this list is checked against it (R7, revue finale
+  // 7.18: it said "db, email" while the script knew twelve).
+  console.error("Supported checks: db, email, auth, host, repository, i18n, stripe, storage, analytics, zone, dark-mode, tests");
   process.exit(1);
 }
 
-// Read env files following Next.js precedence (lowest → highest priority):
-//   .env  <  .env.development  <  .env.development.local  <  .env.local
-// We merge them all so a var set in ANY file is detected. Higher-priority values win on conflict.
-// (We scan dev-time files since skills typically run in a dev context, not prod.)
-function parseEnvContent(content) {
-  const vars = {};
-  if (!content) return vars;
-  for (const line of content.split(/\r?\n/)) {
-    if (line.trim().startsWith("#") || !line.includes("=")) continue;
-    const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
-    if (m) {
-      let value = m[2];
-      // Strip surrounding quotes
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-        value = value.slice(1, -1);
-      }
-      vars[m[1]] = value;
-    }
-  }
-  return vars;
-}
-
+// The project's environment files (DATABASE_URL apart: checkDb reads it in the database facade's own
+// order, revue finale 2.8), read by the ONE reader of the harness
+// (scripts/storage/project-env.mjs, lot 8, step 6d, C4): .env < .env.development <
+// .env.development.local < .env.local, at the project's root then in apps/web/ (the monorepo
+// layout, where the site lives and its .env.local is written), apps/web winning. Until then this
+// file read the current folder alone, and a project whose site lives in apps/web was said to have
+// no email, no database and no storage.
 function readMergedEnv() {
-  // Lower priority first - later ones override earlier ones
-  const files = [".env", ".env.development", ".env.development.local", ".env.local"];
-  let merged = {};
-  for (const f of files) {
-    const p = resolve(f);
-    if (!existsSync(p)) continue;
-    const parsed = parseEnvContent(readFileSync(p, "utf8"));
-    merged = { ...merged, ...parsed };
-  }
-  return merged;
+  return readProjectEnv(resolve("."));
 }
 
-// When --include-vercel is passed, pull production env from Vercel and merge on top of local env.
-// Vercel values override local (they represent the "real" prod state).
-function readVercelEnv() {
-  if (!existsSync(resolve(".vercel/project.json"))) {
-    return { ok: false, reason: ".vercel/project.json absent - projet non linké à Vercel", vars: {} };
-  }
-  // Outside the repository, on purpose: the plugin's .gitignore maintenance only
-  // covers `.env` itself, and a production env file left behind in the working
-  // tree (a killed process skips the finally below) would sit one `git add` away
-  // from a commit. A file that never enters the tree needs no rule to protect it.
-  const tmpFile = join(tmpdir(), `hypervibe-check-deps-${process.pid}.env`);
+// With --include-host, the production variables at the project's host, merged on top of the local
+// env (they represent the "real" prod state). A secret the host never gives back is listed apart,
+// never an empty value: it must not hide the local one (a database set up locally was reported
+// missing).
+async function readHostEnv() {
   try {
-    // vercel env pull writes to the given path; a tmp file avoids clobbering user .env files
-    execSync(`vercel env pull "${tmpFile}" --environment=production --yes`, {
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    if (!existsSync(tmpFile)) {
-      return { ok: false, reason: "vercel env pull a réussi mais pas de fichier généré", vars: {} };
-    }
-    // A secret comes back as KEY="": Vercel never gives its value. That empty string must not
-    // hide the local value (a database set up locally was reported missing).
-    const pulled = parseEnvContent(readFileSync(tmpFile, "utf8"));
-    const vars = Object.fromEntries(Object.entries(pulled).filter(([, v]) => v !== ""));
-    const unreadable = Object.keys(pulled).filter((k) => pulled[k] === "");
-    return { ok: true, reason: "vars Vercel prod récupérées", vars, unreadable };
+    const st = await openHost({ projectDir: process.cwd() });
+    const { values, unreadable } = await readVars(st, "production");
+    return { ok: true, reason: `variables de production lues chez ${st.displayName}`, vars: values, unreadable };
   } catch (e) {
-    return { ok: false, reason: `vercel env pull a échoué: ${String(e.message || e).slice(0, 200)}`, vars: {} };
-  } finally {
-    try { if (existsSync(tmpFile)) unlinkSync(tmpFile); } catch {}
+    const reason = e?.code === EXIT.NOT_FOUND
+      ? "aucun site inscrit au registre du projet ni relié dans son dossier"
+      : `lecture chez l'hébergeur impossible: ${String(e?.message || e).slice(0, 200)}`;
+    return { ok: false, reason, vars: {} };
   }
 }
 
 const localEnv = readMergedEnv();
 let env = localEnv;
-let vercelEnvInfo = null;
-if (includeVercel) {
-  vercelEnvInfo = readVercelEnv();
-  if (vercelEnvInfo.ok) {
-    env = { ...localEnv, ...vercelEnvInfo.vars };
+let hostEnvInfo = null;
+if (includeHost) {
+  hostEnvInfo = await readHostEnv();
+  if (hostEnvInfo.ok) {
+    env = { ...localEnv, ...hostEnvInfo.vars };
   }
-  // If the pull failed, we silently fall back to local-only - the caller can still see vercelEnvInfo in the output.
+  // If the read failed, we silently fall back to local-only - the caller can still see hostEnvInfo in the output.
 }
 
 // -----------------------------------------------------------------------------
 // db check
 // -----------------------------------------------------------------------------
 function checkDb() {
-  const url = env.DATABASE_URL;
+  // DATABASE_URL in the database facade's ONE order (scripts/db/connection.mjs: the environment, .env
+  // before .env.local, apps/web, the parents), never the merge of the files above, where .env.local
+  // wins: /add-db judged the database by one connection while run-sql, check and schema-drift
+  // reached another (revue finale, 2.8). The host's production value, when asked for, comes first.
+  const url = (includeHost && hostEnvInfo?.ok ? hostEnvInfo.vars.DATABASE_URL : null) || resolveConnection({ projectDir: resolve(".") })?.url || "";
   if (!url || url.trim() === "") {
     return { ok: false, reason: "DATABASE_URL absent du .env" };
   }
@@ -193,47 +166,58 @@ function checkDb() {
 // -----------------------------------------------------------------------------
 // email check
 // -----------------------------------------------------------------------------
-function checkEmail() {
-  const placeholderPatterns = [
-    /^$/,
-    /placeholder/i,
-    /^your[-_]?api[-_]?key/i,
-    /^xxx+/i,
-    /^re_your/i,
-    /^xkeysib-your/i,
-  ];
+// Which sender the project uses, read by the email facade (`which`: the key's variable or the
+// package in the project, else the organisation's choice; several and nothing to choose between
+// them is said, never one taken in silence, C27); whether its key is in the project's environment
+// (`ok`: a real value, not a placeholder); and whether the sending code is in place (`wired`:
+// src/server/mail.ts in the site's folder). In an organisation the administrator delivers the project's key
+// before anyone writes the code, so a key present does not say the code is there (C15).
+const PLACEHOLDER = [/^$/, /placeholder/i, /^your[-_]?api[-_]?key/i, /^x{3,}/i, /^[a-z]+[-_]your/i, /^changeme$/i, /^todo$/i];
+function looksReal(value) {
+  const v = String(value ?? "").trim();
+  return v !== "" && !PLACEHOLDER.some((re) => re.test(v));
+}
 
-  function looksReal(value) {
-    if (!value || value.trim() === "") return false;
-    return !placeholderPatterns.some((re) => re.test(value));
+async function checkEmail() {
+  const site = resolve(webDir);
+  const wired = ["", join("apps", "web")].some((sub) => existsSync(join(site, sub, "src", "server", "mail.ts")));
+  let facade;
+  let w;
+  try {
+    facade = await import("./email/email.mjs");
+    w = await facade.which({ projectDir: site });
+  } catch (e) {
+    return { ok: false, provider: null, wired, reason: `expéditeur illisible : ${e?.message ?? e}` };
   }
-
-  const resend = env.RESEND_API_KEY;
-  const brevo = env.BREVO_API_KEY;
-  // Brevo since 3.4.34 / 2.5.13: the project's own sending application, its two variables together.
-  // A key made by hand (BREVO_API_KEY) still counts: a project set up before, or the fallback.
-  const brevoApp = looksReal(env.BREVO_CLIENT_ID) && looksReal(env.BREVO_CLIENT_SECRET);
-
-  const resendReal = looksReal(resend);
-  const brevoReal = looksReal(brevo);
-
-  if (resendReal) {
-    return { ok: true, provider: "resend", reason: "RESEND_API_KEY présente et non-placeholder" };
+  if (w.ambiguous) {
+    return { ok: false, provider: null, how: null, ambiguous: true, candidates: w.candidates, wired, reason: `le projet porte plusieurs expéditeurs (${w.candidates.join(", ")}) : à choisir, jamais en silence` };
   }
-  if (brevoApp) {
-    return { ok: true, provider: "brevo", reason: "BREVO_CLIENT_ID et BREVO_CLIENT_SECRET présentes et non-placeholder" };
+  if (!w.provider) {
+    return { ok: false, provider: null, how: null, ambiguous: false, candidates: [], wired, ...(w.proposed ? { proposed: w.proposed } : {}), reason: "aucun expéditeur dans ce projet, ni choisi pour l'organisation" };
   }
-  if (brevoReal) {
-    return { ok: true, provider: "brevo", reason: "BREVO_API_KEY présente et non-placeholder" };
+  let names = [];
+  let own = [];
+  try {
+    const { module: mod } = await facade.openEmail({ provider: w.provider, projectDir: site, credential: () => null });
+    names = mod.meta?.secret?.env ?? [];
+    // A project's key of several variables (A1 of the email contract, 22/11/2026: a sending
+    // application of the sender): held only when every one of them is there.
+    own = Array.isArray(mod.meta?.env?.projectKey) ? mod.meta.env.projectKey : [];
+  } catch (e) {
+    return { ok: false, provider: w.provider, how: w.how, ambiguous: false, candidates: w.candidates, wired, reason: `module d'envoi illisible : ${e?.message ?? e}` };
   }
-
-  const reasons = [];
-  if (!resend) reasons.push("RESEND_API_KEY absente");
-  else if (!resendReal) reasons.push("RESEND_API_KEY ressemble à un placeholder");
-  if (!brevo) reasons.push("ni BREVO_CLIENT_ID et BREVO_CLIENT_SECRET, ni BREVO_API_KEY");
-  else if (!brevoReal) reasons.push("BREVO_API_KEY ressemble à un placeholder");
-
-  return { ok: false, provider: null, reason: reasons.join(" ; ") };
+  const keyed = (own.length > 0 && own.every((name) => looksReal(env[name]))) || names.some((name) => looksReal(env[name]));
+  return {
+    ok: keyed,
+    provider: w.provider,
+    how: w.how,
+    ambiguous: false,
+    candidates: w.candidates,
+    wired,
+    reason: keyed
+      ? `${w.provider} : sa clé est dans l'environnement du projet`
+      : `${w.provider} (${w.how === "project" ? "son code est dans le projet" : "le choix de l'organisation"}) : sa clé n'est pas dans l'environnement du projet`,
+  };
 }
 
 // -----------------------------------------------------------------------------
@@ -284,35 +268,26 @@ function checkAuth() {
 }
 
 // -----------------------------------------------------------------------------
-// vercel check
+// host check: the project's site, as the host's facade designates it (no network)
 // -----------------------------------------------------------------------------
-function checkVercel() {
-  const path = resolve(".vercel/project.json");
-  if (!existsSync(path)) {
-    return { ok: false, reason: "projet pas linké à Vercel (.vercel/project.json absent)" };
-  }
+async function checkHost() {
   try {
-    const content = JSON.parse(readFileSync(path, "utf8"));
-    if (!content.projectId || !content.orgId) {
-      return { ok: false, reason: ".vercel/project.json présent mais incomplet (projectId/orgId manquants)" };
-    }
-    return {
-      ok: true,
-      reason: `projet linké à Vercel (projectId: ${content.projectId})`,
-      projectId: content.projectId,
-      orgId: content.orgId,
-    };
+    const st = await openHost({ projectDir: process.cwd() });
+    const { app, from } = await appOf(st);
+    const where = from === "manifest" ? "inscrit au registre du projet" : "relié dans son dossier";
+    return { ok: true, reason: `site ${app.name ?? app.id} chez ${st.displayName} (${where})`, host: st.provider, app: { id: app.id, name: app.name ?? null, scope: app.scope ?? null }, from };
   } catch (e) {
-    return { ok: false, reason: `.vercel/project.json illisible: ${e.message}` };
+    if (e?.code === EXIT.NOT_FOUND) return { ok: false, reason: "aucun site inscrit au registre du projet ni relié dans son dossier" };
+    return { ok: false, reason: String(e?.message || e).slice(0, 200) };
   }
 }
 
 // -----------------------------------------------------------------------------
-// github-repo check
+// repository check
 // -----------------------------------------------------------------------------
 function findGitConfigWalkUp() {
   // Walk up from cwd until we find .git/config or hit the filesystem root.
-  // This is useful for monorepo sub-apps (e.g. acme/apps/demo-app) where .git lives at the monorepo root.
+  // This is useful for monorepo sub-apps (e.g. books/apps/orion) where .git lives at the monorepo root.
   let dir = resolve(".");
   while (true) {
     const candidate = join(dir, ".git", "config");
@@ -325,32 +300,35 @@ function findGitConfigWalkUp() {
   }
 }
 
-function checkGithubRepo() {
+/** Is the project pushed to its forge? The ORIGIN of its repository, read by the forge contract's
+ *  one analysis (a dot kept in a name), and its host one of the project's forge (its module says
+ *  which). No network call. */
+async function checkRepository() {
   const found = findGitConfigWalkUp();
   if (!found) {
     return { ok: false, reason: "pas un repo git (aucun .git/config trouvé en remontant l'arborescence)" };
   }
-  const content = readFileSync(found.path, "utf8");
-  // Match github.com URL: https://github.com/owner/repo(.git) OR git@github.com:owner/repo(.git)
-  // Allow dots in repo name (e.g., `my-project.com`) - capture greedily then strip trailing `.git` if present.
-  const match = content.match(/url\s*=\s*(?:https?:\/\/[^@\s]*@?|git@)github\.com[:/]([^/\s]+)\/([^\s]+?)\s*$/m);
-  if (!match) {
-    return { ok: false, reason: "repo git sans remote GitHub" };
+  const { openForge, remoteOf } = await import("./forge/forge.mjs");
+  const origin = remoteOf(found.root);
+  if (!origin) return { ok: false, reason: "repo git sans remote origin vers un dépôt" };
+  let forge;
+  try {
+    forge = await openForge({ projectDir: found.root });
+  } catch (e) {
+    return { ok: false, reason: `la forge du projet n'a pas pu être ouverte (${String(e?.message ?? e).slice(0, 160)})` };
   }
-  const owner = match[1];
-  let repo = match[2];
-  // Strip trailing `.git` extension if present
-  if (repo.endsWith(".git")) repo = repo.slice(0, -4);
-  // If .git was found by walking up, surface the root dir so callers can cd there if needed
+  if (!(forge.module.meta.hosts ?? []).includes(origin.host)) {
+    return { ok: false, reason: `origin pousse vers ${origin.host}, pas vers ${forge.displayName}, la forge du projet` };
+  }
   const walkedUp = found.root !== resolve(".");
   return {
     ok: true,
-    reason: walkedUp
-      ? `remote GitHub: ${owner}/${repo} (repo racine: ${found.root.replace(/\\/g, "/")})`
-      : `remote GitHub: ${owner}/${repo}`,
-    owner,
-    repo,
-    nameWithOwner: `${owner}/${repo}`,
+    reason: walkedUp ? `dépôt ${origin.path} chez ${forge.displayName} (repo racine: ${found.root.replace(/\\/g, "/")})` : `dépôt ${origin.path} chez ${forge.displayName}`,
+    provider: forge.provider,
+    repository: origin.path,
+    owner: origin.owner,
+    repo: origin.name,
+    nameWithOwner: origin.path,
     repoRoot: found.root.replace(/\\/g, "/"),
   };
 }
@@ -408,196 +386,99 @@ function checkStripe() {
 }
 
 // -----------------------------------------------------------------------------
-// storage (Cloudflare R2) check
+// storage check, through the storage contract (scripts/storage/): the neutral S3_*
+// names of the projects created since the contract, or the older ones. Where the
+// bucket lives comes from the project's manifest, which records it at creation; for
+// a bucket it does not record, the module gives a hint from the endpoint, said as a
+// hint (`residencySource: "endpoint"`).
 // -----------------------------------------------------------------------------
-function checkStorage() {
-  const accountId = env.R2_ACCOUNT_ID || env.CLOUDFLARE_ACCOUNT_ID;
-  const accessKey = env.R2_ACCESS_KEY_ID;
-  const secretKey = env.R2_SECRET_ACCESS_KEY;
-  const endpoint = env.R2_ENDPOINT;
+async function checkStorage() {
+  const { storageFromEnv, ENV, LEGACY_ENV } = await import("./storage/contract.mjs");
+  const conf = storageFromEnv(env);
+  if (!conf.naming) return { ok: false, reason: "aucune variable de stockage dans l'environnement du projet" };
+  const names = conf.naming === "legacy" ? LEGACY_ENV : ENV;
+  const missing = ["endpoint", "bucket", "accessKeyId", "secretAccessKey"]
+    .map((k) => names[k])
+    .filter((n) => !String(env[n] ?? "").trim());
+  if (missing.length > 0) return { ok: false, reason: `absent(e)s: ${missing.join(", ")}`, naming: conf.naming };
+  if (!conf.hasKeys) return { ok: false, reason: "une des clés du stockage ressemble à un placeholder", naming: conf.naming };
 
-  const missing = [];
-  if (!accountId || accountId.trim() === "") missing.push("R2_ACCOUNT_ID");
-  if (!accessKey || accessKey.trim() === "") missing.push("R2_ACCESS_KEY_ID");
-  if (!secretKey || secretKey.trim() === "") missing.push("R2_SECRET_ACCESS_KEY");
-  if (missing.length > 0) {
-    return { ok: false, reason: `absent(e)s: ${missing.join(", ")}` };
+  let provider = null;
+  let residency = null;
+  let residencySource = null;
+  let inEu = null;
+  try {
+    const storage = await import("./storage/storage.mjs");
+    const st = await storage.openStorage({ projectDir: process.cwd() });
+    provider = st.provider;
+    const declared = storage.manifestBuckets(st).buckets.find((b) => b.name === conf.settings.bucket && b.residency);
+    if (declared) {
+      residency = declared.residency;
+      residencySource = "manifest";
+    } else if (typeof st.module.meta.residencyHint === "function") {
+      residency = st.module.meta.residencyHint(conf.settings);
+      residencySource = residency ? "endpoint" : null;
+    }
+    if (residency) inEu = Boolean(st.module.residencies().find((r) => r.id === residency)?.eu);
+  } catch {
+    // An unreadable stack manifest: the residency stays unknown, and is said so below.
   }
-
-  const values = [accountId, accessKey, secretKey];
-  if (values.some((v) => /placeholder|your_/i.test(v))) {
-    return { ok: false, reason: "une des vars R2 ressemble à un placeholder" };
-  }
-
-  // Detect jurisdiction from endpoint format:
-  //   EU jurisdiction: https://<account>.eu.r2.cloudflarestorage.com
-  //   Default:         https://<account>.r2.cloudflarestorage.com
-  // Projects created or migrated to EU jurisdiction must use the .eu. endpoint.
-  // If R2_ENDPOINT is missing OR doesn't include .eu., flag it as a soft warning
-  // (still ok:true so existing setups don't break, but the consumer skill can
-  // surface a migration suggestion to the user).
-  const isEu = typeof endpoint === "string" && /\.eu\.r2\.cloudflarestorage\.com/i.test(endpoint);
-  const jurisdictionWarning = !endpoint
-    ? "R2_ENDPOINT absent - impossible de vérifier la juridiction"
-    : !isEu
-    ? "R2_ENDPOINT ne contient pas '.eu.' - le bucket est probablement en juridiction par défaut (non-RGPD strict). Migration vers juridiction EU recommandée."
-    : null;
+  const residencyWarning = !residency
+    ? "résidence du bucket inconnue : elle n'est pas inscrite au manifeste du projet"
+    : inEu === false
+      ? `le bucket n'est pas dans une résidence européenne (${residency}) : migration vers l'UE recommandée`
+      : null;
 
   return {
     ok: true,
-    reason: "R2 (Cloudflare storage) configuré",
-    bucket: env.R2_BUCKET_NAME ?? null,
-    publicUrl: env.R2_PUBLIC_URL ?? null,
-    jurisdiction: isEu ? "eu" : (endpoint ? "default" : "unknown"),
-    jurisdictionWarning,
+    reason: "stockage configuré",
+    provider,
+    naming: conf.naming,
+    bucket: conf.settings.bucket,
+    publicUrl: conf.settings.publicUrl,
+    residency,
+    residencySource,
+    residencyWarning,
   };
 }
 
 // -----------------------------------------------------------------------------
-// cloudflare check - multi-source detection
-//
-// Cloudflare access on this machine can come from THREE places:
-//   1. CLOUDFLARE_API_TOKEN / CF_API_TOKEN env var in the current process
-//   2. Same var, set via setx (Windows) or shell rc (Mac/Linux) but not loaded
-//      into Claude Code's bash subshells (classic macOS launchd issue)
-//   3. Wrangler OAuth session (via `wrangler login`, no env var involved)
-//
-// We probe all three. The check passes if ANY of them works. If multiple are
-// present, we surface a warning when they belong to DIFFERENT Cloudflare
-// accounts (the case that bit Abdel: old wrangler login on account A, fresh
-// `/start` token on account B → operations went to A while we thought they'd
-// go to B).
+// zone check - the zone host's key, through its facade (lot 8, step 5d)
 // -----------------------------------------------------------------------------
-async function checkCloudflare() {
-  // Source 1+2: env var (current shell first, then User scope via helper)
-  let envToken = process.env.CLOUDFLARE_API_TOKEN || process.env.CF_API_TOKEN;
-  let envVarName = process.env.CLOUDFLARE_API_TOKEN
-    ? "CLOUDFLARE_API_TOKEN"
-    : process.env.CF_API_TOKEN
-      ? "CF_API_TOKEN"
-      : null;
-  let envSource = envToken ? "process.env" : null;
-
-  if (!envToken) {
-    // Try User-scope persistent storage (registry on Windows, ~/.zshrc on Mac, ~/.bashrc on Linux).
-    const fromUser =
-      readUserEnv("CLOUDFLARE_API_TOKEN") || readUserEnv("CF_API_TOKEN");
-    if (fromUser) {
-      envToken = fromUser;
-      envVarName = readUserEnv("CLOUDFLARE_API_TOKEN")
-        ? "CLOUDFLARE_API_TOKEN"
-        : "CF_API_TOKEN";
-      envSource = "user-scope";
-    }
-  }
-
-  // Validate the env token if we have one (live API call)
-  let envAccountId = null;
-  let envValid = false;
-  let envReason = null;
-  if (envToken && envToken.trim() !== "" && !/placeholder|your_/i.test(envToken)) {
-    // The token goes in a request of this process, never on a command line, where anything
-    // running on the machine can read it (SECURITY.md; until 3.3.5 it went to curl as an argument).
-    const cf = async (path) => {
-      const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, { headers: { Authorization: `Bearer ${envToken}` }, signal: AbortSignal.timeout(10000) });
-      return res.json();
-    };
-    try {
-      const parsed = await cf("/user/tokens/verify");
-      if (parsed.success === true && parsed.result?.status === "active") {
-        envValid = true;
-        // Get account ID from a separate call (token verify doesn't return it).
-        try {
-          const accParsed = await cf("/accounts?per_page=1");
-          envAccountId = accParsed.result?.[0]?.id ?? null;
-        } catch {/* non-fatal */}
-      } else {
-        envReason = `token Cloudflare rejeté par l'API (status: ${parsed.result?.status ?? "inconnu"})`;
-      }
-    } catch (e) {
-      envReason = `validation API Cloudflare impossible: ${String(e.message || e).slice(0, 100)}`;
-    }
-  } else if (envToken && /placeholder|your_/i.test(envToken)) {
-    envReason = `${envVarName} ressemble à un placeholder`;
-  }
-
-  // Source 3: Wrangler OAuth (works without env var)
-  let wranglerOk = false;
-  let wranglerAccountId = null;
-  let wranglerEmail = null;
+/** The zone host's key, read by its facade (scripts/dns/dns.mjs) where this harness keeps it: the
+ *  vault first, never an older environment variable (S3); ok only when the key answers and has
+ *  the rights the domain skills use (S2). A command line's own session is not read:
+ *  the skills never use it (S4). Lot 8, step 5d. */
+async function checkZone() {
   try {
-    const out = execSync("wrangler whoami", {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 10000,
-    });
-    if (out && /You are logged in|Account Name/i.test(out)) {
-      wranglerOk = true;
-      const accMatch = out.match(/\b([0-9a-f]{32})\b/);
-      wranglerAccountId = accMatch?.[1] ?? null;
-      const emailMatch = out.match(/with the email\s+([^\s]+)/);
-      wranglerEmail = emailMatch?.[1] ?? null;
-    }
-  } catch {
-    // wrangler not installed or not logged in - non-fatal, env var path may still work
-  }
-
-  // Synthesize result
-  if (envValid && wranglerOk) {
-    if (envAccountId && wranglerAccountId && envAccountId !== wranglerAccountId) {
-      // Account mismatch - return ok:true (both work) but flag the divergence.
-      // Skills consuming this should warn the user before doing destructive ops.
-      return {
-        ok: true,
-        reason: `token Cloudflare ET wrangler OAuth présents MAIS comptes différents (env: ${envAccountId}, oauth: ${wranglerAccountId})`,
-        varName: envVarName,
-        source: envSource,
-        accountMismatch: true,
-        envAccountId,
-        wranglerAccountId,
-        wranglerEmail,
-      };
-    }
+    const { openDns } = await import("./dns/dns.mjs");
+    const dns = await openDns({ projectDir: process.cwd() });
+    const s = await dns.module.status();
+    const missing = s.missing ?? [];
+    // Rights on a zone an account without any zone could not try: the key is there, they are tried
+    // at the first domain, never said held (final review, 20/10/2026).
+    const untried = s.untried ?? [];
+    const ok = s.signedIn === true && missing.length === 0;
     return {
-      ok: true,
-      reason: `Cloudflare OK : token (${envSource}, ${envVarName}) + wrangler OAuth (${wranglerEmail ?? "unknown email"})`,
-      varName: envVarName,
-      source: envSource,
-      accountMismatch: false,
-      envAccountId,
-      wranglerAccountId,
-      wranglerEmail,
+      ok,
+      provider: dns.provider,
+      displayName: dns.displayName,
+      // In French, like every other reason of this script (R7, revue finale 7.18: these five were the
+      // only English ones). The skill says them in the person's language.
+      reason: ok
+        ? untried.length
+          ? `${dns.displayName} : la clé répond ; ses droits sur une zone (${untried.join(", ")}) s'essaient au premier domaine, le compte n'ayant pas encore de zone`
+          : `${dns.displayName} : la clé répond, avec les droits dont se servent les skills du domaine`
+        : s.signedIn === true
+          ? `${dns.displayName} : il manque à la clé ${missing.join(", ")}`
+          : `${dns.displayName} : ${s.reason ?? "la clé ne répond pas"} - lancer /start-hypervibe-code pour la mettre en place`,
+      ...(missing.length ? { missing } : {}),
+      ...(untried.length ? { untried } : {}),
+      ...(s.procedure ? { procedure: s.procedure } : {}),
     };
+  } catch (e) {
+    return { ok: false, reason: `l'hébergeur de zone n'a pas pu être lu : ${String(e?.message || e).slice(0, 200)}`, ...(e?.code ? { code: e.code } : {}) };
   }
-
-  if (envValid) {
-    return {
-      ok: true,
-      reason: `Cloudflare OK via env var (${envSource}, ${envVarName})${envSource === "user-scope" ? " - pense à \"export CLOUDFLARE_API_TOKEN=$(...)\" au début des skills wrangler pour les sessions bash" : ""}`,
-      varName: envVarName,
-      source: envSource,
-    };
-  }
-
-  if (wranglerOk) {
-    return {
-      ok: true,
-      reason: `Cloudflare OK via wrangler OAuth (${wranglerEmail ?? "unknown email"}) - aucun token env var trouvé`,
-      source: "oauth",
-      wranglerAccountId,
-      wranglerEmail,
-    };
-  }
-
-  // Nothing works
-  if (envToken && envReason) {
-    return { ok: false, reason: `${envReason} - lance /start pour regénérer` };
-  }
-  return {
-    ok: false,
-    reason:
-      "aucun accès Cloudflare détecté : ni token env var (CLOUDFLARE_API_TOKEN), ni wrangler OAuth (`wrangler whoami`). Lance /start pour configurer.",
-  };
 }
 
 // -----------------------------------------------------------------------------
@@ -776,13 +657,13 @@ const dispatchers = {
   db: checkDb,
   email: checkEmail,
   auth: checkAuth,
-  vercel: checkVercel,
-  "github-repo": checkGithubRepo,
+  host: checkHost,
+  repository: checkRepository,
   i18n: checkI18n,
   stripe: checkStripe,
   storage: checkStorage,
   analytics: checkAnalytics,
-  cloudflare: checkCloudflare,
+  zone: checkZone,
   "dark-mode": checkDarkMode,
   tests: checkTests,
 };
@@ -797,37 +678,40 @@ for (const check of checks) {
   }
 }
 
-// When Vercel was requested, surface info about the pull so callers know whether values came from local only or local+vercel.
-// IMPORTANT: don't leak secret values - only expose KEYS (var names) that were pulled from Vercel.
-if (includeVercel) {
-  const pullSummary = vercelEnvInfo
-    ? { ok: vercelEnvInfo.ok, reason: vercelEnvInfo.reason, keys: Object.keys(vercelEnvInfo.vars || {}), unreadable: vercelEnvInfo.unreadable || [] }
+// When the host was requested, say where the values came from: local only, or local + the host.
+// IMPORTANT: never a value - only the NAMES of the variables read at the host.
+if (includeHost) {
+  const pullSummary = hostEnvInfo
+    ? (({ ok, reason, vars, unreadable }) => ({ ok, reason, keys: Object.keys(vars || {}), unreadable: unreadable || [] }))(hostEnvInfo)
     : null;
   result._meta = {
-    sources: vercelEnvInfo?.ok ? ["local", "vercel-production"] : ["local"],
-    vercelPull: pullSummary,
+    sources: hostEnvInfo?.ok ? ["local", "host-production"] : ["local"],
+    hostPull: pullSummary,
   };
 }
 
-// The shared clock deployed from this machine keeps the code of the day it was
-// last deployed, and a plugin installed by hand (an upload in Claude Desktop)
-// never brings it in step: a user found his worker three weeks behind, by
-// chance (reported on 3.1.7). Local comparison, no network, no deploy: a line
-// worth saying in every skill that runs this check.
-{
-  const deployedWorker = join(homedir(), ".hypervibe-jobs", "worker.js");
-  const latestWorker = join(dirname(fileURLToPath(import.meta.url)), "shared-worker", "worker.js");
-  if (existsSync(deployedWorker) && existsSync(latestWorker)) {
-    try {
-      const stale = readFileSync(deployedWorker, "utf8") !== readFileSync(latestWorker, "utf8");
-      result._meta = {
-        ...(result._meta || {}),
-        sharedWorker: stale
-          ? { stale: true, hint: "the shared clock runs an older plugin version (a manual install never updates it): /update-hypervibe or /quotas brings it in step, and asks before redeploying" }
-          : { stale: false },
-      };
-    } catch {}
+// The shared clock keeps the code of the day it was last brought up to date, and
+// a plugin installed by hand (an upload in Claude Desktop) never brings it in
+// step: a user found his worker three weeks behind, by chance (reported on
+// 3.1.7). Local comparison, no network, no deploy: a line worth saying in every
+// skill that runs this check. What is compared is this machine's working copy of
+// the clock: /update-hypervibe-code then looks at the clock itself.
+// Asked of the clock's module through its facade (`local`: what this machine holds of the clock,
+// no provider, no key read), never read in the clock's folder from here.
+try {
+  const { openClock } = await import("./clock/clock.mjs");
+  const st = await openClock({ projectDir: process.cwd() });
+  const held = typeof st.module.local === "function" ? await st.module.local() : null;
+  if (held?.heldHere) {
+    result._meta = {
+      ...(result._meta || {}),
+      sharedClock: held.behind
+        ? { stale: true, hint: "this machine's copy of the shared clock holds an older version of its code than this plugin (a manual install of the plugin never updates the clock): /update-hypervibe-code checks the clock and brings it up to date when it needs it, asking before redeploying" }
+        : { stale: false },
+    };
   }
+} catch {
+  // No clock module for this project, or nothing readable here: no line, never a failure.
 }
 
 process.stdout.write(JSON.stringify(result));

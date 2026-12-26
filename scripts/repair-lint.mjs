@@ -15,12 +15,13 @@
 // pnpm 10 reads the block only in .npmrc (10.4.1 and 10.5.2, found on 2026-10-06 on two projects
 // that pin them, where 3.4.5's block alone repaired nothing): pnpm itself is asked, in the project
 // (pnpmReadsHoist). With --write, the files to commit are listed in `commit`: the lockfile does
-// not change (checked on 2026-10-05 with a frozen install under pnpm 10, Vercel's, and pnpm 11,
+// not change (checked on 2026-10-05 with a frozen install under pnpm 10, a host's build image of the day, and pnpm 11,
 // and on 2026-10-06 under pnpm 10.4.1 and 10.5.2). The reinstall is a frozen one (CI): when the
 // lockfile is not in step with package.json, it stops, and that is said, never forced.
 // Exit 0, or 1 when a step failed (`step` says which).
 
 import { spawnSync } from "node:child_process";
+import { pnpmEnv } from "./_pnpm-store.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -74,7 +75,7 @@ export function diagnose(dir, { ask } = {}) {
   return { needed: true, block, npmrc, reachable: reach, reason: block === "absent" ? "block-missing" : npmrcNeeded ? "npmrc-missing" : "reinstall-needed" };
 }
 
-export function repair(dir, { run = (cmd, cwd) => spawnSync(cmd, { cwd, shell: true, encoding: "utf8", env: { ...process.env, CI: "true" } }), ask } = {}) {
+export function repair(dir, { run = (cmd, cwd) => spawnSync(cmd, { cwd, shell: true, encoding: "utf8", env: pnpmEnv(cmd, cwd, { ...process.env, CI: "true" }) }), ask } = {}) {
   const before = diagnose(dir, { ask });
   if (!before.needed) return { ...before, written: false, reinstalled: false };
   const commit = [];
@@ -104,9 +105,9 @@ export function repair(dir, { run = (cmd, cwd) => spawnSync(cmd, { cwd, shell: t
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

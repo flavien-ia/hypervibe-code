@@ -1,6 +1,6 @@
 # /prof
 
-Vous explique en français simple comment Hypervibe fonctionne et à quoi sert chaque brique technique. Avec des analogies du quotidien et autant de questions que vous voulez, pour devenir autonome sans devoir être développeur.
+Vous explique en français simple comment Hypervibe Code fonctionne et à quoi sert chaque brique technique. Avec des analogies du quotidien et autant de questions que vous voulez, pour devenir autonome sans devoir être développeur.
 
 ## Quand l'utiliser
 
@@ -30,7 +30,7 @@ Si vous dites "tout" ou "commence par le début", elle déroule les 8 sujets dan
 
 Rien sur votre ordinateur, c'est une session conversationnelle pure. Mais à la fin, vous comprenez :
 - Ce qu'est une "app web" et comment elle est construite
-- Ce que font GitHub, Vercel, Neon, et les autres services
+- Ce que font la forge, l'hébergeur, la base de données et les autres services (par défaut GitHub, Vercel, Neon)
 - Pourquoi Hypervibe fait tel ou tel choix technique
 - Comment vous y prendre pour faire évoluer votre app
 

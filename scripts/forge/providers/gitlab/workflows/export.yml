@@ -1,0 +1,31 @@
+# Database export.
+#
+# Exports the project's database on a schedule (its data, in the format of /save-project) with a key
+# that can only read it, into the place the project keeps its exports, and keeps the latest ones.
+# GitLab tells of a failed run by itself, to the owner of this automation's schedule.
+#
+# Its schedule is not run from this file: GitLab keeps it apart (Build, Pipeline schedules), made by
+# the harness in the name of the account it acts with, from these lines:
+#   schedule: "{{SCHEDULE}}"
+{{TIMEZONE}}
+#
+# Written and updated by the harness (its database facade: export-setup). The script is the
+# harness's own ({{SCRIPTS}}/{{SCRIPT}}), and imports only what the repository carries next to it.
+#
+# The project's CI/CD variables it reads (set by the harness, never by hand in this file):
+{{SECRETS}}
+
+hv-db-export:
+  image: {{IMAGE}}
+  rules:
+    - if: ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "api") && ${{AUTOMATION}} == "{{FILE}}"
+  # One export at a time; an export never cancels the one before.
+  resource_group: db-export
+  timeout: 30 minutes
+  variables:
+    # The run's key is not left in the copy, and the log's lines carry no time before them.
+    FF_GIT_URLS_WITHOUT_TOKENS: "true"
+    FF_TIMESTAMPS: "false"
+  script:
+    # Nothing is installed: the image carries Node, and the script asks for nothing else.
+    - node {{SCRIPTS}}/{{SCRIPT}}

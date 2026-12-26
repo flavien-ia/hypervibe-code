@@ -26,11 +26,12 @@
 //   tokens, keys, passwords, connection strings. The CLI refuses them.
 // - Versioned with the code (do NOT gitignore `.hypervibe/`): the manifest
 //   documents the project's infrastructure for humans too.
-// - `shared: true` marks infrastructure used by several projects (e.g. the
-//   `hypervibe-jobs` worker): consumers must NEVER delete a shared resource
-//   when deleting one project. A project's own registration on that worker
-//   (cron-job, db-backup) is not shared: `add` refuses the flag there, but for
-//   the backup of a database the manifest itself declares shared.
+// - `shared: true` marks infrastructure used by several projects (e.g. a
+//   database two projects read): consumers must NEVER delete a shared resource
+//   when deleting one project. A project's own registration on the account's
+//   clock (cron-job, db-backup) is not shared: `add` refuses the flag there, but
+//   for the backup of a database the manifest itself declares shared. The clock
+//   itself is the account's: it is never an entry of a project's manifest.
 //
 // USAGE
 // -----
@@ -46,25 +47,36 @@
 //
 // KINDS (aligned with the /delete-project scans)
 // ----------------------------------------------
-//   vercel-project, neon-project, r2-bucket, cf-worker, dns-zone,
-//   render-service, stripe-webhook, upstash-db, cron-job, db-backup,
-//   email-route, github-repo, ai-key, email-key (the project's own sending key: its id at
-//   Resend, or the name a Brevo key was made under, never the key; 3.4.16)
+//   host-app, db-database, r2-bucket, storage-bucket, cf-worker,
+//   dns-zone, dns-record, process, stripe-webhook, upstash-db, cron-job, db-backup,
+//   email-route, email-domain, email-key, ai-key, repository
+// (dns-record: a record the zone's facade wrote for the project, by its identifier in its zone,
+// with `zone`, `type` and what it is for (`purpose`), never its value: written by
+// scripts/dns/dns.mjs, decision D2: /delete-project shows it, and keeps it unless it is named.)
+// (repository: a project's repository at its forge, the forge contract's neutral kind, with
+// `provider`.)
+// (email-domain: the project's sending domain at its sender, with `provider`; email-key: the key
+// the harness made for the project at its sender, by its id there, with `provider` and the
+// `domain` it is limited to; never its value: written by scripts/email/email.mjs, decision D1.)
+// (plus the kinds a module wrote before its seam, which the module declares:
+// meta.manifest.kinds, accepted by `add` and read by every consumer.)
+// (storage-bucket: a bucket of a storage provider that has no kind of its own,
+// with `provider` and `residency`; written by scripts/storage/storage.mjs.)
 // Unknown kinds are accepted (forward compatibility) but flagged in output.
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { depotRacine, manifestExistant, emplacementCanonique } from "./locate.mjs";
 import { sameResource } from "./same-resource.mjs";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
+import { parseRemote } from "../forge/contract.mjs";
+import { CAPABILITIES } from "../stack/contract.mjs";
+import { moduleNames, openModule } from "../stack/modules.mjs";
 
 const KNOWN_KINDS = [
-  "vercel-project", "neon-project", "r2-bucket", "cf-worker", "dns-zone",
-  "render-service", "stripe-webhook", "upstash-db", "cron-job", "db-backup",
-  "email-route", "github-repo", "ai-key", "email-key",
+  "host-app", "db-database", "r2-bucket", "storage-bucket", "cf-worker", "dns-zone", "dns-record",
+  "stripe-webhook", "upstash-db", "cron-job", "db-backup",
+  "email-route", "email-domain", "email-key", "ai-key", "repository",
 ];
 
 // --- args ------------------------------------------------------------------
@@ -178,27 +190,42 @@ function emptyManifest() {
   };
 }
 
-// Identity of a resource inside the manifest: kind + id when both sides have one, kind + name
-// (+ jurisdiction for R2) otherwise, and the host when nothing else is known: see
-// same-resource.mjs.
+// --- add -------------------------------------------------------------------
+/** The kinds a module wrote before the seam (meta.manifest.kinds of every module this harness
+ *  ships): known too, without this file naming a provider. `only` keeps one capability's. */
+async function moduleKinds(only) {
+  const kinds = [];
+  for (const capability of only ? [only] : Object.keys(CAPABILITIES)) {
+    for (const name of moduleNames(capability)) {
+      try {
+        const { module: mod } = await openModule(capability, name);
+        kinds.push(...(mod.meta?.manifest?.kinds ?? []));
+      } catch {
+        // A module that does not load is not this command's problem.
+      }
+    }
+  }
+  return kinds;
+}
 
 // A project's own registration on the shared clock is never shared, even though the clock is: a
 // scheduled task calls this project's own route, and a backup is this project's database's, shared
-// only when the manifest declares that database shared. Marked shared (the flag followed the
-// clock's), the deletion of the project left them in place, and the clock kept backing up a
-// deleted database (a user's migration, 29/09/2026).
-function neverSharedReason(kind, manifest) {
+// only when the manifest declares that database shared (under the neutral kind, or a kind its
+// module wrote before the seam: `dbKinds`). Marked shared (the flag followed the clock's), the
+// deletion of the project left them in place, and the clock kept backing up a deleted database
+// (a user's migration, 29/09/2026).
+function neverSharedReason(kind, manifest, dbKinds) {
   if (kind === "cron-job") {
-    return "--shared does not apply to a cron-job: the task calls this project's own route, and leaves with it. The shared clock itself is declared once, as cf-worker hypervibe-jobs --shared.";
+    return "--shared does not apply to a cron-job: the task calls this project's own route, and leaves with it. The shared clock itself is the account's, and is never deleted with a project.";
   }
-  if (kind === "db-backup" && !manifest.resources.some((r) => r.kind === "neon-project" && r.shared)) {
-    return "--shared does not apply to this db-backup: the backup is this project's database's, which the manifest does not declare shared (neon-project --shared). Marked shared, deleting the project would leave the clock backing up a deleted database.";
+  if (kind === "db-backup" && !manifest.resources.some((r) => dbKinds.includes(r.kind) && r.shared)) {
+    return "--shared does not apply to this db-backup: the backup is this project's database's, which the manifest does not declare shared (db-database --shared). Marked shared, deleting the project would leave the clock backing up a deleted database.";
   }
   return null;
 }
 
-// --- add -------------------------------------------------------------------
-function cmdAdd() {
+async function cmdAdd() {
+  const known = [...KNOWN_KINDS, ...(await moduleKinds())];
   const kind = arg("--kind");
   const name = arg("--name");
   const id = arg("--id");
@@ -211,7 +238,7 @@ function cmdAdd() {
   // A project's own registration on the shared clock is never shared (neverSharedReason): refused
   // here, and a flag written before 3.3.9 is dropped at the entry's next write, below.
   const manifest = load() || emptyManifest();
-  const neverShared = neverSharedReason(kind, manifest);
+  const neverShared = neverSharedReason(kind, manifest, ["db-database", ...(await moduleKinds("db"))]);
   if (neverShared && flag("--shared")) fail(neverShared);
 
   const entry = {
@@ -249,7 +276,7 @@ function cmdAdd() {
       action,
       resource: stored,
       file: FILE,
-      ...(KNOWN_KINDS.includes(kind) ? {} : { warning: `unknown kind "${kind}" (accepted, but check for a typo)` }),
+      ...(known.includes(kind) ? {} : { warning: `unknown kind "${kind}" (accepted, but check for a typo)` }),
     }),
   );
 }
@@ -266,6 +293,7 @@ function cmdRemove() {
     kind,
     ...(id ? { id } : {}),
     ...(name ? { name } : {}),
+    ...fields(),
     ...(arg("--jurisdiction") ? { jurisdiction: arg("--jurisdiction") } : {}),
   };
   const before = manifest.resources.length;
@@ -295,7 +323,7 @@ function cmdList() {
 
 // --- adopt -----------------------------------------------------------------
 // Deterministic adoption for projects that predate the manifest: derive
-// resources from the project's OWN identifiers (env vars, .vercel link,
+// resources from the project's OWN identifiers (env vars, the host tool's link,
 // wrangler.toml, git remote) - never from name similarity. Name-based
 // discovery stays where it belongs: in /delete-project's scans, presented to
 // a human for validation.
@@ -312,89 +340,46 @@ function readEnvFile(file, base = PROJECT_DIR) {
   return out;
 }
 
-async function neonProjectByHost(host) {
-  // The connection host pins the project with certainty - resolve id + name
-  // through the API when a key is available, by checking each project's
-  // endpoints. One-time cost, adoption only.
-  //
-  // Neon's project list is organisation-scoped and says nothing when the scope is missing: a
-  // personal key without `org_id` answers for the account's default organisation only, so a
-  // project living in any other organisation was never found, and the message blamed a missing
-  // key (a user's eight projects, 29/09/2026). Every organisation the key belongs to is searched:
-  // this lookup only reads, and the host designates one project whatever the organisation.
-  let apiKey = "";
-  let vaultGet = () => "";
+/** The database an existing project already has, as the manifest records it. The database
+ *  facade asks the project's module which database answers on the HOST of its connection
+ *  (only the host is handed over, never the connection). When it cannot tell (no provider
+ *  key in this harness, which is a collaborator's case on purpose, or the provider in
+ *  error), the host alone is recorded: still an identifier, and the reason is said. When
+ *  nothing can be recorded (the facade could not be opened, or the project's module does not
+ *  recognise the host), `{notRecorded}` says it, by the host alone, with the reason: never left
+ *  out in silence (R7, revue finale 7.22). */
+async function adoptDatabase(url) {
+  let host = null;
   try {
-    const { getSecret } = await import("../vault/vault.mjs");
-    vaultGet = (item, field) => {
-      try {
-        return getSecret(item, field) || "";
-      } catch {
-        return "";
-      }
-    };
-    apiKey = vaultGet("NEON", "api_key");
+    host = new URL(url).hostname || null;
   } catch {
-    /* vault unavailable */
+    host = null;
   }
-  if (!apiKey) {
-    const r = spawnSync("node", [join(__dirname, "..", "_read-user-env.mjs"), "NEON_API_KEY"], {
-      encoding: "utf8",
-    });
-    apiKey = (r.stdout || "").trim();
-  }
-  if (!apiKey) return { reason: "no-key" };
-  // Pooled connection strings carry a `-pooler` infix that the endpoints API
-  // does not: `ep-x-pooler.c-2...` and `ep-x.c-2...` are the same endpoint.
-  const cible = host.replace("-pooler.", ".");
-  const headers = { Authorization: `Bearer ${apiKey}` };
-  // The key's own scope first (its organisation, for an organisation key), then every
-  // organisation it belongs to.
-  const scopes = [null];
+  const notRecorded = (reason) => ({ notRecorded: { kind: "db-database", name: host, reason } });
+  let adoption = null;
   try {
-    const { resolveNeonOrg } = await import("../neon-org.mjs");
-    const org = await resolveNeonOrg(apiKey, vaultGet);
-    for (const id of [org.orgId, ...(org.orgs || []).map((o) => o.id)]) {
-      if (id && !scopes.includes(id)) scopes.push(id);
-    }
-  } catch {
-    /* no organisation helper here, or Neon unreachable: the key's own scope only */
+    const { openDb, adoptionOf } = await import("../db/db.mjs");
+    adoption = await adoptionOf(await openDb({ projectDir: PROJECT_DIR }), url);
+  } catch (e) {
+    return notRecorded(`the database's facade could not be opened: ${String(e?.message ?? e).replaceAll(url, "[connection]").slice(0, 160)}`);
   }
-  let read = 0;
-  for (const orgId of scopes) {
-    let projects;
-    try {
-      const res = await fetch(
-        `https://console.neon.tech/api/v2/projects?limit=400${orgId ? `&org_id=${encodeURIComponent(orgId)}` : ""}`,
-        { headers },
-      );
-      if (!res.ok) continue;
-      projects = (await res.json()).projects || [];
-      read += 1;
-    } catch {
-      continue;
-    }
-    const checks = await Promise.all(
-      projects.map(async (p) => {
-        try {
-          const eps = await (
-            await fetch(`https://console.neon.tech/api/v2/projects/${p.id}/endpoints`, { headers })
-          ).json();
-          const hosts = (eps.endpoints || []).map((e) => e.host);
-          return hosts.includes(cible) ? { id: p.id, name: p.name } : null;
-        } catch {
-          return null;
-        }
-      }),
-    );
-    const found = checks.find(Boolean);
-    if (found) return found;
+  if (!adoption) return notRecorded("its connection names no host that can be read");
+  if (!adoption.entry) {
+    return notRecorded(adoption.ours === false ? "its host is not one of the project's database provider" : (adoption.reason ?? "the project's database module could not tell which database answers on its host"));
   }
-  return read ? { reason: "not-found", scopes: read } : { reason: "unreachable" };
+  const { kind, id, name, fields } = adoption.entry;
+  return {
+    resource: { kind, ...(id ? { id } : {}), ...(name ? { name } : {}), ...(fields ?? {}) },
+    source: adoption.resolved
+      ? "DATABASE_URL host, resolved at the provider"
+      : `DATABASE_URL host (database unresolved${adoption.reason ? `: ${adoption.reason}` : ""})`,
+  };
 }
 
 async function cmdAdopt() {
   const found = [];
+  // What could not be recorded, and why: said in the output, never left out in silence.
+  const notRecorded = [];
   // Root first, aimed folder second: in a monorepo, `apps/web` values are the
   // more specific ones and win over the repo root's.
   const env = {
@@ -404,49 +389,48 @@ async function cmdAdopt() {
     ...readEnvFile(".env.local"),
   };
 
-  // Vercel: the link file carries the exact ids. Linked from the aimed
-  // folder or from the repo root, both are seen.
+  // The site: the link the host's own tool left in the aimed folder or at the repo root, read by
+  // the host module, and recorded under the neutral kind with its provider, its space and, when
+  // the host answers, its region (rule 10). Its region unread is said, never assumed.
+  let sharedDomain = null;
   try {
-    const lienVercel = [PROJECT_DIR, RACINE]
-      .map((b) => join(b, ".vercel", "project.json"))
-      .find(existsSync);
-    const link = JSON.parse(readFileSync(lienVercel, "utf8"));
-    if (link.projectId) {
+    const { openHost } = await import("../host/host.mjs");
+    const st = await openHost({ projectDir: PROJECT_DIR });
+    sharedDomain = st.module.meta.sharedDomain ?? null;
+    const link = [PROJECT_DIR, RACINE].map((b) => (typeof st.module.localLink === "function" ? st.module.localLink(b) : null)).find(Boolean);
+    if (link?.id) {
+      let region = null;
+      let note = null;
+      try {
+        region = (await st.module.findApp({ id: link.id, scope: link.scope ?? null })).region ?? null;
+      } catch (e) {
+        note = `region unread: ${String(e?.message || e).slice(0, 120)}`;
+      }
       found.push({
         resource: {
-          kind: "vercel-project",
-          id: link.projectId,
-          ...(link.orgId ? { orgId: link.orgId } : {}),
+          kind: "host-app",
+          id: link.id,
+          ...(link.name ? { name: link.name } : {}),
+          provider: st.provider,
+          ...(link.scope ? { scope: link.scope } : {}),
+          ...(region ? { region } : {}),
         },
-        source: ".vercel/project.json",
+        source: `the link of ${st.displayName}'s own tool${note ? ` (${note})` : ""}`,
       });
     }
-  } catch {
-    /* not linked */
+  } catch (e) {
+    // The host's facade could not be opened (an unreadable stack manifest, a module missing):
+    // whether the folder holds a site is then unknown, and said (R7, revue finale 7.22). A folder
+    // with no link is not this: the facade opens and finds nothing to record.
+    notRecorded.push({ kind: "host-app", name: null, reason: `the host's facade could not be opened: ${String(e?.message ?? e).slice(0, 160)}` });
   }
 
-  // Neon: the DATABASE_URL host pins the project. Resolve id+name via API
-  // when possible; otherwise record the host alone (still an identifier).
+  // The database: the host of its connection pins it (see adoptDatabase).
   const dbUrl = env.DATABASE_URL || env.POSTGRES_URL || "";
-  const hostMatch = /@([a-z0-9.-]+\.neon\.tech)\b/.exec(dbUrl);
-  if (hostMatch) {
-    const resolved = await neonProjectByHost(hostMatch[1]);
-    const why = {
-      "no-key": "no Neon API key",
-      collaborator: "a collaborator's harness never reads a database key: the administrator's resolves it",
-      unreachable: "the Neon API could not be read",
-      "not-found": `no project of this Neon key has this host (${resolved?.scopes ?? 0} organisation scope(s) searched)`,
-    };
-    found.push({
-      resource: {
-        kind: "neon-project",
-        ...(resolved?.id ? { id: resolved.id, name: resolved.name } : {}),
-        host: hostMatch[1],
-      },
-      source: resolved?.id
-        ? "DATABASE_URL host, resolved via Neon API"
-        : `DATABASE_URL host (id unresolved: ${why[resolved?.reason] ?? "unknown"})`,
-    });
+  if (dbUrl) {
+    const adopted = await adoptDatabase(dbUrl);
+    if (adopted?.notRecorded) notRecorded.push(adopted.notRecorded);
+    else if (adopted) found.push(adopted);
   }
 
   // R2: bucket name + jurisdiction are spelled out by the env.
@@ -478,24 +462,53 @@ async function cmdAdopt() {
     /* none */
   }
 
-  // GitHub: the origin remote.
+  // The repository: the origin remote, when its host is one of the project's forge (the hosts its
+  // module declares), recorded under the forge contract's neutral kind with its provider.
   const remote = spawnSync("git", ["-C", PROJECT_DIR, "config", "--get", "remote.origin.url"], {
     encoding: "utf8",
   });
-  const gh = /github\.com[:/]([^/]+\/[^/.\s]+)/.exec((remote.stdout || "").trim());
-  if (gh) found.push({ resource: { kind: "github-repo", name: gh[1] }, source: "git remote origin" });
-
-  // Custom domain: the public app URL names the zone. Naive apex (last two
-  // labels) - fine for .fr/.com/.io; a co.uk-style TLD needs a manual fix.
-  const appUrl = env.NEXT_PUBLIC_APP_URL || env.APP_URL || "";
-  try {
-    const host = new URL(appUrl).hostname;
-    if (host && !/\.vercel\.app$|localhost/.test(host)) {
-      const apex = host.split(".").slice(-2).join(".");
-      found.push({ resource: { kind: "dns-zone", name: apex }, source: "NEXT_PUBLIC_APP_URL" });
+  // The forge contract's ONE analysis: a dot kept in the name (it stopped there until lot 7).
+  const origin = parseRemote((remote.stdout || "").trim());
+  if (origin) {
+    try {
+      const { openForge } = await import("../forge/forge.mjs");
+      const fg = await openForge({ projectDir: PROJECT_DIR });
+      if ((fg.module.meta.hosts ?? []).includes(origin.host)) found.push({ resource: { kind: "repository", name: origin.path, provider: fg.provider }, source: "git remote origin" });
+      else notRecorded.push({ kind: "repository", name: origin.path, reason: `its origin pushes to ${origin.host}, not to a host of the project's forge (${fg.displayName})` });
+    } catch (e) {
+      // The forge could not be opened: the repository is left out rather than recorded unchecked,
+      // and said (R7, revue finale 7.22).
+      notRecorded.push({ kind: "repository", name: origin.path, reason: `the forge's facade could not be opened: ${String(e?.message ?? e).slice(0, 160)}` });
     }
+  }
+
+  // Custom domain: the public app URL names a zone, unless it sits on the host's shared domain (the
+  // module says which). Which zone: the one of the zone host's account that serves the name (the
+  // longest that does, read through the facade), never the last two labels (S35: monsite.co.uk gave
+  // "co.uk"). A name no zone of the account serves records nothing: its zone lives elsewhere, not the
+  // project's to declare. A zone host that cannot be read says so, and nothing is recorded. The zone
+  // is the project's only when the site sits at its apex (or at www under it): a site at
+  // app.monsite.fr lives in a zone that serves the whole domain, its mail included, and recording
+  // that zone as the project's made /delete-project offer it for deletion with the project (decision
+  // D3; final review, 20/10/2026). Then nothing is recorded, and why is said.
+  const appUrl = env.NEXT_PUBLIC_APP_URL || env.APP_URL || "";
+  let appHost = null;
+  try {
+    appHost = new URL(appUrl).hostname;
   } catch {
     /* no usable URL */
+  }
+  if (appHost && appHost !== "localhost" && !(sharedDomain && appHost.endsWith(sharedDomain))) {
+    try {
+      const { openDns } = await import("../dns/dns.mjs");
+      const zone = await (await openDns({ projectDir: PROJECT_DIR })).module.zoneOf(appHost);
+      const host = appHost.toLowerCase().replace(/\.$/, "");
+      if (zone && (host === zone.name || host === `www.${zone.name}`)) found.push({ resource: { kind: "dns-zone", name: zone.name, id: zone.id }, source: "NEXT_PUBLIC_APP_URL" });
+      else if (zone) notRecorded.push({ kind: "dns-zone", name: appHost, reason: `a name under the zone ${zone.name}, which serves the whole domain (its mail included): not the project's to record` });
+      else notRecorded.push({ kind: "dns-zone", name: appHost, reason: "no zone of the zone host's account serves it" });
+    } catch (e) {
+      notRecorded.push({ kind: "dns-zone", name: appHost, reason: `the zone host could not be read: ${String(e?.message ?? e).slice(0, 160)}` });
+    }
   }
 
   const write = flag("--write");
@@ -518,16 +531,16 @@ async function cmdAdopt() {
       }
     }
     save(manifest);
-    console.log(JSON.stringify({ ok: true, action: "adopted", found, added, file: FILE }));
+    console.log(JSON.stringify({ ok: true, action: "adopted", found, added, ...(notRecorded.length ? { notRecorded } : {}), file: FILE }));
     return;
   }
   console.log(
-    JSON.stringify({ ok: true, action: "dry-run", found, file: FILE, hint: "re-run with --write to record" }),
+    JSON.stringify({ ok: true, action: "dry-run", found, ...(notRecorded.length ? { notRecorded } : {}), file: FILE, hint: "re-run with --write to record" }),
   );
 }
 
 // --- dispatch --------------------------------------------------------------
-if (command === "add") cmdAdd();
+if (command === "add") await cmdAdd();
 else if (command === "remove") cmdRemove();
 else if (command === "list") cmdList();
 else if (command === "adopt") await cmdAdopt();

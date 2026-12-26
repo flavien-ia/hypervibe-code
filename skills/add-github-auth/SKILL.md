@@ -2,7 +2,7 @@
 name: add-github-auth
 description: "Add GitHub OAuth login to an existing project. Guides through GitHub OAuth App setup and configures env vars automatically. Can be used standalone or called by /add-auth."
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add GitHub Auth - GitHub OAuth Configuration
@@ -21,11 +21,16 @@ This skill walks the user step by step through the GitHub settings, then Claude 
 
 ---
 
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
+
 ## Prerequisites
 
 Before starting, identify:
 - The project's local URL: `http://localhost:3000`
-- The production URL (from Vercel or CLAUDE.md)
+- The production URL (read at the host, never composed from the project's name: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address` returns it in `url`; or from CLAUDE.md)
 - The NextAuth callback URL: `<base_url>/api/auth/callback/github`
 
 ---
@@ -62,7 +67,7 @@ Show this message to the user:
 
 > ### GitHub OAuth Configuration
 >
-> We are going to set up GitHub authentication together. I will guide you through the GitHub settings, and I will take care of configuring everything on the code and Vercel side afterwards.
+> We are going to set up GitHub authentication together. I will guide you through the GitHub settings, and I will take care of configuring everything on the code and hosting side afterwards.
 >
 > **1. Open the GitHub developer settings:**
 > Go to [github.com/settings/developers](https://github.com/settings/developers)
@@ -107,7 +112,7 @@ Show this message:
 > - GitHub shows the secret only once - **copy it immediately**
 > - ⚠️ If you leave the page without copying it, you will have to generate a new one
 >
-> **Do not paste them here.** A window opens on your screen: type the Client ID (shown as you type) and the Client Secret (hidden) there. They go straight into the project and Vercel, never into our conversation.
+> **Do not paste them here.** A window opens on your screen: type the Client ID (shown as you type) and the Client Secret (hidden) there. They go straight into the project and its hosting, never into our conversation.
 
 Then open the masked window (the `_collect-secret` pattern, destination B: a secret of THIS project). Replace `<LANG>` with the conversation's language code:
 
@@ -127,7 +132,7 @@ Once the window has written both values:
 
 ### 3a. The env vars
 
-The window has written `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET` to the local `.env` AND to Vercel (production and preview), idempotently, through `_push-env-vars`. Nothing else to push.
+The window has written `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET` to the local `.env` AND to the hosting (production and preview), idempotently, through `_push-env-vars`. Nothing else to push.
 
 ### 3b. Configure the provider in NextAuth
 
@@ -212,7 +217,7 @@ The helper is idempotent. If the `politique-de-confidentialite/page.tsx` page ex
 Confirm to the user that everything is configured:
 
 - `.env` updated with `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET`
-- Variables pushed to Vercel (production + preview)
+- Variables pushed to the hosting (production + preview)
 - GitHub provider configured in `src/server/auth.ts`
 - CLAUDE.md updated
 

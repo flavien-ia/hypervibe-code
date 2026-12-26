@@ -2,7 +2,7 @@
 // "push". Prérequis : auth en mode users (protectedProcedure) + table
 // pushSubscriptions (schema). Posé par /add-push-notification.
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { pushSubscriptions } from "~/server/db/schema";
 import { isPushServiceEndpoint } from "~/server/push";
@@ -56,11 +56,21 @@ export const pushRouter = createTRPCRouter({
       return { ok: true };
     }),
 
-  // Indique si l'utilisateur a au moins un appareil abonné.
-  status: protectedProcedure.query(async ({ ctx }) => {
-    const subs = await ctx.db.query.pushSubscriptions.findMany({
-      where: eq(pushSubscriptions.userId, ctx.session.user.id),
-    });
-    return { subscribed: subs.length > 0, devices: subs.length };
-  }),
+  // Dit si CET appareil est abonné pour l'utilisateur (`endpoint`), et combien d'appareils il a :
+  // chacun s'active depuis son propre bouton. Sans `endpoint` : au moins un appareil abonné.
+  status: protectedProcedure
+    .input(z.object({ endpoint: z.string().optional() }).optional())
+    .query(async ({ ctx, input }) => {
+      const subs = await ctx.db.query.pushSubscriptions.findMany({
+        columns: { endpoint: true },
+        where: eq(pushSubscriptions.userId, ctx.session.user.id),
+        orderBy: desc(pushSubscriptions.createdAt),
+        limit: 100,
+      });
+      const endpoint = input?.endpoint;
+      return {
+        subscribed: endpoint ? subs.some((s) => s.endpoint === endpoint) : subs.length > 0,
+        devices: subs.length,
+      };
+    }),
 });

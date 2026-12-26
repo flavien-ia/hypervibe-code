@@ -1,0 +1,526 @@
+{
+  "note": "Provider mentions outside their modules. Lowered by --update, never raised. See test-provider-seam.mjs.",
+  "sealed": [
+    "bitwarden",
+    "onepassword",
+    "scaleway",
+    "neon",
+    "supabase",
+    "vercel",
+    "clock",
+    "render",
+    "gitlab",
+    "forgejo",
+    "github",
+    "gandi",
+    "godaddy",
+    "hostinger",
+    "infomaniak",
+    "ionos",
+    "lws",
+    "namecheap",
+    "ovh",
+    "porkbun",
+    "squarespace",
+    "brevo",
+    "resend",
+    "cloudflare"
+  ],
+  "exceptions": [
+    {
+      "provider": "bitwarden",
+      "path": "scripts/stack/contract.mjs",
+      "reason": "The built-in fallback of the resolver is a provider name: the one place that has to know today's stack."
+    },
+    {
+      "provider": "bitwarden",
+      "path": "scripts/vault/seam/scripts/stack/contract.mjs",
+      "reason": "The vault module's reduced selector (seam/), laid with the vault by its vendor script so that the copy at ~/.hypervibe/vault runs without this harness: its built-in fallback is a provider name, as in scripts/stack/contract.mjs. It is corrected in the vault module, never here (decision of 10/12/2026)."
+    },
+    {
+      "provider": "onepassword",
+      "path": "skills/add-2fa/SKILL.md",
+      "reason": "Names authenticator applications the end user of a project may own, to pick one for two-step login. Nothing to do with the harness's vault."
+    },
+    {
+      "provider": "neon",
+      "path": "scripts/stack/contract.mjs",
+      "reason": "The built-in fallback of the resolver is a provider name: the one place that has to know today's stack."
+    },
+    {
+      "provider": "supabase",
+      "path": "templates/delete-project/third-party-services.json",
+      "reason": "The list of third-party services /delete-project looks for in a project, to warn before deleting it: detection data about services a project may use, not a module of the harness."
+    },
+    {
+      "provider": "vercel",
+      "path": "scripts/stack/contract.mjs",
+      "reason": "The built-in fallback of the resolver is a provider name: the one place that has to know today's stack."
+    },
+    {
+      "provider": "vercel",
+      "path": "scripts/list-rotatable-secrets.mjs",
+      "reason": "Detection data: the secrets a project may hold, the host's file storage token among them (a product a project may use, not a module of the harness)."
+    },
+    {
+      "provider": "clock",
+      "path": "scripts/delete-project/discover-resources.mjs",
+      "reason": "Detection data: the workers the harness kept on an account, version after version. A floor for when the clock cannot be opened at all (its module names them otherwise): they must never enter a project's inventory."
+    },
+    {
+      "provider": "render",
+      "path": "templates/delete-project/known-env-vars.json",
+      "reason": "Detection data: the variables of the standard stack that /delete-project does not flag as a third-party service, the key of the processes' provider among them (a project made by an earlier version may hold it in its .env). Not a module of the harness."
+    },
+    {
+      "provider": "github",
+      "path": "skills/add-github-auth/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/add-domain/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/_setup-auth-users/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/rotate-secret/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/_collect-secret/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/add-auth/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/delete-project/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/prof/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/start-hypervibe-code/SKILL.md",
+      "reason": "A download, not the forge: a tool the harness installs is published as a release at GitHub and fetched from there."
+    },
+    {
+      "provider": "github",
+      "path": "skills/_update-privacy-policy/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/_setup-stripe-cli/SKILL.md",
+      "reason": "A download, not the forge: a tool the harness installs is published as a release at GitHub and fetched from there."
+    },
+    {
+      "provider": "github",
+      "path": "skills/add-map/SKILL.md",
+      "reason": "A public reference, not the forge: an advisory, a library's source or a profile in an example, which live at GitHub."
+    },
+    {
+      "provider": "github",
+      "path": "skills/geo/SKILL.md",
+      "reason": "A public reference, not the forge: an advisory, a library's source or a profile in an example, which live at GitHub."
+    },
+    {
+      "provider": "github",
+      "path": "skills/_spec/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/_detect-project-root/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "skills/_push-env-vars/SKILL.md",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/setup-oauth-button.mjs",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/update-privacy-policy.mjs",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/vault/providers/bitwarden/install.mjs",
+      "reason": "A download, not the forge: a tool the harness installs is published as a release at GitHub and fetched from there."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/update/update-hypervibe.mjs",
+      "reason": "The harness's own repository, not the forge of the person's projects: the plugin is published there, and its fingerprint can be checked there."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/privacy/services.mjs",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/list-rotatable-secrets.mjs",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/delete-project/discover-resources.mjs",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/setup-gitleaks-global.mjs",
+      "reason": "A download, not the forge: a tool the harness installs is published as a release at GitHub and fetched from there."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/stack/contract.mjs",
+      "reason": "The resolver's fallback: the forge of a project whose stack manifest names none, the default one."
+    },
+    {
+      "provider": "github",
+      "path": "templates/delete-project/known-env-vars.json",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "github",
+      "path": "templates/auth/users/auth.ts",
+      "reason": "GitHub as an identity provider, never as the forge: the sign-in with GitHub a project may offer its users (its OAuth application, its variables, its privacy entry). Decision of 08/10/2026: an identity provider keeps its name."
+    },
+    {
+      "provider": "brevo",
+      "path": "scripts/dns/known-names.mjs",
+      "reason": "A DKIM selector public DNS is read under before a domain's nameservers move: the name a provider gives its own key, data the survey asks, not an integration of that provider."
+    },
+    {
+      "provider": "resend",
+      "path": "scripts/dns/known-names.mjs",
+      "reason": "A DKIM selector public DNS is read under before a domain's nameservers move: the name a provider gives its own key, data the survey asks, not an integration of that provider."
+    },
+    {
+      "provider": "ionos",
+      "path": "scripts/dns/known-names.mjs",
+      "reason": "A DKIM selector public DNS is read under before a domain's nameservers move: the name a provider gives its own key, data the survey asks, not an integration of that provider."
+    },
+    {
+      "provider": "vercel",
+      "path": "scripts/geo/fetch-as-ai.mjs",
+      "reason": "Detection data: the marks a firewall's challenge page carries (Cloudflare's and Vercel's among them), recognised on any site the person checks, whatever stack the harness uses: a site can sit behind either without the harness using it. Not a module of the harness."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/geo/fetch-as-ai.mjs",
+      "reason": "Detection data: the marks a firewall's challenge page carries (Cloudflare's and Vercel's among them), recognised on any site the person checks, whatever stack the harness uses: a site can sit behind either without the harness using it. Not a module of the harness."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/clock/runtime/worker.js",
+      "reason": "The clock's program, deployed as ONE file wherever the clock runs: it imports nothing, so what its jobs read of the account (the storage's consumption, in the account's analytics) is written in it. Its table of the email keys is held equal to the modules by test-clock-contract.mjs (S29). Decision of 16/10/2026 (lot 8, step 8e)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "skills/add-cron/SKILL.md",
+      "reason": "The Workers an earlier version left (before the shared clock: a task's own worker, the backup worker, the site's address a project's worker carried): found, kept up to date and taken away where they remain, with that provider's command line and their configuration file, which they are by construction. Nothing makes one any more. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "skills/add-domain/SKILL.md",
+      "reason": "The Workers an earlier version left (before the shared clock: a task's own worker, the backup worker, the site's address a project's worker carried): found, kept up to date and taken away where they remain, with that provider's command line and their configuration file, which they are by construction. Nothing makes one any more. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "skills/rotate-secret/SKILL.md",
+      "reason": "The Workers an earlier version left (before the shared clock: a task's own worker, the backup worker, the site's address a project's worker carried): found, kept up to date and taken away where they remain, with that provider's command line and their configuration file, which they are by construction. Nothing makes one any more. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/wrangler-env-init.mjs",
+      "reason": "The Workers an earlier version left (before the shared clock: a task's own worker, the backup worker, the site's address a project's worker carried): found, kept up to date and taken away where they remain, with that provider's command line and their configuration file, which they are by construction. Nothing makes one any more. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/delete-project/discover-resources.mjs",
+      "reason": "The Workers an earlier version left (before the shared clock: a task's own worker, the backup worker, the site's address a project's worker carried): found, kept up to date and taken away where they remain, with that provider's command line and their configuration file, which they are by construction. Nothing makes one any more. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/delete-project/execute-deletions.mjs",
+      "reason": "The Workers an earlier version left (before the shared clock: a task's own worker, the backup worker, the site's address a project's worker carried): found, kept up to date and taken away where they remain, with that provider's command line and their configuration file, which they are by construction. Nothing makes one any more. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/delete-project/db-backup-remove-target.mjs",
+      "reason": "The Workers an earlier version left (before the shared clock: a task's own worker, the backup worker, the site's address a project's worker carried): found, kept up to date and taken away where they remain, with that provider's command line and their configuration file, which they are by construction. Nothing makes one any more. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/manifest/manifest.mjs",
+      "reason": "Detection data: what a project written by an earlier version may hold (the variables of the storage and of the account's key it used then, the kinds of resources it recorded, its own worker's configuration file), read as it was written: a project outlives the version that made it. Not a module of the harness. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/manifest/same-resource.mjs",
+      "reason": "Detection data: what a project written by an earlier version may hold (the variables of the storage and of the account's key it used then, the kinds of resources it recorded, its own worker's configuration file), read as it was written: a project outlives the version that made it. Not a module of the harness. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/delete-project/_shared-exclusion.mjs",
+      "reason": "Detection data: what a project written by an earlier version may hold (the variables of the storage and of the account's key it used then, the kinds of resources it recorded, its own worker's configuration file), read as it was written: a project outlives the version that made it. Not a module of the harness. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/save-project/build-snapshot.mjs",
+      "reason": "Detection data: what a project written by an earlier version may hold (the variables of the storage and of the account's key it used then, the kinds of resources it recorded, its own worker's configuration file), read as it was written: a project outlives the version that made it. Not a module of the harness. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/_read-user-env.mjs",
+      "reason": "Detection data: what a project written by an earlier version may hold (the variables of the storage and of the account's key it used then, the kinds of resources it recorded, its own worker's configuration file), read as it was written: a project outlives the version that made it. Not a module of the harness. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/list-rotatable-secrets.mjs",
+      "reason": "Detection data: what a project written by an earlier version may hold (the variables of the storage and of the account's key it used then, the kinds of resources it recorded, its own worker's configuration file), read as it was written: a project outlives the version that made it. Not a module of the harness. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "templates/delete-project/known-env-vars.json",
+      "reason": "Detection data: what a project written by an earlier version may hold (the variables of the storage and of the account's key it used then, the kinds of resources it recorded, its own worker's configuration file), read as it was written: a project outlives the version that made it. Not a module of the harness. Decision of 16/10/2026 (lot 8, step 8f)."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/stack/contract.mjs",
+      "reason": "The built-in fallback of the resolver is a provider name: the one place that has to know today's stack."
+    },
+    {
+      "provider": "brevo",
+      "path": "scripts/clock/runtime/worker.js",
+      "reason": "The clock's program, deployed as ONE file wherever the clock runs: it imports nothing, so it sends its alerts by each sender's own API, written in it. Its table of the senders' keys is held equal to their modules by test-clock-contract.mjs (S29). Decision of 16/10/2026 (lot 8, step 8g)."
+    },
+    {
+      "provider": "resend",
+      "path": "scripts/clock/runtime/worker.js",
+      "reason": "The clock's program, deployed as ONE file wherever the clock runs: it imports nothing, so it sends its alerts by each sender's own API, written in it. Its table of the senders' keys is held equal to their modules by test-clock-contract.mjs (S29). Decision of 16/10/2026 (lot 8, step 8g)."
+    },
+    {
+      "provider": "brevo",
+      "path": "scripts/clock/providers/cloudflare-worker/legacy.mjs",
+      "reason": "The watch of an earlier version, taken over by the clock: it only ever sent with that sender, and its configuration file names the sender's variables as they were written then. Nothing writes one any more. Decision of 16/10/2026 (lot 8, step 8g)."
+    },
+    {
+      "provider": "clock",
+      "path": "scripts/shared-worker/worker-check.mjs",
+      "reason": "Compatibility relay for the update in progress: the published version's update skill calls this path after installing this one (bench of 06/11/2026). It names the former clock's folder by necessity, and only relays to the clock facade. It leaves once no published version calls it (test-update-relays.mjs)."
+    },
+    {
+      "provider": "vercel",
+      "path": "scripts/stack/preset.mjs",
+      "reason": "A preset is a stack picked whole (07/11/2026): it names the module of each capability, the one place where a stack is written by name besides the resolver's fallback."
+    },
+    {
+      "provider": "neon",
+      "path": "scripts/stack/preset.mjs",
+      "reason": "A preset is a stack picked whole (07/11/2026): it names the module of each capability, the one place where a stack is written by name besides the resolver's fallback."
+    },
+    {
+      "provider": "cloudflare",
+      "path": "scripts/stack/preset.mjs",
+      "reason": "A preset is a stack picked whole (07/11/2026): it names the module of each capability, the one place where a stack is written by name besides the resolver's fallback."
+    },
+    {
+      "provider": "scaleway",
+      "path": "scripts/stack/preset.mjs",
+      "reason": "A preset is a stack picked whole (07/11/2026): it names the module of each capability, the one place where a stack is written by name besides the resolver's fallback."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/stack/preset.mjs",
+      "reason": "A preset is a stack picked whole (07/11/2026): it names the module of each capability, the one place where a stack is written by name besides the resolver's fallback."
+    },
+    {
+      "provider": "forgejo",
+      "path": "scripts/stack/preset.mjs",
+      "reason": "A preset is a stack picked whole (07/11/2026): it names the module of each capability, the one place where a stack is written by name besides the resolver's fallback."
+    },
+    {
+      "provider": "brevo",
+      "path": "scripts/stack/preset.mjs",
+      "reason": "A preset is a stack picked whole (07/11/2026): it names the module of each capability, the one place where a stack is written by name besides the resolver's fallback."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/host/providers/scaleway/make-key.mjs",
+      "reason": "A download, not the forge: Scaleway's command line, which makes the Scaleway key, is published as a release at GitHub and fetched from there, its SHA-256 written in the script."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/email/providers/resend/index.mjs",
+      "reason": "GitHub as an identity provider, never as the forge: Resend is offered to whoever prefers signing in to it with GitHub (decision of 23/11/2026, Brevo proposed first)."
+    },
+    {
+      "provider": "github",
+      "path": "scripts/lib/scan.mjs",
+      "authorOnly": true,
+      "reason": "The Harness Creator's library, laid by the adoption of 10/12/2026 and kept out of the archive: the shape of a GitHub token, in the list of secrets its control looks for. Not the forge."
+    },
+    {
+      "provider": "resend",
+      "path": "scripts/lib/scan.mjs",
+      "authorOnly": true,
+      "reason": "The Harness Creator's library, laid by the adoption of 10/12/2026 and kept out of the archive: the shape of a Resend key, in the list of secrets its control looks for. Not the email service."
+    },
+    {
+      "provider": "render",
+      "path": "scripts/lib/manifest.mjs",
+      "authorOnly": true,
+      "reason": "The Harness Creator's library, laid by the adoption of 10/12/2026 and kept out of the archive: its function that writes the manifest is called render. Not the process service."
+    }
+  ],
+  "counts": {
+    "bitwarden": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "onepassword": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "vercel": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "neon": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "cloudflare": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "scaleway": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "openrouter": {
+      "skills": 4,
+      "scripts": 40,
+      "templates": 1
+    },
+    "supabase": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "ovh": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "lws": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "hostinger": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "gandi": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "porkbun": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "namecheap": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "godaddy": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "ionos": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "infomaniak": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "squarespace": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "github": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "gitlab": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "forgejo": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "render": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "brevo": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "resend": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    },
+    "clock": {
+      "skills": 0,
+      "scripts": 0,
+      "templates": 0
+    }
+  }
+}

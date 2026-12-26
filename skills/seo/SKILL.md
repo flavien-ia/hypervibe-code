@@ -1,7 +1,7 @@
 ---
 name: seo
 description: Audit and optimize SEO for a Next.js project. Checks metadata, sitemap, robots.txt, Open Graph, structured data, performance, and accessibility. Use when the user wants to improve their site's search engine visibility.
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # SEO - Audit and optimization
@@ -15,6 +15,11 @@ You audit the project's search engine optimization and propose concrete improvem
 - Show progress as a short natural-language checklist (in-progress and done states).
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -88,7 +93,7 @@ Check in the main layout and in each page that exports a `metadata` or `generate
 - **robots.txt**: served by Next.js from `src/app/robots.ts` (what `setup-seo.mjs` creates), or a static `public/robots.txt` (older projects: it cannot read the site's address, so it rarely names the sitemap). Does it allow crawling? Never both: with the two, Next.js serves the static file in production and silently ignores `robots.ts` (and answers an error on `/robots.txt` in development).
 - **sitemap.xml**: does it exist? Is it named in robots.txt (the `sitemap` field of `robots.ts`, or a `Sitemap:` line)?
 - **Canonical URLs**: do the pages have canonical URLs?
-- **The site's address**: do the metadata, the sitemap and robots.txt read it from `src/lib/site-url.ts` (`NEXT_PUBLIC_APP_URL`, else the production domain Vercel publishes)? A fallback written as `process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"` sends share previews, canonical addresses and the sitemap to localhost the day the variable is missing in production.
+- **The site's address**: do the metadata, the sitemap and robots.txt read it from `src/lib/site-url.ts` (`NEXT_PUBLIC_APP_URL`, else the production address the site's host publishes, when it does)? A fallback written as `process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"` sends share previews, canonical addresses and the sitemap to localhost the day the variable is missing in production.
 
 ### Local business (only if the site is one)
 
@@ -157,14 +162,15 @@ Accessibility influences Google ranking (Core Web Vitals + quality signals). Aud
 Reading the code says what Google *could* see; the deployed site says what it *does* see. Some of the most damaging mistakes only show there. When the site has an address, run:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/seo/live-check.mjs" --url https://<domain> --vercel <project>.vercel.app
+node "${CLAUDE_SKILL_DIR}/../../scripts/seo/live-check.mjs" --url https://<domain> --host-address <address> --shared-domain <shared domain>
 ```
 
-Give `--vercel` the production `*.vercel.app` address of the project (listed among its domains on Vercel) when the site has its own domain; leave it out otherwise. The script only reads, with a plain HTTP client: at most 30 pages of the sitemap and 100 internal links. Each finding carries its `check`, its `severity` and the address concerned. In the report, give each its consequence and its fix:
+When the site has its own domain, its host usually keeps an address of its own for it, on the host's shared domain, which serves the same pages. Read it at the host, never compose it: the site's production addresses are the `aliases` in the answer of `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address`, and the host's shared domain is `sharedDomain` in the answer of `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements`. Give the alias on that shared domain to `--host-address`, and the shared domain to `--shared-domain`. Leave both out when the site has no domain of its own, or when the host has no shared domain (`sharedDomain` empty). If the host cannot be read, run without them and say in the report that this address was not checked. The script only reads, with a plain HTTP client: at most 30 pages of the sitemap and 100 internal links. Each finding carries its `check`, its `severity` and the address concerned. In the report, give each its consequence and its fix:
 
-- `noindex`, `sitemap-noindex`: the page will not appear on Google. If it is not meant, remove the `noindex` (the page's `robots` metadata, or an `X-Robots-Tag` header set in `next.config`, the middleware or `vercel.json`). `noindex-linked` (lower) may be meant: ask.
-- `local-address`, `vercel-address`: shares and Google are sent to localhost or to the `*.vercel.app` address. The fix is `src/lib/site-url.ts` (Step 3a).
-- `vercel-duplicate`, `duplicate-host`: the same pages answer at two addresses. Redirect the second to the domain permanently (on Vercel: a redirect scoped to that host in `vercel.json`; a redirect made in Vercel's dashboard is temporary, 307, by default: make it permanent), or make the canonical addresses name the domain.
+- `noindex`, `sitemap-noindex`: the page will not appear on Google. If it is not meant, remove the `noindex` (the page's `robots` metadata, or an `X-Robots-Tag` header set in `next.config`, the middleware or the host's own configuration file). `noindex-linked` (lower) may be meant: ask.
+- `local-address`, `host-address`: shares and Google are sent to localhost or to the site's own address at its host. The fix is `src/lib/site-url.ts` (Step 3a).
+- `host-address-duplicate`, `duplicate-host`: the same pages answer at two addresses. Redirect the second to the domain permanently, or make the canonical addresses name the domain. In the code, whatever the host: a redirect scoped to that address in `next.config` (`redirects()`, with `has: [{ type: "host", value: "<the address>" }]` and `permanent: true`: it answers 308). A redirect made in the host's dashboard may be temporary by default: its setup sheet says so in its section on redirects, when it has one (`setup` in the answer of `host.mjs requirements`). Before redirecting the site's own address at its host, check that no service still calls the site there (a payment webhook does not follow a redirect; `/add-domain` repoints Stripe's to the domain).
+- `host-address-other-site`: the address given to `--host-address` shows another site (its `og:site_name`, or failing that its `<title>`, differs from the domain's): it is not this site's address, and nothing is to be redirected. Read the site's addresses at the host again (`host.mjs address`, its `aliases`), never compose one, and run the check again with the right one. Never deploy a redirect for this finding.
 - `soft-404`: a page that does not exist answers 200 without being marked noindex: Google may index empty pages. Unknown routes must end in `notFound()` / `not-found.tsx`.
 - `temporary-redirect`: a move meant to be permanent answers 302 or 307. Use a permanent one (Next.js `redirects()` with `permanent: true` answers 308; Google takes 301 and 308 alike).
 - `broken-link`: fix the link, or redirect the old address.
@@ -202,7 +208,7 @@ If the site is a Search Console property this machine can read (connected by `/g
 node "${CLAUDE_SKILL_DIR}/../../scripts/gsc/opportunities.mjs" --domain <domain>
 ```
 
-- Exit code **0**: read. **2 / 3** (vault locked / session expired): warn the user, `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>` (blocking), retry. **4** (Search Console not set up on this machine) or **6** (the site is not connected yet): skip this step without insisting, and suggest `/gsc` in Step 5b. Never hold the audit back for it.
+- Exit code **0**: read. **2 / 3** (vault closed): follow **`_ensure-vault`**, retry. **4** (Search Console not set up on this machine) or **6** (the site is not connected yet): skip this step without insisting, and suggest `/gsc` in Step 5b. Never hold the audit back for it.
 - What it gives, and how this audit uses it:
   - `queries`: the queries that showed the site, with impressions, clicks, CTR and average position: the impressions column of 1b.2.
   - `nearTop` (positions 11 to 20, with impressions): pages one step away from Google's first page. Their titles and descriptions are rewritten **first** in 1b.3 and 1b.4.
@@ -431,7 +437,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/setup-seo.mjs" \
   --locale fr_FR
 ```
 
-The script creates or updates `src/lib/site-url.ts` (the site's address: `NEXT_PUBLIC_APP_URL`, else the production domain Vercel publishes, localhost only on this machine), the layout (metadata, minimal JSON-LD WebSite, html lang), `src/app/robots.ts` (with the sitemap's address), `src/app/sitemap.ts`, and `src/app/opengraph-image.tsx` (a share image drawn from the name and description, when the site has none). It is idempotent. On an existing project it only rewrites what an earlier version wrote, word for word: a file the project changed is left as it is, and the script says so (a changed `public/robots.txt` is kept: check by hand that it names the sitemap).
+The script creates or updates `src/lib/site-url.ts` (the site's address: `NEXT_PUBLIC_APP_URL`, else the production address the site's host publishes when it does, localhost only on this machine), the layout (metadata, minimal JSON-LD WebSite, html lang), `src/app/robots.ts` (with the sitemap's address), `src/app/sitemap.ts`, and `src/app/opengraph-image.tsx` (a share image drawn from the name and description, when the site has none). It is idempotent. On an existing project it only rewrites what an earlier version wrote, word for word: a file the project changed is left as it is, and the script says so (a changed `public/robots.txt` is kept: check by hand that it names the sitemap).
 
 If a part already exists but is incomplete → manually patch only the missing piece (the script preserves existing files).
 

@@ -3,7 +3,7 @@
 //
 // Every commit carries user.name and user.email in its header, and a push publishes that
 // header. On 22/09/2026 a machine had an email address in user.name and, in user.email,
-// what looked like a password: each commit would have carried it to GitHub, and the Enterprise
+// what looked like a password: each commit pushed would have published it, and the Enterprise
 // licence had already sent it to the server. So nothing here ever prints a value, not even
 // back to its owner: the check says what SHAPE each one has, and the fix writes what the
 // person gave, once it is known to be an address.
@@ -14,7 +14,7 @@
 //     {"ok":true,"name":"set","email":"valid","swapped":false,"fix":"none"}   (shapes only)
 //
 // `--effective` reads what a commit made in --cwd would carry (the repository's own config
-// wins); the default is the machine-wide identity (`git config --global`), the one /start
+// wins); the default is the machine-wide identity (`git config --global`), the one /start-hypervibe-code
 // sets. `--email-from-name` repairs the swap: the address found in user.name moves to
 // user.email, and --name gives the real name.
 //
@@ -123,9 +123,9 @@ function set(flags) {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

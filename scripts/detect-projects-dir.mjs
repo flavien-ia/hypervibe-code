@@ -31,11 +31,12 @@
 //     "platform": "win32",
 //     "cwd": { "path": "...", "insideProject": true, "projectCount": 0 },
 //     "candidates": [
-//       { "path": "C:\\DEV", "exists": true, "projectCount": 7, "source": "convention" },
-//       { "path": "C:\\Users\\x\\OneDrive\\Bureau\\DEV", "exists": true, "projectCount": 0, "source": "desktop" }
+//       { "path": "C:\\DEV", "exists": true, "projectCount": 7, "source": "convention", "synced": false },
+//       { "path": "C:\\Users\\x\\OneDrive\\Bureau\\DEV", "exists": true, "projectCount": 0, "source": "desktop", "synced": true }
 //     ],
 //     "recommended": "C:\\DEV",
-//     "ambiguous": false
+//     "ambiguous": false,
+//     "syncedAside": []
 //   }
 //
 // `source`: convention, desktop, documents, home, cwd (the folder the user is in)
@@ -48,8 +49,17 @@
 //     the user is in when it is one of them, else the one with the most projects
 //   - none holds a project but one exists           -> that one
 //   - nothing exists                                -> the OS convention (to create)
-// A folder that does not exist is never recommended while an existing one holds
-// projects.
+// A folder that does not exist is never recommended while an existing one, outside
+// a sync tool's folder, holds projects.
+//
+// `synced`: a candidate inside a sync tool's folder (OneDrive, Dropbox, Google Drive,
+// iCloud Drive). It is listed, never recommended: the installs and the build folders
+// make the sync tool lock files and fight them, and a project ends up half installed
+// (a user's report, 13/10/2026). `syncedAside` names the ones the person may
+// take for their projects folder (one that holds projects, or any of them when no
+// folder outside holds one: the very case of the Desktop redirected into OneDrive
+// above): the skill says it before creating anything, and the person decides.
+// `cwd.synced` says whether the folder the person is in is one of them.
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
@@ -94,6 +104,18 @@ function isDir(p) {
   }
 }
 
+/** A sync tool's own folder: OneDrive (and "OneDrive - <company>"), Dropbox (and "Dropbox
+ *  (Personal)"), Google Drive's "My Drive" ("Mon Drive" in French) and its older "Google Drive"
+ *  folder, iCloud Drive under Windows. Under macOS every sync tool lives in ~/Library/CloudStorage,
+ *  and iCloud Drive in ~/Library/Mobile Documents. */
+const SYNC_FOLDER = /^(?:OneDrive|Dropbox|Google ?Drive|My Drive|Mon Drive|iCloud ?Drive)(?:$|[ (-])/i;
+
+/** A path inside a sync tool's folder. */
+export function isSynced(p) {
+  const s = String(p ?? "");
+  return s.split(/[\\/]+/).some((part) => SYNC_FOLDER.test(part)) || /[\\/]Library[\\/](?:CloudStorage|Mobile Documents)(?:[\\/]|$)/i.test(s);
+}
+
 /**
  * Profile roots to scan: the home folder plus any OneDrive* / Dropbox* folder,
  * so a Desktop redirected into a sync tool is still found. That redirection is
@@ -131,7 +153,7 @@ export function detect({ cwd = process.cwd(), home = null, plat = platform() } =
     const projectCount = exists ? countProjects(abs) : 0;
     if (onlyWithProjects && projectCount === 0) return;
     seen.add(key);
-    candidates.push({ path: abs, exists, projectCount, source });
+    candidates.push({ path: abs, exists, projectCount, source, synced: isSynced(abs) });
   };
 
   // 0. The folder the user is in, or its parent, when it already holds projects: whatever its
@@ -164,8 +186,11 @@ export function detect({ cwd = process.cwd(), home = null, plat = platform() } =
     add(join(HOME, name), "home");
   }
 
-  const existing = candidates.filter((c) => c.exists);
+  // A folder in a sync tool's folder is listed, never recommended (see `synced` above).
+  const existing = candidates.filter((c) => c.exists && !c.synced);
   const withProjects = existing.filter((c) => c.projectCount > 0);
+  const syncedExisting = candidates.filter((c) => c.exists && c.synced);
+  const syncedAside = withProjects.length === 0 ? syncedExisting : syncedExisting.filter((c) => c.projectCount > 0);
   const convention = candidates.find((c) => c.source === "convention");
 
   let recommended;
@@ -191,12 +216,14 @@ export function detect({ cwd = process.cwd(), home = null, plat = platform() } =
       path: cwdAbs,
       insideProject: looksLikeProject(cwdAbs),
       projectCount: countProjects(cwdAbs),
+      synced: isSynced(cwdAbs),
     },
     candidates: candidates
       .filter((c) => c.exists || c.source === "convention")
       .sort((a, b) => Number(b.exists) - Number(a.exists) || b.projectCount - a.projectCount),
     recommended,
     ambiguous,
+    syncedAside: syncedAside.map((c) => c.path),
   };
 }
 
@@ -204,9 +231,9 @@ export function detect({ cwd = process.cwd(), home = null, plat = platform() } =
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

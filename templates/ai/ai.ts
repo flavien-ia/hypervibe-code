@@ -11,16 +11,49 @@ import { env } from "~/env.js";
  * fonctionnalité intelligente veut dire ajouter une entrée dans `MODELES`,
  * pas ouvrir une nouvelle route vers le fournisseur.
  *
- * Le fournisseur est OpenRouter, qui expose l'API d'OpenAI et route vers des
- * centaines de modèles. Trois conséquences utiles :
- *   - changer de modèle est une chaîne de caractères à changer, pas une
- *     migration de bibliothèque ;
- *   - la réponse porte le COÛT RÉEL de l'appel, qu'on enregistre ;
- *   - la clé est plafonnée côté OpenRouter, donc même une boucle infinie ne
- *     peut pas dépasser le budget.
+ * Le fournisseur (__AI_FOURNISSEUR__) parle le format d'OpenAI : changer de
+ * modèle est une chaîne de caractères à changer, pas une migration de
+ * bibliothèque. Sa clé est plafonnée hors de ce code (chez lui, ou par le
+ * budget posé dans sa console) : même une boucle infinie ne dépasse pas le
+ * budget.
  */
 
-const API = "https://openrouter.ai/api/v1/chat/completions";
+/** L'adresse du fournisseur, écrite à l'installation de ce fichier. */
+const API = "__AI_BASE_URL__";
+
+/**
+ * Les champs que le fournisseur ajoute à chaque requête, écrits à
+ * l'installation : la politique de confidentialité appliquée à chaque appel
+ * quand elle passe par la requête (le refus des fournisseurs qui
+ * s'entraînent sur ce qui passe, un routage restreint à des fournisseurs
+ * nommés), et la demande du coût réel dans la réponse. Vide quand le
+ * fournisseur garantit tout cela lui-même.
+ */
+const EXTRAS: Record<string, unknown> = __AI_EXTRAS__;
+
+/** Des en-têtes propres au fournisseur (le nom de l'application dans ses statistiques). */
+const EN_TETES: Record<string, string> = __AI_EN_TETES__;
+
+/** Le champ qui borne la réponse : son nom change d'un fournisseur à l'autre. */
+const CHAMP_JETONS = "__AI_CHAMP_JETONS__";
+
+/** Faux quand les modèles du fournisseur refusent une température : elle n'est alors pas envoyée. */
+const TEMPERATURE_ACCEPTEE = __AI_TEMPERATURE__;
+
+/** La devise des coûts de ce fichier, celle du fournisseur. */
+const DEVISE = "__AI_DEVISE__";
+
+/**
+ * Le prix de chaque modèle, au million de jetons, lu dans le catalogue du
+ * fournisseur le __AI_PRIX_DATE__, quand le fournisseur ne rapporte pas le
+ * coût de chaque appel dans sa réponse. `null` quand il le rapporte : le coût
+ * vient alors de lui, et il n'est jamais recalculé ici. Un prix change : le
+ * relire au catalogue quand le fournisseur le change (`ai.mjs prices`).
+ */
+const PRIX: Record<string, { entree: number; sortie: number }> | null = __AI_PRIX__;
+
+/** Où relever le plafond de la clé. */
+const PAGE_PLAFOND = "__AI_PAGE_PLAFOND__";
 
 /**
  * Le modèle de chaque usage, et le nombre de jetons qu'il a le droit de
@@ -44,55 +77,43 @@ interface OptionsAppel {
   messages: Message[];
   /** Qui déclenche l'appel, pour le journal des coûts. NULL = tâche de fond. */
   userId?: string | null;
-  /** Température : 0 pour classer ou extraire, 0.7 pour rédiger. */
+  /** Température : 0 pour classer ou extraire, 0.7 pour rédiger. Ignorée si le fournisseur la refuse. */
   temperature?: number;
   signal?: AbortSignal;
 }
-
-/**
- * Ce que la politique de confidentialité promet, appliqué à chaque requête.
- *
- * `data_collection: "deny"` écarte les fournisseurs qui se réservent le droit
- * d'entraîner sur ce qui passe. C'est la contrepartie technique de l'entrée
- * « OpenRouter » du registre des sous-traitants : sans elle, la mention
- * écrite ne serait qu'une intention.
- */
-const CONFIDENTIALITE = { data_collection: "deny" as const };
-
-/**
- * Restreindre le routage à des fournisseurs nommés. Vide par défaut, et c'est
- * le bon défaut : OpenRouter choisit alors librement, ce qui donne la meilleure
- * disponibilité et le meilleur prix.
- *
- * À ne remplir qu'en cas d'exigence explicite de résidence ou de conformité
- * (« nos données ne sortent pas de tel périmètre », « uniquement des
- * fournisseurs sous contrat »). Le prix de cette garantie est la
- * disponibilité : si les fournisseurs listés sont saturés ou ne servent pas le
- * modèle demandé, l'appel échoue au lieu d'être routé ailleurs.
- *
- * Les identifiants sont ceux d'OpenRouter, par exemple ["anthropic", "openai"].
- * Voir openrouter.ai/docs/features/provider-routing.
- */
-const FOURNISSEURS_AUTORISES: string[] = __FOURNISSEURS_AUTORISES__;
 
 function corps(o: OptionsAppel, modele: string, maxTokens: number) {
   return {
     model: modele,
     messages: o.messages,
-    max_tokens: maxTokens,
-    temperature: o.temperature ?? 0.3,
-    provider: FOURNISSEURS_AUTORISES.length
-      ? { ...CONFIDENTIALITE, only: FOURNISSEURS_AUTORISES }
-      : CONFIDENTIALITE,
+    [CHAMP_JETONS]: maxTokens,
+    ...(TEMPERATURE_ACCEPTEE ? { temperature: o.temperature ?? 0.3 } : {}),
+    ...EXTRAS,
   };
 }
 
+function enTetes() {
+  return {
+    Authorization: `Bearer ${env.__AI_CLE_ENV__}`,
+    "Content-Type": "application/json",
+    ...EN_TETES,
+  };
+}
+
+/** Le coût d'un appel : celui que rapporte le fournisseur, sinon celui des prix du catalogue. */
+function coutDe(modele: string, rapporte: number | undefined, tokensEntree: number, tokensSortie: number) {
+  if (typeof rapporte === "number") return { cout: rapporte, source: "fournisseur" as const };
+  const p = PRIX?.[modele];
+  if (!p) return { cout: 0, source: "inconnu" as const };
+  return { cout: (tokensEntree * p.entree + tokensSortie * p.sortie) / 1_000_000, source: "catalogue" as const };
+}
+
 /**
- * Enregistre ce que l'appel a réellement coûté.
+ * Enregistre ce que l'appel a coûté, dans la devise du fournisseur.
  *
- * Le coût vient d'OpenRouter, il n'est pas recalculé de notre côté : un prix
- * recopié dans le code se périme sans prévenir, et un tableau de bord qui
- * ment sur la dépense est pire que pas de tableau de bord.
+ * Un tableau de bord qui ment sur la dépense est pire que pas de tableau de
+ * bord : le coût est celui du fournisseur quand il le donne, sinon celui des
+ * prix datés ci-dessus, et la ligne dit lequel (`coutSource`).
  */
 async function journaliser(champs: {
   usage: string;
@@ -100,16 +121,15 @@ async function journaliser(champs: {
   userId: string | null;
   tokensEntree: number;
   tokensSortie: number;
-  coutUsd: number;
+  cout: number;
+  coutSource: string;
 }) {
   try {
-    const { coutUsd, ...reste } = champs;
-    // La colonne stocke des MILLIONIÈMES de dollar : un appel coûte souvent
-    // 0,0002 $, qu'un arrondi au centime ramènerait à zéro, et le total du
-    // mois vaudrait zéro lui aussi.
-    await db
-      .insert(aiUsage)
-      .values({ ...reste, coutMicroUsd: Math.round(coutUsd * 1_000_000) });
+    const { cout, ...reste } = champs;
+    // La colonne stocke des MILLIONIÈMES de la devise : un appel coûte souvent
+    // 0,0002, qu'un arrondi au centime ramènerait à zéro, et le total du mois
+    // vaudrait zéro lui aussi.
+    await db.insert(aiUsage).values({ ...reste, devise: DEVISE, coutMicroUsd: Math.round(cout * 1_000_000) });
   } catch (e) {
     // Un journal en panne ne doit jamais faire échouer la fonctionnalité.
     console.error("[ia] coût non enregistré:", e);
@@ -118,37 +138,32 @@ async function journaliser(champs: {
 
 interface ReponseIA {
   texte: string;
-  coutUsd: number;
+  /** Dans la devise du fournisseur (`devise`). */
+  cout: number;
+  devise: string;
   tokensEntree: number;
   tokensSortie: number;
 }
 
+/** 402 ou 429 au plafond : ce n'est pas une panne, c'est le garde-fou qui fait son travail. */
+function plafondAtteint(status: number, detail: string) {
+  return status === 402 || (status === 429 && /budget|quota|limit/i.test(detail));
+}
+const MESSAGE_PLAFOND = `Le budget IA du mois est épuisé. Relevez le plafond de la clé (${PAGE_PLAFOND}) pour reprendre.`;
+
 /** Un appel complet, attendu jusqu'au bout. Pour classer, extraire, rédiger. */
 export async function appelerIA(o: OptionsAppel): Promise<ReponseIA> {
   const { modele, maxTokens } = MODELES[o.usage];
-  const res = await fetch(API, {
+  const res = await fetch(`${API}/chat/completions`, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-      "Content-Type": "application/json",
-      // Renseignés dans les statistiques d'OpenRouter : utile pour savoir
-      // quelle application consomme quoi quand il y en a plusieurs.
-      "HTTP-Referer": env.NEXT_PUBLIC_SITE_URL ?? "",
-      "X-Title": "__APP_NAME__",
-    },
+    headers: enTetes(),
     body: JSON.stringify(corps(o, modele, maxTokens)),
     signal: o.signal,
   });
 
   if (!res.ok) {
     const detail = (await res.text()).slice(0, 300);
-    // 402 = le plafond de la clé est atteint. Ce n'est pas une panne, c'est le
-    // garde-fou qui fait son travail : le message doit le dire clairement.
-    if (res.status === 402) {
-      throw new Error(
-        "Le budget IA du mois est épuisé. Relevez le plafond de la clé sur openrouter.ai/settings/keys pour reprendre.",
-      );
-    }
+    if (plafondAtteint(res.status, detail)) throw new Error(MESSAGE_PLAFOND);
     throw new Error(`Appel IA refusé (HTTP ${res.status}) : ${detail}`);
   }
 
@@ -157,54 +172,37 @@ export async function appelerIA(o: OptionsAppel): Promise<ReponseIA> {
     usage?: { cost?: number; prompt_tokens?: number; completion_tokens?: number };
   };
 
-  const texte = data.choices?.[0]?.message?.content ?? "";
-  const reponse: ReponseIA = {
-    texte,
-    coutUsd: data.usage?.cost ?? 0,
-    tokensEntree: data.usage?.prompt_tokens ?? 0,
-    tokensSortie: data.usage?.completion_tokens ?? 0,
-  };
+  const tokensEntree = data.usage?.prompt_tokens ?? 0;
+  const tokensSortie = data.usage?.completion_tokens ?? 0;
+  const { cout, source } = coutDe(modele, data.usage?.cost, tokensEntree, tokensSortie);
 
-  await journaliser({
-    usage: o.usage,
-    modele,
-    userId: o.userId ?? null,
-    tokensEntree: reponse.tokensEntree,
-    tokensSortie: reponse.tokensSortie,
-    coutUsd: reponse.coutUsd,
-  });
+  await journaliser({ usage: o.usage, modele, userId: o.userId ?? null, tokensEntree, tokensSortie, cout, coutSource: source });
 
-  return reponse;
+  return { texte: data.choices?.[0]?.message?.content ?? "", cout, devise: DEVISE, tokensEntree, tokensSortie };
 }
 
 /**
  * Un appel diffusé mot à mot, pour une conversation.
  *
- * Le coût n'arrive qu'au tout dernier message du flux : on le lit là, une fois
- * la réponse terminée, et on le journalise comme les autres. Sans ça, le chat
- * serait précisément la fonctionnalité la plus utilisée et la seule absente du
- * tableau des dépenses.
+ * Les jetons (et le coût, quand le fournisseur le donne) n'arrivent qu'au
+ * tout dernier message du flux : on les lit là, une fois la réponse terminée,
+ * et on les journalise comme les autres. Sans ça, le chat serait précisément
+ * la fonctionnalité la plus utilisée et la seule absente du tableau des
+ * dépenses.
  */
 export async function diffuserIA(o: OptionsAppel): Promise<ReadableStream<Uint8Array>> {
   const { modele, maxTokens } = MODELES[o.usage];
-  const res = await fetch(API, {
+  const res = await fetch(`${API}/chat/completions`, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": env.NEXT_PUBLIC_SITE_URL ?? "",
-      "X-Title": "__APP_NAME__",
-    },
-    body: JSON.stringify({ ...corps(o, modele, maxTokens), stream: true }),
+    headers: enTetes(),
+    // `stream_options` : le décompte des jetons dans le dernier message du flux.
+    body: JSON.stringify({ ...corps(o, modele, maxTokens), stream: true, stream_options: { include_usage: true } }),
     signal: o.signal,
   });
 
   if (!res.ok || !res.body) {
-    if (res.status === 402) {
-      throw new Error(
-        "Le budget IA du mois est épuisé. Relevez le plafond de la clé sur openrouter.ai/settings/keys pour reprendre.",
-      );
-    }
+    const detail = res.ok ? "" : (await res.text()).slice(0, 300);
+    if (plafondAtteint(res.status, detail)) throw new Error(MESSAGE_PLAFOND);
     throw new Error(`Appel IA refusé (HTTP ${res.status}).`);
   }
 
@@ -212,54 +210,54 @@ export async function diffuserIA(o: OptionsAppel): Promise<ReadableStream<Uint8A
   const decodeur = new TextDecoder();
   const encodeur = new TextEncoder();
   let tampon = "";
-  let cout = 0;
+  let rapporte: number | undefined;
   let tEntree = 0;
   let tSortie = 0;
 
   return new ReadableStream({
     async pull(controleur) {
-      const { done, value } = await source.read();
-      if (done) {
-        await journaliser({
-          usage: o.usage,
-          modele,
-          userId: o.userId ?? null,
-          tokensEntree: tEntree,
-          tokensSortie: tSortie,
-          coutUsd: cout,
-        });
-        controleur.close();
-        return;
-      }
+      // `pull` n'est rappelé que s'il a donné quelque chose : on lit donc
+      // jusqu'au prochain mot ou jusqu'à la fin. Un paquet sans texte (le
+      // premier message, une attente, le décompte final) arrêterait sinon la
+      // conversation sur place.
+      let donne = false;
+      while (!donne) {
+        const { done, value } = await source.read();
+        tampon += done ? decodeur.decode() : decodeur.decode(value, { stream: true });
+        const lignes = tampon.split("\n");
+        // La dernière ligne peut être coupée en plein milieu : on la garde pour
+        // le tour suivant plutôt que de la parser à moitié.
+        tampon = done ? "" : (lignes.pop() ?? "");
 
-      tampon += decodeur.decode(value, { stream: true });
-      const lignes = tampon.split("\n");
-      // La dernière ligne peut être coupée en plein milieu : on la garde pour
-      // le tour suivant plutôt que de la parser à moitié.
-      tampon = lignes.pop() ?? "";
-
-      for (const ligne of lignes) {
-        if (!ligne.startsWith("data: ")) continue;
-        const charge = ligne.slice(6).trim();
-        if (charge === "[DONE]") continue;
-        try {
-          const evenement = JSON.parse(charge) as {
-            choices?: { delta?: { content?: string } }[];
-            usage?: {
-              cost?: number;
-              prompt_tokens?: number;
-              completion_tokens?: number;
+        for (const ligne of lignes) {
+          if (!ligne.startsWith("data: ")) continue;
+          const charge = ligne.slice(6).trim();
+          if (charge === "[DONE]") continue;
+          try {
+            const evenement = JSON.parse(charge) as {
+              choices?: { delta?: { content?: string } }[];
+              usage?: { cost?: number; prompt_tokens?: number; completion_tokens?: number };
             };
-          };
-          const morceau = evenement.choices?.[0]?.delta?.content;
-          if (morceau) controleur.enqueue(encodeur.encode(morceau));
-          if (evenement.usage) {
-            cout = evenement.usage.cost ?? cout;
-            tEntree = evenement.usage.prompt_tokens ?? tEntree;
-            tSortie = evenement.usage.completion_tokens ?? tSortie;
+            const morceau = evenement.choices?.[0]?.delta?.content;
+            if (morceau) {
+              controleur.enqueue(encodeur.encode(morceau));
+              donne = true;
+            }
+            if (evenement.usage) {
+              rapporte = evenement.usage.cost ?? rapporte;
+              tEntree = evenement.usage.prompt_tokens ?? tEntree;
+              tSortie = evenement.usage.completion_tokens ?? tSortie;
+            }
+          } catch {
+            // Un fragment illisible ne doit pas interrompre la conversation.
           }
-        } catch {
-          // Un fragment illisible ne doit pas interrompre la conversation.
+        }
+
+        if (done) {
+          const { cout, source: d } = coutDe(modele, rapporte, tEntree, tSortie);
+          await journaliser({ usage: o.usage, modele, userId: o.userId ?? null, tokensEntree: tEntree, tokensSortie: tSortie, cout, coutSource: d });
+          controleur.close();
+          return;
         }
       }
     },

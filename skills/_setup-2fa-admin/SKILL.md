@@ -1,8 +1,8 @@
 ---
 name: _setup-2fa-admin
-description: Internal. Sets up 2FA (TOTP) on a hypervibe admin-credentials login - mandatory for the single admin. TOTP code after the password, trusted-device cookie (24h), backup codes, idle auto-logout. The TOTP secret + backup codes are written to the Bitwarden vault (never the chat). Invoked by /add-2fa when the project is in admin mode. Not meant to be invoked directly by users.
+description: Internal. Sets up 2FA (TOTP) on a hypervibe admin-credentials login - mandatory for the single admin. TOTP code after the password, trusted-device cookie (24h), backup codes, idle auto-logout. The TOTP secret + backup codes are written to the vault (never the chat). Invoked by /add-2fa when the project is in admin mode. Not meant to be invoked directly by users.
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Setup 2FA - Admin mode
@@ -21,21 +21,9 @@ Sets up 2FA on a hypervibe **admin** login. The deterministic core (install, gen
 
 ## Step 1 - Vault pre-flight
 
-The 2FA secret + the codes are stored in the Bitwarden vault. Make sure it is unlocked (the `_ensure-vault` pattern):
+The 2FA secret + the codes are stored in the vault. Make sure it is unlocked: follow **`_ensure-vault`**.
 
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" status
-```
-
-- `unlocked` -> continue.
-- `locked` / `expired` -> warn the user ("vault is locked, a window will open for your master password"), then:
-  ```bash
-  node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>
-  ```
-  (blocking, the user enters their master pwd, auto-closes on success). Then continue.
-- Vault not installed -> delegate to `_add-keyring`, then continue.
-
-> Info: if the vault stays unavailable, the script falls back (gitignored file), non-blocking.
+> Info: the secret never goes to a file while a vault exists on this machine. A vault set up but closed stops the script at its preflight (exit 1, "The vault is closed"), and a vault that refuses the write stops it before any 2FA code is written: open it, then run the script again. Only a machine with no vault at all keeps the key and the codes in a gitignored file (`storedIn: "file"`), and the script says so.
 
 ---
 
@@ -48,22 +36,24 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/setup-2fa.mjs" \
   --web-dir "<WEB_DIR>"
 ```
 
-7 sub-steps (preflight, install otpauth + qrcode, TOTP secret, backup codes, writing the code, **storage in the vault** + scan QR, push of the environment variables). Ends with a handoff banner + JSON:
-`{"success":true,"storedIn":"vault|file","vaultItem":"<NAME>_2FA","qrPath":"…/.2fa-setup/qrcode.png"}`
+7 sub-steps (preflight, install otpauth + qrcode, TOTP secret, backup codes, **storage in the vault** + scan QR, writing the code, push of the environment variables). Ends with a handoff banner + JSON:
+`{"success":true,"storedIn":"vault|file","vaultItem":"<NAME>_2FA","qrPath":"…/.2fa-setup/qrcode.png","signinPage":"src/app/admin/signin/page.tsx"}`
+
+The two-step form replaces the sign-in page where it is: on a multilingual site, under `src/app/[locale]/admin/signin/` (`signinPage` says which).
 
 Relay it in plain language (`↳ Generating your secret…`, `↳ Storing your keys in your vault…`).
 
-**On success**: capture `storedIn`, `vaultItem`, `qrPath`. Move on to Step 3.
+**On success**: capture `storedIn`, `vaultItem`, `qrPath`, `signinPage`. Move on to Step 3.
 
-**On failure**: read the error above the banner (`❌ Failed at: <step>`, maps 1:1 to a function in `setup-2fa.mjs`). Causes: preflight (no admin auth / 2FA already present, or an `auth.ts` that is not the admin login alone: a combined sign-in `admin, users`, accounts in the database or an OAuth provider; the script refuses and leaves the file untouched, since it rewrites it whole: never work around it, go back to `add-2fa` Step 1), install (pnpm/network), env push. If `src/lib/rate-limit.ts` was missing (a project that ran `/add-auth` outside of bootstrap), the script **creates a minimal one automatically** while writing the code: no more broken build.
+**On failure**: read the error above the banner (`❌ Failed at: <step>`, maps 1:1 to a function in `setup-2fa.mjs`). Causes: preflight (no admin auth / 2FA already present, or an `auth.ts` that is not the admin login alone: a combined sign-in `admin, users`, accounts in the database or an OAuth provider; the script refuses and leaves the file untouched, since it rewrites it whole: never work around it, go back to `add-2fa` Step 1; or two sign-in pages for the admin space, one at the root of `src/app/` and one under `[locale]/`: only one is served, find out which with the person before removing the other), install (pnpm/network), env push. If `src/lib/rate-limit.ts` was missing (a project that ran `/add-auth` outside of bootstrap), the script **creates a minimal one automatically** while writing the code: no more broken build.
 
 ---
 
 ## Step 3 - Mount the auto-logout (contextual edit)
 
-The script created `src/components/dashboard/idle-timeout.tsx` but did not mount it. In `<WEB_DIR>/src/app/admin/(protected)/layout.tsx`:
+The script created `src/components/dashboard/idle-timeout.tsx` but did not mount it. In the `(protected)/layout.tsx` beside the folder of `signinPage` (`<WEB_DIR>/src/app/admin/(protected)/layout.tsx`, under `src/app/[locale]/` on a multilingual site):
 1. `import { IdleTimeout } from "~/components/dashboard/idle-timeout";`
-2. Render `<IdleTimeout />` right before `{children}` (adapt to the actual wrapper; `<><IdleTimeout />{children}</>` if the layout returns `<>{children}</>`).
+2. Place `<IdleTimeout />` right before `{children}` (adapt to the actual wrapper; `<><IdleTimeout />{children}</>` if the layout returns `<>{children}</>`).
 
 Verify: `cd <WEB_DIR> && pnpm tsc --noEmit` then `pnpm lint`.
 
@@ -76,10 +66,10 @@ Invoke `_update-claude-md`:
 - `custom` heading `## Two-factor authentication (2FA)`, body:
   ```
   Admin login = password + 2FA (TOTP code).
-  - `loginAction` (`src/app/admin/signin/actions.ts`) = single entry point (password + 2nd factor + trust cookie + signed proof → signIn). NextAuth `authorize` validates the proof (`verifyLoginProof`).
+  - `loginAction` (`actions.ts`, beside `<signinPage>`) = single entry point (password + 2nd factor + trust cookie + signed proof → signIn). NextAuth `authorize` validates the proof (`verifyLoginProof`).
   - TOTP: `src/lib/auth-2fa.ts`, secret `ADMIN_TOTP_SECRET`. Codes: `src/lib/auth-backup-codes.ts`, hashed `ADMIN_2FA_BACKUP_HASHES`.
   - Trusted device: 24h cookie. Idle logout: `IdleTimeout` (30 min). Session 8h.
-  - Secret + codes in plain text: in the Bitwarden vault (item `<PROJECT>_2FA`). To regenerate: delete `src/lib/auth-2fa.ts` then re-run `/add-2fa`.
+  - Secret + codes in plain text: in the vault (item `<PROJECT>_2FA`). To regenerate: delete `src/lib/auth-2fa.ts` then re-run `/add-2fa`.
   ```
 
 ---
@@ -91,13 +81,13 @@ Invoke `_update-claude-md`:
 > Logging in as admin will now require **your password + a 6-digit code** from **<AUTH_APP>**.
 >
 > **To do now (one time):**
-> 1. Open your **Bitwarden vault**, item **`<vaultItem>`**: your TOTP key and your 8 backup codes are there (encrypted, never displayed in the chat).
+> 1. Open your **key vault**, item **`<vaultItem>`**: your TOTP key and your 8 backup codes are there (encrypted, never displayed in the chat).
 > 2. In **<AUTH_APP>**, add the entry: either by **scanning** the QR (`<qrPath>`), or by pasting the **key** from the vault.
 > 3. Keep the **backup codes** handy (they are already in your vault) in case you lose your phone.
 > 4. Once enrolled, **delete the `.2fa-setup/` folder** (it only contains the scan QR; already ignored by git). Tell me "delete the 2FA folder" and I'll do it.
 >
 > After that: password + code from <AUTH_APP>. For 24h on this browser, only the password will be asked again; auto-logout after 30 min of inactivity.
 
-**If `storedIn = "file"`** (vault unavailable at install time): replace point 1 with *"open `<folder>/secrets.txt`, save the key + the codes in your password manager, then delete the `.2fa-setup/` folder"*.
+**If `storedIn = "file"`** (no vault on this machine): replace point 1 with *"open `<folder>/secrets.txt`, save the key + the codes in your password manager, then delete the `.2fa-setup/` folder"*.
 
 ⚠️ Never re-display the secret or the codes in the chat - they are in the vault (or the file).

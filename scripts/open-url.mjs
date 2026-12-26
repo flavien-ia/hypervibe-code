@@ -18,7 +18,14 @@ import { platform } from "node:os";
 
 const url = process.argv[2];
 if (!url || !/^https?:\/\//.test(url)) {
-  console.error("Usage: open-url.mjs <https-url>");
+  // Said so that the next step is plain (19/11/2026): a skill once handed it the words of a
+  // module that has no page of its own (a service that lives at an address the person gives),
+  // and "Usage:" alone told nobody what to do instead.
+  console.error(
+    url
+      ? `open-url.mjs opens an address (https://...) and nothing else: it was given words, not an address ("${String(url).slice(0, 80)}"). Nothing was opened. Tell the person where to go in words instead (a service that lives at an address of their own is reached from that address, once they give it).`
+      : "open-url.mjs was given no address. Usage: open-url.mjs <https-url>. Nothing was opened.",
+  );
   process.exit(1);
 }
 
@@ -30,7 +37,7 @@ if (p === "darwin") {
   args = [url];
 } else if (p === "win32") {
   // Never `cmd /c start`: cmd reads the address as a command line and cuts it at its first "&",
-  // so a page that carries several parameters (Cloudflare's pre-filled token page, 3.4.29) would
+  // so a page that carries several parameters (a provider's key page pre-filled from its address, 3.4.29) would
   // arrive in the browser without most of them. Seen on 11/11/2026: the browser
   // received the address up to its first "&" through cmd, and whole through url.dll, which hands
   // it to the default browser with no command line in between (and no %VARIABLE% expansion).

@@ -3,18 +3,18 @@
   "internalPrefix": "hv-",
   "exclude": {
     "codex": [
-      "update-hypervibe"
+      "update-hypervibe-code"
     ],
     "opencode": [
-      "update-hypervibe",
+      "update-hypervibe-code",
       "add-routine",
       "_create-routine"
     ],
     "antigravity": [
-      "update-hypervibe"
+      "update-hypervibe-code"
     ],
     "vibe": [
-      "update-hypervibe",
+      "update-hypervibe-code",
       "add-routine",
       "_create-routine"
     ]

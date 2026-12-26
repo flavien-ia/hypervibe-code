@@ -2,6 +2,7 @@ import NextAuth, { CredentialsSignin, type DefaultSession } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { verifyLoginProof } from "~/lib/auth-2fa";
 import { checkRateLimit } from "~/lib/rate-limit";
+import { clientIp } from "~/lib/client-ip";
 
 // Module augmentation: NextAuth's default Session.User has `id?: string`. We
 // know `id` is always set (we set it in the jwt → session callbacks below).
@@ -51,10 +52,9 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
         // tentative, clé `login:<ip>`), mais une requête envoyée droit à la route
         // d'API. Elle compte sur la même clé : une fausse preuve n'achète aucune
         // tentative de plus, et une vraie n'est jamais comptée deux fois.
-        // Sans adresse, rien n'est compté ici (jamais un seau commun à tout le monde) : une fausse
-        // preuve ne se devine pas (HMAC de AUTH_SECRET).
-        const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-        const ip = forwarded === "" ? null : forwarded;
+        // L'adresse est lue là où l'hébergeur du projet la donne (~/lib/client-ip) ; sans adresse,
+        // rien n'est compté ici : une fausse preuve ne se devine pas (HMAC de AUTH_SECRET).
+        const ip = clientIp(request.headers);
         if (ip && !checkRateLimit(`login:${ip}`).allowed) throw new TooManyAttempts();
         return null;
       },

@@ -1,0 +1,41 @@
+# Scheduled task {{TASK}}: calls the site's /api/cron/{{TASK}} route, with the project's CRON_SECRET.
+#
+# Its schedule is not run from this file: GitLab keeps it apart (Build, Pipeline schedules), made
+# by the harness in the name of the account it acts with, from these lines:
+#   schedule: "{{SCHEDULE}}"
+{{TIMEZONE}}
+# Registered, changed and removed through the harness (its clock facade): a schedule changed in
+# GitLab's page is not read back here.
+
+hv-cron-{{TASK}}:
+  image: {{IMAGE}}
+  rules:
+    - if: ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "api") && ${{AUTOMATION}} == "{{FILE}}"
+  # A run that hangs stops here, not after three hours of the month's minutes.
+  timeout: 15 minutes
+  variables:
+    # Nothing of the repository is needed: the task only calls the site.
+    GIT_STRATEGY: none
+    FF_TIMESTAMPS: "false"
+  script:
+    - |
+      if [ -z "$CRON_SECRET" ]; then
+        echo "{{ERROR}} This project has no CRON_SECRET: the site would refuse the call."
+        exit 1
+      fi
+      # The call every clock of the harness makes: an empty POST, under the same agent (a site's
+      # protection against robots lets it through where it stops curl's own), a redirect followed
+      # on the same address only. The secret goes to curl as a header read on its standard input,
+      # never as an argument.
+      code=$(curl --silent --show-error --location --max-redirs 5 --user-agent "hypervibe-jobs/1.0" --header @- --data "" --max-time 800 --request POST --output /dev/null --write-out '%{http_code}' "{{URL}}" <<HV_END
+      Authorization: Bearer $CRON_SECRET
+      Content-Type: application/json
+      HV_END
+      ) || {
+        echo "{{ERROR}} The site did not answer on /api/cron/{{TASK}}."
+        exit 1
+      }
+      if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
+        echo "{{ERROR}} The site answered HTTP $code on /api/cron/{{TASK}}."
+        exit 1
+      fi

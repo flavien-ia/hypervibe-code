@@ -11,6 +11,7 @@ import {
 } from "~/lib/auth-2fa";
 import { consumeBackupCode } from "~/lib/auth-backup-codes";
 import { checkRateLimit } from "~/lib/rate-limit";
+import { accountKey, clientIp } from "~/lib/client-ip";
 
 export type LoginResult =
   | { status: "ok" }
@@ -26,10 +27,12 @@ export async function loginAction(input: {
   code?: string;
 }): Promise<LoginResult> {
   try {
-    // Sans adresse (développement local), seuls les comptes par compte ci-dessous s'appliquent :
-    // aucun seau commun que cinq essais de n'importe qui fermeraient pour tous.
-    const forwarded = (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-    const ip = forwarded === "" ? null : forwarded;
+    // L'adresse du visiteur, lue là où l'hébergeur du projet la donne (~/lib/client-ip), jamais
+    // dans la première valeur d'un en-tête par habitude. Sans adresse (développement local), seuls
+    // les comptes par compte ci-dessous s'appliquent : aucun seau commun que cinq essais de
+    // n'importe qui fermeraient pour tous.
+    const requestHeaders = await headers();
+    const ip = clientIp(requestHeaders);
     const limited = (r: { allowed: boolean; retryAfterMs?: number }): LoginResult | null =>
       r.allowed ? null : { status: "rate_limited", minutes: Math.ceil((r.retryAfterMs ?? 0) / 60000) };
     const byAddress = ip ? limited(checkRateLimit(`login:${ip}`)) : null;
@@ -42,11 +45,8 @@ export async function loginAction(input: {
     const expectedUsername = process.env.ADMIN_USERNAME ?? "admin";
     if (username !== expectedUsername) return { status: "bad_credentials" };
     // Le compte a son propre compteur, quelle que soit l'adresse : ce qui empêche de deviner son
-    // mot de passe depuis beaucoup d'adresses à la fois. Quatre compteurs de cinq, choisis par
-    // l'adresse : vingt essais en 15 minutes, et une adresse ne remplit que son quart.
-    let slot = 0;
-    for (const ch of ip ?? "") slot = (slot * 31 + ch.charCodeAt(0)) % 4;
-    const byAccount = limited(checkRateLimit(`login:account:admin:${slot}`));
+    // mot de passe depuis beaucoup d'adresses à la fois.
+    const byAccount = limited(checkRateLimit(accountKey(requestHeaders, "login:account:", "admin")));
     if (byAccount) return byAccount;
 
     const passwordOk = await verifyPassword(password, getAdminPasswordHash());

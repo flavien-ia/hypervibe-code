@@ -10,7 +10,7 @@ Detects and removes everything that is no longer used in your project to slim it
 
 ## How it works
 
-1. **Disclaimer shown at the start**: Hypervibe reminds you that this is a diagnostic. Some findings may be false positives (dynamic imports, references in the database, etc.). **Nothing is deleted without your explicit approval.**
+1. **Disclaimer shown at the start**: Hypervibe Code reminds you that this is a diagnostic. Some findings may be false positives (dynamic imports, references in the database, etc.). **Nothing is deleted without your explicit approval.**
 
 2. **Full audit**: Hypervibe scans your project across several categories:
   - **Orphan files** (files that are imported nowhere)

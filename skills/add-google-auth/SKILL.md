@@ -2,7 +2,7 @@
 name: add-google-auth
 description: "Add Google OAuth login to an existing project. Guides through Google Cloud Console setup and configures env vars automatically. Can be used standalone or called by /add-auth."
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Google Auth - Google OAuth Configuration
@@ -21,19 +21,33 @@ This skill walks the user step by step through the Google Cloud Console, then Cl
 
 ---
 
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
+
 ## Prerequisites
 
 Before starting, identify:
 - The project's local URL: `http://localhost:3000`
-- The production URL (from Vercel or CLAUDE.md, typically `NEXT_PUBLIC_APP_URL`)
+- The production URL (read at the host, below: never in the local `.env`, where `NEXT_PUBLIC_APP_URL` is the development address)
 - The NextAuth callback URL: `<base_url>/api/auth/callback/google`
+
+The site's addresses are read at its host, never composed from the project's name:
+
+```bash
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements
+```
+
+`address` returns the production URL in `url` (a custom domain wins over the host's default address), every production address in `aliases`, and `displayName` (the host's name, to say to the user). `requirements` returns `sharedDomain`, the host's own domain, where the site's default address lives. The site's default address, `<default_url>`, is the entry of `aliases` whose host name ends in `sharedDomain`. Exit code `4` from `address`: the site was never deployed to production, so it has no address at its host yet: set the local URIs only for now (leave out the production and default-address ones below), and say that the production ones are added in the Google Cloud Console once the site is online, as for a custom domain later. Exit code 2 or 3: the vault is closed, follow **`_ensure-vault`** and read again. Exit code 7: the host is not set up on this machine (`/start-hypervibe-code`).
 
 ### Recommendation: configure the final domain BEFORE
 
-**Ideally, run `/add-google-auth` AFTER configuring the final domain via `/add-domain`.** Otherwise the OAuth URLs will point to `https://<project>.vercel.app`, and you will have to come back into the Google Cloud Console later to **add** (not replace) the new custom-domain URLs.
+**Ideally, run `/add-google-auth` AFTER configuring the final domain via `/add-domain`.** Otherwise the OAuth URLs will point to the site's default address at its host (`<default_url>`), and you will have to come back into the Google Cloud Console later to **add** (not replace) the new custom-domain URLs.
 
-Check `NEXT_PUBLIC_APP_URL`:
-- **If it points to a `.vercel.app`** -> warn the user and offer them: (a) do `/add-domain` first (recommended), or (b) continue with the Vercel URL and come add the custom URLs later.
+Check the production address read above (`url`):
+- **If its host name ends in `sharedDomain`** (the host's default address, not a domain of the user's) -> warn the user and offer them: (a) do `/add-domain` first (recommended), or (b) continue with that default address and come add the custom URLs later.
 - **If it points to a custom domain** -> continue.
 
 ---
@@ -70,7 +84,7 @@ Show this message to the user:
 
 > ### Google OAuth Configuration
 >
-> We are going to configure Google authentication together. I will guide you through the Google console, and I will take care of configuring everything on the code and Vercel side afterwards.
+> We are going to configure Google authentication together. I will guide you through the Google console, and I will take care of configuring everything on the code and hosting side afterwards.
 >
 > **1. Open the Google Cloud Console:**
 > Go to [console.cloud.google.com](https://console.cloud.google.com)
@@ -168,7 +182,7 @@ Wait for the user's confirmation before continuing.
 
 Build the list of URIs before showing the message:
 
-- JS origins: `http://localhost:3000` + `https://<production_url>` (and optionally the original Vercel URL `https://<project>.vercel.app` as a test fallback if a custom domain is wired up)
+- JS origins: `http://localhost:3000` + `https://<production_url>` (and optionally the site's default address at its host, `<default_url>`, as a test fallback if a custom domain is wired up)
 - Redirect URIs: `<origin>/api/auth/callback/google` for each of the origins above
 
 Show this message:
@@ -186,16 +200,16 @@ Show this message:
 > **17. Authorized JavaScript origins** - click **"+ Add URI"** for each:
 > - `http://localhost:3000`
 > - `https://<production_url>`
-> - *(Optional)* `https://<project>.vercel.app` - useful as a test fallback if you have already wired up a custom domain and you want to keep the original Vercel URL accessible
+> - *(Optional)* `<default_url>` - useful as a test fallback if you have already wired up a custom domain and you want to keep the site's original address at <displayName> accessible
 >
 > **18. Authorized redirect URIs** - click **"+ Add URI"** for each:
 > - `http://localhost:3000/api/auth/callback/google`
 > - `https://<production_url>/api/auth/callback/google`
-> - *(Optional)* `https://<project>.vercel.app/api/auth/callback/google`
+> - *(Optional)* `<default_url>/api/auth/callback/google`
 >
 > ⚠️ **Mind the exact path**: it's `/api/auth/callback/google` (with `api`, `auth`, `callback`, `google` in that order). Not `/auth/callback/google`, nor `/api/auth/google`, nor `/callback/google` - NextAuth requires this precise format.
 >
-> ℹ️ **If `<production_url>` is still a Vercel URL** (e.g. `my-app.vercel.app`, no custom domain yet): that's OK to get started. **When you connect a real domain name later** (via `/add-domain`), you will need to come back to this screen and **ADD** (without removing the old URLs - that lets you keep Vercel as a fallback):
+> ℹ️ **If `<production_url>` is still the site's default address at <displayName>** (no custom domain yet): that's OK to get started. **When you connect a real domain name later** (via `/add-domain`), you will need to come back to this screen and **ADD** (without removing the old URLs - that keeps the default address as a fallback):
 > - JS origin: `https://your-domain.com`
 > - Redirect URI: `https://your-domain.com/api/auth/callback/google`
 >
@@ -206,9 +220,9 @@ Show this message:
 > - **Client ID** (format `123456789-xxxxxx.apps.googleusercontent.com`)
 > - **Client secret** (a random string that often begins with `GOCSPX-`)
 >
-> **Do not paste them here.** A window opens on your screen: type the Client ID (shown as you type) and the Client secret (hidden) there. They go straight into the project and Vercel, never into our conversation.
+> **Do not paste them here.** A window opens on your screen: type the Client ID (shown as you type) and the Client secret (hidden) there. They go straight into the project and its hosting, never into our conversation.
 
-Replace `<production_url>`, `<project>` and `<APP_NAME>` with the real values of the current project before showing.
+Replace `<production_url>`, `<default_url>`, `<displayName>` and `<APP_NAME>` with the real values of the current project before showing (the addresses as read at the host in the Prerequisites).
 
 Then open the masked window (the `_collect-secret` pattern, destination B: a secret of THIS project). Replace `<LANG>` with the conversation's language code:
 
@@ -228,7 +242,7 @@ Once the window has written both values:
 
 ### 4a. The env vars
 
-The window has written `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET` to the local `.env` AND to Vercel (production and preview), idempotently, through `_push-env-vars`. Nothing else to push.
+The window has written `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET` to the local `.env` AND to the hosting (production and preview), idempotently (an existing value is updated in place), through `_push-env-vars`. Nothing else to push.
 
 ### 4b. Configure the provider in NextAuth
 
@@ -268,7 +282,7 @@ Invoke `_update-claude-md` with:
 - `conventions`:
   - `- **Google OAuth**: callback URL = \`https://<production_url>/api/auth/callback/google\``
   - `- Google Cloud Console project: \`<google_project_name>\`` (ask the user if not known)
-  - `- **When you change NEXT_PUBLIC_APP_URL** (e.g. moving from a Vercel URL to a custom domain via \`/add-domain\`): you MUST go to Google Cloud Console > APIs and services > Credentials > <oauth_client_name> and **ADD** the new JavaScript origin + the new redirect URI (\`https://<new_domain>/api/auth/callback/google\`). Don't remove the old URLs (the Vercel URL stays useful as a test fallback). Otherwise, Google login breaks in production with the error \`redirect_uri_mismatch\`.`
+  - `- **When you change NEXT_PUBLIC_APP_URL** (e.g. moving from the host's default address to a custom domain via \`/add-domain\`): you MUST go to Google Cloud Console > APIs and services > Credentials > <oauth_client_name> and **ADD** the new JavaScript origin + the new redirect URI (\`https://<new_domain>/api/auth/callback/google\`). Don't remove the old URLs (the host's default address stays useful as a test fallback). Otherwise, Google login breaks in production with the error \`redirect_uri_mismatch\`.`
 
 ---
 
@@ -310,7 +324,7 @@ The helper is idempotent. If the `politique-de-confidentialite/page.tsx` page ex
 Confirm to the user that everything is configured:
 
 - `.env` updated with `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET`
-- Variables pushed to Vercel (production + preview)
+- Variables pushed to the hosting (production + preview)
 - Google provider configured in `src/server/auth.ts`
 - CLAUDE.md updated
 

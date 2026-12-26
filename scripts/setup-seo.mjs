@@ -6,7 +6,8 @@
 //
 // What it does (all idempotent - safe to re-run):
 //   1. src/lib/site-url.ts: the site's public address, read by everything below (_site-url.mjs):
-//      NEXT_PUBLIC_APP_URL, else the production domain Vercel publishes, localhost last.
+//      NEXT_PUBLIC_APP_URL, else the production address the site's host publishes when it does
+//      (its module's deploymentEnv), localhost last.
 //   2. Patches src/app/layout.tsx:
 //      - Enriches the `metadata` export (metadataBase, title template, openGraph, twitter, robots)
 //      - Updates <html lang="..."> to match the locale (fr/en/etc. derived from the locale arg)
@@ -30,7 +31,7 @@
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { ensureSiteUrl, withSiteUrlImport } from "./_site-url.mjs";
+import { ensureSiteUrl, hostDeployment, withSiteUrlImport } from "./_site-url.mjs";
 
 // ─── Parse args ────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -73,9 +74,11 @@ const sameText = (a, b) => a.replace(/\r\n/g, "\n") === b.replace(/\r\n/g, "\n")
 const hasOwnOgImage = () => existsSync("public/og-image.png") || OG_FILES.some((f) => existsSync(f));
 
 // ─── 1. src/lib/site-url.ts ────────────────────────────────────────────
+// What the project's host lets a deployment read of itself, from its module (no key read).
+const DEPLOYMENT = await hostDeployment(".");
 function writeSiteUrl() {
-  const r = ensureSiteUrl(".");
-  actions.push(r === "created" ? "✓ src/lib/site-url.ts: created (the site's address: NEXT_PUBLIC_APP_URL, else Vercel's production domain)" : "✓ src/lib/site-url.ts: already exists");
+  const r = ensureSiteUrl(".", { deploymentEnv: DEPLOYMENT });
+  actions.push(r === "created" ? "✓ src/lib/site-url.ts: created (the site's address: NEXT_PUBLIC_APP_URL, else the production address its host publishes)" : "✓ src/lib/site-url.ts: already exists");
 }
 
 // ─── 2. Patch src/app/layout.tsx ───────────────────────────────────────

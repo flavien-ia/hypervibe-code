@@ -11,7 +11,7 @@ Adds a **user roles system** to differentiate access rights in your app. Each us
 
 ## How it works
 
-1. **Checks** : Hypervibe verifies that you do have a database and a user accounts system (`/add-auth` in users mode). If admin auth is missing, it sets it up beforehand automatically so the management page is protected.
+1. **Checks** : Hypervibe Code verifies that you do have a database and a user accounts system (`/add-auth` in users mode). If admin auth is missing, it sets it up beforehand automatically so the management page is protected.
 
 2. **Choosing the roles** : Hypervibe offers a list tailored to your project (for example `membre, editeur, moderateur` for an editorial site, `acheteur, vendeur, moderateur` for a marketplace). You accept it or give your own.
 

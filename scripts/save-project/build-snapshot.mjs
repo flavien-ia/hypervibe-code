@@ -3,24 +3,54 @@
 //
 // Usage:
 //   node build-snapshot.mjs --project <name> [--project-dir <path>] [--out <dir>]
-//                           [--skip-storage] [--skip-memory] [--skip-db]
+//                           [--skip-storage] [--skip-memory] [--skip-db] [--light-copy]
+//                           [--max-untracked-mb <n>]
+//
+// --max-untracked-mb: a file git does not follow above this size (50 by default) stays out of the
+// archive and is named as missing. Raise it to take such a file along.
+//
+// --light-copy: on top of the complete zip, a second one made to be kept somewhere else than this
+// computer (the scheduled cold backup, scripts/save-project/cold-backup.mjs): the same snapshot
+// WITHOUT the values of the environment (env/, and any untracked .env file copied with the code:
+// they live in the vault and at the host, and a copy that leaves the machine never carries them)
+// and without the storage's files (they are the storage's already). Written in the system's
+// temporary folder, named in the report (lightZipPath): its caller sends it and removes it.
 //
 // Produces <out>/<project>-snapshot-<YYYYMMDD-HHMMSS>.zip containing:
 //   code/      - git bundle (--all) + package.json + CLAUDE.md + working-changes.patch (if dirty)
+//                + untracked/ (the files git does not follow yet) + stashes.bundle (every stash)
+//                + _MANQUANTS.txt when something of the code could not be saved (_code.mjs)
 //   db/        - schema.json + per-table data .json
-//   env/       - .env files pulled from Vercel (production / preview / development)
+//   env/       - .env files read at the project's host, one per environment it keeps
+//                (production, preview, development where the host keeps one)
 //                + env/local/: the project's own .env files (the only source once
-//                a project has left Vercel)
-//   storage/   - R2 bucket contents (global + EU jurisdictions)
+//                a project has left its host, and its development environment at a
+//                host that keeps none)
+//   storage/   - the project's buckets, one folder each, and _BUCKETS.json (provider,
+//                residency) so that a restore keeps the files where they lived
 //   memory/    - Claude memory files for this project
-//   config/    - Vercel project link, wrangler.toml, Stripe webhook metadata (no secrets)
+//   config/    - the site at its host (host-site.json), the project's jobs on its clock
+//                (clock-jobs.json), a project's own worker
+//                configuration when it has one, Stripe webhook metadata (no secrets)
 //   MANIFEST.md - human-readable description + restore notes
+//   SNAPSHOT.json - whether this archive is complete, for the rotation of the old ones (_archive.mjs)
 //
 // Final stdout = JSON report. Exit 0 on success, 1 on fatal error.
 
 import { manifestExistant } from "../manifest/locate.mjs";
+import { resolveConnection } from "../db/connection.mjs";
 import { spawnSpec } from "../_spawn.mjs";
 import { zipDirectory } from "../_zip.mjs";
+import { EXIT } from "../stack/contract.mjs";
+import { ENVIRONMENTS } from "../host/contract.mjs";
+import { appOf, manifestApp, openHost, readVars } from "../host/host.mjs";
+import { openClock } from "../clock/clock.mjs";
+import { openForge, snapshotOf } from "../forge/forge.mjs";
+import { inventory as zoneInventory, openDns, snapshot as zoneSnapshot } from "../dns/dns.mjs";
+import { fetchBeforeBundle } from "./_fetch.mjs";
+import { MAX_UNTRACKED_BYTES, gitRepository, saveCode } from "./_code.mjs";
+import { sessionFolders } from "./_sessions.mjs";
+import { STATEMENT, statementOf } from "./_archive.mjs";
 import { tokenMatches } from "../_match.mjs";
 import {
   existsSync, mkdirSync, readFileSync, writeFileSync, rmSync,
@@ -60,9 +90,11 @@ const SKIP_STORAGE = flag("--skip-storage");
 const SKIP_MEMORY = flag("--skip-memory");
 const SKIP_DB = flag("--skip-db");
 const SKIP_ENV = flag("--skip-env");
+const LIGHT_COPY = flag("--light-copy");
+const MAX_UNTRACKED_MB = Number(arg("--max-untracked-mb"));
 
 if (!PROJECT) {
-  console.error("Usage: node build-snapshot.mjs --project <name> [--project-dir <path>] [--out <dir>] [--skip-storage] [--skip-memory] [--skip-db] [--skip-env]");
+  console.error("Usage: node build-snapshot.mjs --project <name> [--project-dir <path>] [--out <dir>] [--skip-storage] [--skip-memory] [--skip-db] [--skip-env] [--max-untracked-mb <n>]");
   process.exit(1);
 }
 
@@ -86,20 +118,22 @@ function logStep(name, status, extra = {}) {
 }
 
 // The final status is READ from the steps, never assumed. A snapshot whose
-// R2 download came back `partial`, or whose DB dump errored, still produces a
+// storage came back `partial`, or whose DB dump errored, still produces a
 // zip: the run did not crash, so the catch block at the bottom never fires.
 // Announcing `ok` there hands the caller a full-success flag for an archive
 // with holes, which is the one thing a backup must never do (seen in prod on
 // 2026-09-08: `[r2-download] partial` next to `"status": "ok"`).
 // `skipped` is deliberate (--skip-* or nothing to back up) and stays `ok`.
+// `unverified` is not: the storage could not be checked, the archive may lack files.
 function overallStatus() {
   const incomplete = Object.entries(steps)
-    .filter(([, s]) => s.status === "partial" || s.status === "error")
+    .filter(([, s]) => s.status === "partial" || s.status === "error" || s.status === "unverified")
     .map(([step, s]) => ({
       step,
       status: s.status,
       ...(s.error ? { error: s.error } : {}),
       ...(s.missingObjects ? { missingObjects: s.missingObjects } : {}),
+      ...(s.missing ? { missing: s.missing, missingCount: s.missingCount } : {}),
     }));
   return { status: incomplete.length > 0 ? "partial" : "ok", incomplete };
 }
@@ -107,9 +141,10 @@ function overallStatus() {
 // Never `shell: true` with an argument array: the shell cuts a path at its
 // first space, and the plugin's own scripts (dump-db.mjs) failed on a Windows
 // profile like C:\Users\First Last (reported on 3.1.5). _spawn.mjs decides.
+// Never Node's default size of an answer either: beyond 1 MB the command is killed, its answer cut.
 function run(cmd, argv, opts = {}) {
   const spec = spawnSpec(cmd, argv);
-  return spawnSync(spec.file, spec.args, { encoding: "utf8", ...opts, shell: spec.shell });
+  return spawnSync(spec.file, spec.args, { encoding: "utf8", maxBuffer: 512 * 1024 * 1024, ...opts, shell: spec.shell });
 }
 
 function dirSize(p) {
@@ -133,56 +168,30 @@ function humanSize(bytes) {
 // ============================================================
 // Step 1: git bundle (code + history + working changes)
 // ============================================================
+/** How many of the missing things the report names; code/_MANQUANTS.txt names them all. */
+const MISSING_SHOWN = 50;
+
 function stepGitBundle() {
   const codeDir = join(SNAP_DIR, "code");
   mkdirSync(codeDir, { recursive: true });
 
-  const gitCheck = run("git", ["-C", PROJECT_DIR, "rev-parse", "--is-inside-work-tree"]);
-  if (gitCheck.status !== 0) {
-    logStep("git-bundle", "skipped", { reason: "not a git repo" });
+  // The code is saved through git: without a repository none of it is in the archive, which is the
+  // largest hole there is, never a part skipped on purpose.
+  const { repo, why } = gitRepository(PROJECT_DIR);
+  if (!repo) {
+    logStep("git-bundle", "error", { error: repo === false ? "not a git repository: the project's code is not in this archive" : `git could not read the project's folder (${why}): its code is not in this archive` });
     return;
   }
 
-  const bundlePath = join(codeDir, "repo.bundle");
-  const r = run("git", ["-C", PROJECT_DIR, "bundle", "create", bundlePath, "--all"]);
-  if (r.status !== 0) {
-    logStep("git-bundle", "error", { error: (r.stderr || r.stdout || "").slice(0, 300) });
-    return;
-  }
-
-  // Capture working changes (uncommitted + untracked) as a patch
-  const status = run("git", ["-C", PROJECT_DIR, "status", "--porcelain"]);
-  const dirty = (status.stdout || "").trim().length > 0;
-  let untrackedInfo = null;
-  if (dirty) {
-    const diff = run("git", ["-C", PROJECT_DIR, "diff", "HEAD"]);
-    writeFileSync(join(codeDir, "working-changes.patch"), diff.stdout || "");
-    // Also list untracked files (since git diff doesn't include them)...
-    const untracked = run("git", ["-C", PROJECT_DIR, "ls-files", "--others", "--exclude-standard"]);
-    writeFileSync(join(codeDir, "untracked-files.txt"), untracked.stdout || "");
-    // ...and COPY them: a list is not a backup. A document written next to
-    // the code and never committed was one deletion away from being lost
-    // (reported on 3.1.5). Ignored files are never listed by git, so this
-    // drags neither node_modules nor .next along.
-    const files = (untracked.stdout || "").split("\n").map((l) => l.trim()).filter(Boolean);
-    const copied = [];
-    const skipped = [];
-    for (const rel of files) {
-      const src = join(PROJECT_DIR, rel);
-      try {
-        const st = statSync(src);
-        if (!st.isFile()) continue;
-        if (st.size > 50 * 1024 * 1024) { skipped.push({ file: rel, reason: `${humanSize(st.size)} > 50 MB` }); continue; }
-        const dest = join(codeDir, "untracked", rel);
-        mkdirSync(dirname(dest), { recursive: true });
-        cpSync(src, dest);
-        copied.push(rel);
-      } catch (e) {
-        skipped.push({ file: rel, reason: String(e).slice(0, 120) });
-      }
-    }
-    untrackedInfo = { copied: copied.length, ...(skipped.length ? { skipped } : {}) };
-  }
+  // The branches others pushed since this clone last fetched go into the bundle too (lot 7,
+  // defect 26): fetched first, never prompting. A failed fetch is said in the step's report.
+  const fromRemote = fetchBeforeBundle(PROJECT_DIR);
+  const { bundle, dirty, untracked, stashes, missing } = saveCode({
+    projectDir: PROJECT_DIR,
+    codeDir,
+    workDir: WORK_DIR,
+    maxUntrackedBytes: MAX_UNTRACKED_MB > 0 ? MAX_UNTRACKED_MB * 1024 * 1024 : MAX_UNTRACKED_BYTES,
+  });
 
   // Copy a few top-level reference files
   for (const f of ["package.json", "CLAUDE.md", "README.md", ".gitignore"]) {
@@ -192,56 +201,69 @@ function stepGitBundle() {
     }
   }
 
-  const bundleSize = statSync(bundlePath).size;
-  logStep("git-bundle", "ok", { bundleBytes: bundleSize, dirty, ...(untrackedInfo ? { untracked: untrackedInfo } : {}) });
+  // Something of the code that is not in the archive is a hole: `partial`, each thing named.
+  const named = missing.slice(0, 10).map((m) => `${m.what} (${m.reason})`).join("; ");
+  const holes = missing.length ? `not saved: ${named}${missing.length > 10 ? `; and ${missing.length - 10} more, listed in code/_MANQUANTS.txt` : ""}` : null;
+  const error = [bundle.ok ? null : `the history could not be saved: ${bundle.why}`, holes].filter(Boolean).join("; ");
+  logStep("git-bundle", !bundle.ok ? "error" : missing.length ? "partial" : "ok", {
+    bundleBytes: bundle.bytes,
+    dirty,
+    ...(stashes ? { stashes } : {}),
+    ...(fromRemote.fetched === true ? { fetched: "the remote's branches fetched first" } : {}),
+    ...(fromRemote.fetched === false ? { fetched: false, warning: `the remote could not be fetched (${fromRemote.why}): branches pushed by others since this clone last fetched may be missing from the bundle` } : {}),
+    ...(untracked ? { untracked } : {}),
+    ...(missing.length ? { missing: missing.slice(0, MISSING_SHOWN), missingCount: missing.length, missingList: "code/_MANQUANTS.txt" } : {}),
+    ...(error ? { error } : {}),
+  });
 }
 
 // ============================================================
-// Step 2: env vars (vercel env pull × 3 environments)
+// Step 2: env vars (the host's environments, through its facade)
 // ============================================================
-function stepEnvVars() {
+async function stepEnvVars() {
   if (SKIP_ENV) { logStep("env-vars", "skipped", { reason: "--skip-env" }); return; }
 
   const envDir = join(SNAP_DIR, "env");
   mkdirSync(envDir, { recursive: true });
 
-  // Vercel first (its three environments), when the CLI is there and the
-  // project is linked. Then the local .env files, ALWAYS: a project already
-  // removed from Vercel has nothing left there while its .env holds every
-  // variable, and a snapshot that said "ok" without them was a trap
-  // (reported on 3.1.5).
+  // The host first (each of its environments), through its facade, when a site is recorded for
+  // the project or linked in its folder. Then the local .env files, ALWAYS: a project already
+  // removed from its host has nothing left there while its .env holds every variable, and a
+  // snapshot that said "ok" without them was a trap (reported on 3.1.5).
   const results = [];
-  const vCheck = run("vercel", ["--version"]);
-  const linkPath = join(PROJECT_DIR, ".vercel", "project.json");
-  if (vCheck.status !== 0) {
-    results.push({ source: "vercel", ok: false, error: "vercel CLI not installed" });
-  } else if (!existsSync(linkPath)) {
-    results.push({ source: "vercel", ok: false, error: "project not linked (.vercel/project.json missing)" });
-  } else {
-    for (const env of ["production", "preview", "development"]) {
-      const outPath = join(envDir, `${env}.env`);
-      if (existsSync(outPath)) { try { unlinkSync(outPath); } catch {} }
-      const r = run("vercel", ["env", "pull", outPath, `--environment=${env}`, "--yes"], { cwd: PROJECT_DIR });
-      if (r.status === 0 && existsSync(outPath)) {
-        // A secret comes back as KEY="": Vercel never gives its value. Such a line is not a
-        // variable of the backup, and copied as a .env it would set the secret empty. It
-        // leaves the file, and its name is written at the top of it and in the report.
-        const kept = [];
-        const unreadable = [];
-        for (const line of readFileSync(outPath, "utf8").split(/\r?\n/)) {
-          const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line.trim());
-          if (m && /^(""|'')?$/.test(m[2].trim())) unreadable.push(m[1]);
-          else kept.push(line);
-        }
-        const note = unreadable.length
-          ? [`# Not given back by the host (secrets it never returns): ${unreadable.join(", ")}`, "# Their value is where the project keeps them: env/local/ for this machine's, the vault or the service's dashboard for production's.", ""]
-          : [];
-        writeFileSync(outPath, [...note, ...kept].join("\n"), "utf8");
-        const lines = kept.filter((l) => l.trim() && !l.startsWith("#")).length;
-        results.push({ source: "vercel", env, ok: true, vars: lines, ...(unreadable.length ? { unreadable } : {}) });
-      } else {
-        results.push({ source: "vercel", env, ok: false, error: (r.stderr || r.stdout || "").slice(0, 200) });
+  let st = null;
+  try {
+    st = await openHost({ projectDir: PROJECT_DIR });
+    await appOf(st);
+  } catch (e) {
+    // No site recorded nor linked: nothing to read at a host (`none`), which is no hole.
+    results.push(e?.code === EXIT.NOT_FOUND
+      ? { source: "host", ok: false, none: true, error: "no site recorded for this project nor linked in its folder" }
+      : { source: "host", ok: false, error: String(e?.message || e).slice(0, 200) });
+    st = null;
+  }
+  for (const env of st ? ENVIRONMENTS.filter((e) => (st.module.meta.environments ?? ENVIRONMENTS).includes(e)) : []) {
+    const outPath = join(envDir, `${env}.env`);
+    try {
+      // A secret is never given back by the host: it is not a variable of the backup (copied as a
+      // .env it would set the secret empty). Its name is written at the top of the file and in
+      // the report, never an empty line.
+      const { values, unreadable } = await readVars(st, env);
+      const note = unreadable.length
+        ? [`# Not given back by the host (secrets it never returns): ${unreadable.join(", ")}`, "# Their value is where the project keeps them: env/local/ for this machine's, the vault or the service's dashboard for production's.", ""]
+        : [];
+      const lines = Object.entries(values).map(([k, v]) => `${k}="${v}"`);
+      writeFileSync(outPath, [...note, ...lines, ""].join("\n"), "utf8");
+      results.push({ source: "host", host: st.provider, env, ok: true, vars: lines.length, ...(unreadable.length ? { unreadable } : {}) });
+    } catch (e) {
+      // An environment the host refuses as one it does not keep (6, UNSUPPORTED) is no failure of
+      // the backup: the module's meta.environments already leaves it out, and should a host refuse
+      // one anyway, the project's local .env (copied below) is that environment. Said, never ok:false.
+      if (e?.code === EXIT.UNSUPPORTED) {
+        results.push({ source: "host", host: st.provider, env, kept: false, note: "the host keeps no such environment: the project's local .env is it" });
+        continue;
       }
+      results.push({ source: "host", env, ok: false, error: String(e?.message || e).slice(0, 200) });
     }
   }
 
@@ -263,10 +285,18 @@ function stepEnvVars() {
     }
   }
 
+  // One source that answered does not make up for one that exists and was not read: with the local
+  // .env alone, the production's own variables are NOT in the zip, and /delete-project is about to
+  // erase them (22/12/2026). No site at all (`none`) is nothing to read, never a hole.
   const anyOk = results.some((r) => r.ok);
-  logStep("env-vars", anyOk ? "ok" : "error", {
+  const unread = results.filter((r) => r.ok === false && !r.none);
+  logStep("env-vars", !anyOk ? "error" : unread.length ? "partial" : "ok", {
     sources: results,
-    ...(anyOk ? {} : { error: "no variables from Vercel nor from a local .env file" }),
+    ...(!anyOk
+      ? { error: "no variables from the host nor from a local .env file" }
+      : unread.length
+        ? { error: `not read: ${unread.map((r) => `${r.source === "local" ? r.file : `the host's ${r.env ?? "variables"}`} (${r.error})`).join("; ")}` }
+        : {}),
   });
 }
 
@@ -279,15 +309,15 @@ function stepDbDump() {
   const dbDir = join(SNAP_DIR, "db");
   mkdirSync(dbDir, { recursive: true });
 
-  // Find DATABASE_URL: prefer .env, fall back to env file we just pulled
-  let connString = null;
-  for (const envFile of [".env.local", ".env", "env/production.env"]) {
-    const p = envFile.startsWith("env/") ? join(SNAP_DIR, envFile) : join(PROJECT_DIR, envFile);
-    if (existsSync(p)) {
-      const content = readFileSync(p, "utf8");
-      const m = content.match(/^DATABASE_URL\s*=\s*"?(postgres[^"\r\n]+)"?/m);
-      if (m) { connString = m[1].replace(/["']$/, ""); break; }
-    }
+  // Find DATABASE_URL in the database facade's ONE order (scripts/db/connection.mjs: .env before
+  // .env.local, apps/web, the parents), then in the env file just pulled from the host. This step
+  // read .env.local first, under a comment that said the opposite, and could back up another
+  // database than the one run-sql and check reach (revue finale, 2.8).
+  let connString = resolveConnection({ projectDir: PROJECT_DIR, env: {} })?.url ?? null;
+  const pulled = join(SNAP_DIR, "env/production.env");
+  if (!connString && existsSync(pulled)) {
+    const m = readFileSync(pulled, "utf8").match(/^DATABASE_URL\s*=\s*"?(postgres[^"\r\n]+)"?/m);
+    if (m) connString = m[1].replace(/["']$/, "");
   }
   if (!connString) {
     logStep("db-dump", "skipped", { reason: "DATABASE_URL not found in .env / .env.local / env/production.env" });
@@ -314,7 +344,7 @@ function stepDbDump() {
   }
   // A database that holds no table yet (its /add-db created it and nothing else) has nothing to
   // back up: a deliberate skip, which the run reports as such. The export tells it from tables its
-  // role cannot see by the catalog (dump-db.mjs, emptyDatabase), never by the count alone.
+  // role cannot see by the catalog (dump-core.mjs, emptyDatabase), never by the count alone.
   if ((payload.tableCount ?? 0) === 0 && payload.emptyDatabase === true) {
     logStep("db-dump", "skipped", { reason: "the database is reachable and holds no table yet: nothing to back up" });
     return;
@@ -343,18 +373,20 @@ function stepDbDump() {
 }
 
 // ============================================================
-// Step 4: R2 download
+// Step 4: storage
 // ============================================================
-function stepR2Download() {
-  if (SKIP_STORAGE) { logStep("r2-download", "skipped", { reason: "--skip-storage" }); return; }
+// Through the storage facade (scripts/storage/storage.mjs snapshot): the project's own
+// S3 keys when its environment holds them, the management plane for the other buckets of
+// the project (its manifest, the name /add-storage gives). `unverified` is not `skipped`:
+// the storage could not be checked (a closed vault, a missing token), and nothing proves
+// the project has no files. It counts as a hole in the final status.
+function stepStorage() {
+  if (SKIP_STORAGE) { logStep("storage", "skipped", { reason: "--skip-storage" }); return; }
 
-  // No wrangler pre-check: download-r2 works from the .env R2 credentials via
-  // the S3 API and only falls back to wrangler, so requiring the CLI here would
-  // wrongly skip projects that have R2 but no wrangler.
   const storageDir = join(SNAP_DIR, "storage");
   mkdirSync(storageDir, { recursive: true });
   const r = run("node", [
-    join(SCRIPT_DIR, "download-r2.mjs"),
+    join(SCRIPT_DIR, "..", "storage", "storage.mjs"), "snapshot",
     "--project", PROJECT,
     "--out-dir", storageDir,
     "--project-dir", PROJECT_DIR,
@@ -364,28 +396,35 @@ function stepR2Download() {
     const lastLine = (r.stdout || "").trim().split("\n").pop();
     payload = JSON.parse(lastLine);
   } catch {
-    payload = { status: "error", reason: "could not parse download-r2 output" };
+    payload = { status: "error", reason: "could not parse the storage facade's output" };
   }
-  // "skipped" = this project genuinely has no R2 storage configured.
+  // Buckets whose name only resembles the project's are left out on purpose: said.
+  const leftOut = Array.isArray(payload.similar) && payload.similar.length ? { similarNotIncluded: payload.similar } : {};
   if (payload.status === "skipped") {
-    logStep("r2-download", "skipped", { reason: payload.reason });
+    logStep("storage", "skipped", { reason: payload.reason, ...leftOut });
     return;
   }
-  if (r.status !== 0 || payload.status === "error") {
-    logStep("r2-download", "error", { error: payload.reason || (r.stderr || "").slice(0, 200) });
+  if (payload.status === "unverified") {
+    logStep("storage", "unverified", { error: payload.reason, ...(payload.code ? { code: payload.code } : {}) });
+    return;
+  }
+  if (payload.error || payload.status === "error" || !payload.status) {
+    logStep("storage", "error", { error: payload.reason || payload.error || (r.stderr || "").slice(0, 200) });
     return;
   }
   // « partial » = des objets manquent. Le dire ici, sinon le compte rendu
   // final annonce un succes complet pour une archive trouee.
-  logStep("r2-download", payload.status === "partial" ? "partial" : "ok", {
-    mode: payload.mode,
+  logStep("storage", payload.status === "partial" ? "partial" : "ok", {
+    provider: payload.displayName,
     bucketsScanned: payload.bucketsScanned,
     totalObjects: payload.totalObjects,
     totalSize: humanSize(payload.totalBytes || 0),
+    ...leftOut,
     ...(payload.status === "partial"
       ? {
           missingObjects: payload.missingObjects,
-          missingList: "storage/_MANQUANTS.txt",
+          ...(payload.missingList ? { missingList: "storage/_MANQUANTS.txt" } : {}),
+          errors: (payload.errors || []).slice(0, 5),
         }
       : {}),
   });
@@ -406,25 +445,13 @@ function stepMemory() {
     return;
   }
 
-  // Claude Code convention: ~/.claude/projects/<encoded-path>/ where the
-  // absolute project path has its separators (/, \, :) AND dots replaced by
-  // dashes. E.g. "C:\Code\my-project" -> "C--Code-my-project".
-  // We normalize both sides the same way so a project like "my-project"
-  // matches the encoded dir "C--Code-my-project".
-  const normalize = (s) => s.toLowerCase().replace(/[.\\/:]/g, "-");
-  const needle = normalize(PROJECT);
-
-  // Note: modern Claude Code stores transcripts (.jsonl) and session metadata
-  // directly in the project dir - not in a legacy "memory/" subdir. We copy
-  // the whole project dir to capture everything that's there (transcripts,
-  // memory files if they exist, session indexes, etc.).
+  // The folders of the project's own path, of its worktrees and of the folders inside them, by
+  // their exact names (_sessions.mjs), never those of a project whose name only resembles this one.
+  // Each is copied whole: the transcripts and the session metadata live in it, beside its memory.
   const dirs = readdirSync(claudeProjects);
-  const matches = [];
-  for (const d of dirs) {
-    if (normalize(d).includes(needle)) {
-      matches.push({ projectDir: d, srcDir: join(claudeProjects, d) });
-    }
-  }
+  const { own, similar } = sessionFolders({ claudeProjects, projectDir: PROJECT_DIR, project: PROJECT });
+  const matches = own.map((d) => ({ projectDir: d, srcDir: join(claudeProjects, d) }));
+  const leftOut = similar.length ? { similarNotIncluded: similar } : {};
   for (const m of matches) {
     const dest = join(memoryDir, m.projectDir);
     try { cpSync(m.srcDir, dest, { recursive: true }); } catch (e) {
@@ -461,16 +488,17 @@ function stepMemory() {
   }
 
   if (matches.length === 0 && mentions.length === 0) {
-    logStep("memory", "skipped", { reason: `no Claude project dir matching "${needle}", and no memory file elsewhere mentions "${PROJECT}"` });
+    logStep("memory", "skipped", { reason: `no Claude folder for this project's path, and no memory file elsewhere mentions "${PROJECT}"`, ...leftOut });
     return;
   }
-  logStep("memory", "ok", { matchedDirs: matches.length, mentions: mentions.length, ...(mentions.length ? { mentionFiles: mentions } : {}) });
+  logStep("memory", "ok", { matchedDirs: matches.length, mentions: mentions.length, ...(mentions.length ? { mentionFiles: mentions } : {}), ...leftOut });
 }
 
 // ============================================================
-// Step 6: Configs (Vercel project, wrangler.toml, Stripe webhooks metadata)
+// Step 6: Configs (the site at its host, the clock, the forge, the zone, a
+// project's own worker configuration when it has one, Stripe webhooks metadata)
 // ============================================================
-function stepConfigs() {
+async function stepConfigs() {
   const configDir = join(SNAP_DIR, "config");
   mkdirSync(configDir, { recursive: true });
   const captured = {};
@@ -483,29 +511,114 @@ function stepConfigs() {
     cpSync(manifestFile, join(configDir, "resources.json"));
     captured.resourceManifest = true;
   }
+  // What the project says it has, by kind: a service this machine holds no key of is "nothing to
+  // record" for a project that declares nothing there, and a hole for one that does.
+  const declares = (...kinds) => {
+    try {
+      return (JSON.parse(readFileSync(manifestFile, "utf8")).resources ?? []).some((r) => kinds.includes(r.kind));
+    } catch {
+      return false;
+    }
+  };
 
-  // Vercel project link
-  const vercelLink = join(PROJECT_DIR, ".vercel", "project.json");
-  if (existsSync(vercelLink)) {
-    cpSync(vercelLink, join(configDir, "vercel-project.json"));
-    captured.vercelLink = true;
+  // The site at its host, as the host facade designates it (the manifest, else the host tool's
+  // link in the folder): what a restore needs to find it again, or to record it anew.
+  try {
+    const st = await openHost({ projectDir: PROJECT_DIR });
+    const recorded = manifestApp(st);
+    const site = recorded.app ?? (typeof st.module.localLink === "function" ? st.module.localLink(PROJECT_DIR) : null);
+    if (site?.id) {
+      const from = recorded.app ? "manifest" : "local link";
+      writeFileSync(join(configDir, "host-site.json"), `${JSON.stringify({ provider: st.provider, displayName: st.displayName, site, from }, null, 2)}\n`);
+      captured.hostSite = true;
+    }
+  } catch {
+    // No host module resolves here: the resource manifest above still carries the site.
   }
 
-  // wrangler.toml at root or apps/worker
+  // The project's jobs on its clock, as the clock carries them (its scheduled tasks, its backup,
+  // its reminders): what a restore registers again. Names and schedules, never a value: the
+  // project's secret on the clock is put again from its .env.
+  try {
+    const st = await openClock({ projectDir: PROJECT_DIR });
+    const jobs = await st.module.jobs({ project: PROJECT });
+    if (jobs.length) {
+      writeFileSync(join(configDir, "clock-jobs.json"), `${JSON.stringify({ provider: st.provider, displayName: st.displayName, project: PROJECT, jobs }, null, 2)}\n`);
+      captured.clockJobs = jobs.length;
+    }
+  } catch (e) {
+    // No clock set up: nothing to record. That is "not configured" (7) with no reason (no module
+    // chosen), `no-key` (no key of the clock on this machine) or `absent` (no clock on the account
+    // yet). Any other refusal, "not configured" included (a clock whose region cannot be read, a key
+    // that lists no account), is a clock that exists and could not be read: said. The resource
+    // manifest above still names the project's scheduled tasks and its backup.
+    // Without a key here, a project that declares scheduled tasks or a backup on it has them there.
+    const notHere = e?.code === EXIT.NOT_CONFIGURED && (e.reason === undefined || e.reason === "no-key") && !declares("cron-job", "db-backup");
+    const nothingSetUp = notHere || (e?.code === EXIT.NOT_CONFIGURED && e.reason === "absent");
+    if (!nothingSetUp) captured.clockJobsUnread = String(e?.message || e).slice(0, 200);
+  }
+
+  // What the forge keeps of the project (lot 7, 3e): its repository, the NAMES of its secrets, its
+  // collaborators, its automations and their state, read through the forge's facade. Never a value:
+  // a restore puts the secrets again from the project's .env files.
+  try {
+    const fg = await openForge({ projectDir: PROJECT_DIR });
+    const kept = await snapshotOf(fg);
+    writeFileSync(join(configDir, "forge.json"), `${JSON.stringify(kept, null, 2)}\n`);
+    captured.forge = {
+      secrets: kept.secrets?.length ?? null,
+      collaborators: kept.collaborators?.length ?? null,
+      automations: kept.automations?.length ?? null,
+      ...(kept.unread ? { unread: Object.keys(kept.unread) } : {}),
+    };
+  } catch (e) {
+    // No repository designated (4): a project kept on this machine only, nothing to record. Anything
+    // else is said: the git bundle above still carries the code and its automations' files.
+    if (e?.code !== EXIT.NOT_FOUND) captured.forgeUnread = String(e?.message || e).slice(0, 200);
+  }
+
+  // The project's zone (lot 8, step 5f), when its manifest records one: each zone through the zone
+  // host's facade, its records as the host holds them (enough to write them again if the zone is
+  // lost, never a secret), and the addresses its routing forwards. A project that records no zone
+  // opens nothing; one that does, on a machine that cannot read it, says so in the report.
+  if (manifestFile && existsSync(manifestFile)) {
+    let declared = [];
+    try {
+      declared = (JSON.parse(readFileSync(manifestFile, "utf8")).resources ?? []).filter((r) => r.kind === "dns-zone" || r.kind === "email-route");
+    } catch {
+      // Unreadable: copied above as it is, nothing more to read here.
+    }
+    if (declared.length) {
+      try {
+        const dns = await openDns({ projectDir: PROJECT_DIR });
+        const recorded = await zoneInventory(dns);
+        const zones = [];
+        for (const z of recorded.zones.filter((x) => x.found)) {
+          const snap = await zoneSnapshot(dns, z.name);
+          writeFileSync(join(configDir, `dns-${z.name}.json`), `${JSON.stringify({ provider: dns.provider, displayName: dns.displayName, ...snap }, null, 2)}\n`);
+          zones.push(z.name);
+        }
+        if (zones.length) captured.dnsZones = zones;
+        if (recorded.routes.length) {
+          const routes = recorded.routes.map(({ address, zone, to, enabled, found, catchAll }) => ({ address, zone, to: to ?? null, enabled: enabled ?? null, found, ...(catchAll ? { catchAll: true } : {}) }));
+          writeFileSync(join(configDir, "email-routes.json"), `${JSON.stringify({ provider: dns.provider, routes }, null, 2)}\n`);
+          captured.emailRoutes = routes.length;
+        }
+      } catch (e) {
+        captured.dnsUnread = String(e?.message || e).slice(0, 200);
+      }
+    }
+  }
+
+  // The configuration of a worker of the project's own (an older project's), copied as it is when
+  // the project has one, and nothing said when it has none: no stack expects it.
   for (const candidate of ["wrangler.toml", "apps/worker/wrangler.toml", "wrangler.jsonc"]) {
     const src = join(PROJECT_DIR, candidate);
     if (existsSync(src)) {
       const destName = candidate.replace(/\//g, "_");
       cpSync(src, join(configDir, destName));
-      captured.wrangler = (captured.wrangler || []).concat(candidate);
+      captured.workerConfig = (captured.workerConfig || []).concat(candidate);
     }
-  }
-
-  // render.yaml if present
-  const renderYaml = join(PROJECT_DIR, "render.yaml");
-  if (existsSync(renderYaml)) {
-    cpSync(renderYaml, join(configDir, "render.yaml"));
-    captured.render = true;
   }
 
   // Stripe webhooks (URLs + events only - NO secrets)
@@ -538,7 +651,16 @@ function stepConfigs() {
     }
   }
 
-  logStep("configs", "ok", captured);
+  // Something that exists and could not be read is a hole in the backup: the step is `partial`, so
+  // that whoever reads the status alone (/delete-project, which stops on it) sees it (22/12/2026).
+  // What does not exist wrote none of these fields.
+  const unread = [
+    captured.clockJobsUnread && `the clock (${captured.clockJobsUnread})`,
+    captured.forgeUnread && `the forge (${captured.forgeUnread})`,
+    captured.forge?.unread?.length && `the forge's ${captured.forge.unread.join(", ")}`,
+    captured.dnsUnread && `the domain's zone (${captured.dnsUnread})`,
+  ].filter(Boolean);
+  logStep("configs", unread.length ? "partial" : "ok", { ...captured, ...(unread.length ? { error: `not read: ${unread.join("; ")}` } : {}) });
 }
 
 // ============================================================
@@ -550,6 +672,25 @@ function writeManifest() {
     sizes[sub] = humanSize(dirSize(join(SNAP_DIR, sub)));
   }
 
+  // What config/ holds is said from what the step captured: a part the project does not have (a
+  // worker of its own, Stripe) is not named, as if every project were expected to carry it.
+  const configs = steps.configs ?? {};
+  const optional = [
+    ...(configs.workerConfig ? [`la configuration du worker propre au projet (${configs.workerConfig.map((f) => `\`${f.replace(/\//g, "_")}\``).join(", ")})`] : []),
+    ...(configs.stripeWebhooks !== undefined ? ["les webhooks Stripe (\`stripe-webhooks.json\` : adresses et événements, les secrets des webhooks NE sont PAS inclus)"] : []),
+  ];
+  const configRow = `Le site chez son hébergeur (\`host-site.json\`), le dépôt du projet chez sa forge (\`forge.json\` : sa branche principale, les noms de ses secrets, ses collaborateurs, ses automatismes et leur état, aucune valeur), les tâches planifiées du projet sur son horloge (\`clock-jobs.json\` : horaires et adresses, aucune valeur), la zone du domaine (\`dns-<zone>.json\` : ses enregistrements tels que l'hébergeur de zone les tient, aucun secret) et les adresses que son routage fait suivre (\`email-routes.json\`), chacun quand le projet en a un${optional.length ? `, et ${optional.join(", ")}` : ""}`;
+
+  // What this snapshot lacks, said in the archive itself: whoever restores it reads this first.
+  const missing = [];
+  // The configs step says each of its holes on a line of its own, below.
+  for (const { step, status, error } of overallStatus().incomplete.filter((s) => s.step !== "configs")) missing.push(`L'étape \`${step}\` est \`${status}\`${error ? ` : ${error}` : ""}.`);
+  if (configs.clockJobsUnread) missing.push(`L'horloge n'a pas pu être lue (${configs.clockJobsUnread}) : les tâches planifiées du projet ne sont pas dans \`config/\`, le manifeste des ressources les nomme.`);
+  if (configs.forgeUnread) missing.push(`La forge n'a pas pu être lue (${configs.forgeUnread}).`);
+  for (const part of configs.forge?.unread ?? []) missing.push(`La partie \`${part}\` du dépôt n'a pas pu être lue chez la forge.`);
+  if (configs.dnsUnread) missing.push(`La zone du domaine n'a pas pu être lue (${configs.dnsUnread}).`);
+  const missingSection = missing.length ? `\n## Ce qui manque à cette sauvegarde\n\n${missing.map((m) => `- ${m}`).join("\n")}\n` : "";
+
   const md = `# Snapshot - ${PROJECT}
 
 **Date** : ${new Date().toISOString()}
@@ -560,13 +701,13 @@ function writeManifest() {
 
 | Sous-dossier | Taille | Description |
 |---|---|---|
-| \`code/\` | ${sizes.code} | Git bundle complet (tout l'historique) + package.json + working-changes.patch si modifs non commitées + \`untracked/\` (les fichiers non suivis par git, copiés) |
+| \`code/\` | ${sizes.code} | Git bundle complet (tout l'historique) + package.json + working-changes.patch si modifs non commitées + \`untracked/\` (les fichiers non suivis par git, copiés) + \`stashes.bundle\` (chaque stash, \`stashes.txt\` en donne la liste) |
 | \`db/\` | ${sizes.db} | Schema (\`schema.json\`) + données JSON par table |
-| \`env/\` | ${sizes.env} | Variables d'environnement pullées depuis Vercel (production / preview / development) et copie des fichiers \`.env\` locaux du projet (\`local/\`) |
-| \`storage/\` | ${sizes.storage} | Contenu des buckets Cloudflare R2 (global + EU si présents) |
+| \`env/\` | ${sizes.env} | Variables d'environnement lues chez l'hébergeur, un fichier par environnement qu'il garde (\`production.env\`, \`preview.env\`, et \`development.env\` chez un hébergeur qui en garde un), et copie des fichiers \`.env\` locaux du projet (\`local/\`, qui tiennent aussi l'environnement de développement) |
+| \`storage/\` | ${sizes.storage} | Les fichiers stockés en ligne, un dossier par bucket. \`_BUCKETS.json\` donne pour chacun son fournisseur et sa résidence (dans l'UE ou non) |
 | \`memory/\` | ${sizes.memory} | Fichiers mémoire Claude du projet, et ceux d'autres dossiers Claude qui le mentionnent (\`_mentions/\`) |
-| \`config/\` | ${sizes.config} | Snapshots Vercel/Wrangler/Render/Stripe (les webhook secrets NE sont PAS inclus) |
-
+| \`config/\` | ${sizes.config} | ${configRow} |
+${missingSection}
 ## Rapport d'exécution
 
 \`\`\`json
@@ -585,17 +726,21 @@ Ce snapshot contient des **secrets en clair** (clés API dans les fichiers \`env
 
 La restauration n'est pas automatisée. Pour reconstruire le projet manuellement :
 
-1. **Code** : \`git clone code/repo.bundle <new-dir>\` puis \`pnpm install\`. Si \`working-changes.patch\` est présent, \`cd <new-dir> && git apply ../code/working-changes.patch\`.
-2. **Variables d'env** : \`cp env/production.env <new-dir>/.env\` (ou \`env/local/.env\` si Vercel n'a rien rendu). ⚠️ Vercel ne rend jamais la valeur d'un secret : leurs noms sont en tête de chaque \`env/<environnement>.env\`, sans valeur. Celle du poste est dans \`env/local/\`, celle de production là où le projet la garde (coffre, tableau de bord du service). Pour Vercel : la skill \`/_push-env-vars\` d'Hypervibe.
-3. **DB** : créer une nouvelle base Neon, puis demander à Claude Code de générer un script de restauration qui lit \`db/schema.json\` et insère depuis les fichiers \`*.json\`.
-4. **R2** : recréer les buckets via \`wrangler r2 bucket create\`, puis \`wrangler r2 object put\` pour chaque fichier de \`storage/\`.
-5. **Webhooks Stripe** : recréer chaque webhook depuis \`config/stripe-webhooks.json\` via le dashboard Stripe (les secrets \`whsec_...\` sont nécessairement régénérés à la création).
+1. **Code** : \`git clone code/repo.bundle <new-dir>\` puis \`pnpm install\`. Si \`working-changes.patch\` est présent, \`cd <new-dir> && git apply --whitespace=nowarn ../code/working-changes.patch\`. Recopier ensuite dans \`<new-dir>\` le contenu de \`code/untracked/\` (\`code/untracked-links.txt\`, quand il est là, liste les liens à recréer, avec leur cible). Si \`stashes.bundle\` est présent : \`git fetch ../code/stashes.bundle "refs/stashes/*:refs/stashes/*"\` dans \`<new-dir>\`, puis, de la dernière ligne de \`stashes.txt\` à la première, \`git stash store -m "<message>" refs/stashes/<numéro>\` : \`git stash list\` les montre de nouveau, dans leur ordre.
+2. **Variables d'env** : \`cp env/production.env <new-dir>/.env\` (ou \`env/local/.env\` si l'hébergeur n'a rien rendu). ⚠️ L'hébergeur ne rend jamais la valeur d'un secret : leurs noms sont en tête de chaque \`env/<environnement>.env\`, sans valeur. Celle du poste est dans \`env/local/\`, celle de production là où le projet la garde (coffre, tableau de bord du service). Pour les renvoyer chez l'hébergeur : la skill \`/_push-env-vars\` d'Hypervibe.
+3. **DB** : créer une nouvelle base (\`/add-db\`), puis demander à Claude Code de générer un script de restauration qui lit \`db/schema.json\` et insère depuis les fichiers \`*.json\`.
+4. **Stockage** : recréer chaque bucket listé dans \`storage/_BUCKETS.json\` chez le même fournisseur **et dans la même résidence** (une résidence \`eu\` garde les fichiers dans l'Union européenne : c'est souvent un engagement pris auprès des utilisateurs, il ne doit pas se perdre à la restauration), avec \`/add-storage\` d'Hypervibe, puis y renvoyer les fichiers de son dossier. Les clés que le disque ne pouvait pas porter telles quelles sont dans \`storage/_RENAMED.json\`, les fichiers qui manquaient dans \`storage/_MANQUANTS.txt\`.
+5. **Webhooks Stripe** : \`config/stripe-webhooks.json\`, quand il est là ; recréer chaque webhook qu'il liste via le dashboard Stripe (les secrets \`whsec_...\` sont nécessairement régénérés à la création).
+6. **Tâches planifiées** : \`config/clock-jobs.json\`, quand il est là, liste ce que l'horloge portait pour le projet (tâches planifiées avec leur horaire, sauvegarde de la base, rappels d'échéance). Les réinscrire avec \`/add-cron\` (une tâche à la fois, avec son horaire) et \`/add-backup-db\` d'Hypervibe, une fois le site en ligne : l'horloge appelle l'adresse du site restauré, pas l'ancienne.
+7. **Dépôt** : \`config/forge.json\`, quand il est là, dit ce que la forge gardait du projet. Recréer le dépôt (\`/bootstrap\`, ou y pousser le bundle), y remettre chaque secret qu'il nomme (sa valeur vient du \`.env\` du projet, ou de là où le projet la garde), réinviter les collaborateurs (\`/add-collab\`), et remettre en marche les automatismes qui l'étaient.
+8. **Zone du domaine** : \`config/dns-<zone>.json\`, quand il est là, garde les enregistrements de la zone au moment de la sauvegarde. Si la zone est perdue, la recréer avec \`/add-domain\` d'Hypervibe, puis demander à Claude Code d'y réécrire ce qui manque depuis ce fichier (par la façade de la zone). \`config/email-routes.json\` liste les adresses que le routage faisait suivre : les recréer avec \`/new-email-address\`.
 
 En cas de doute, ouvrir Claude Code dans le dossier du snapshot et demander :
 > *"Voici un snapshot Hypervibe d'un projet à restaurer. Lis le MANIFEST.md et guide-moi pas à pas."*
 `;
 
   writeFileSync(join(SNAP_DIR, "MANIFEST.md"), md);
+  writeFileSync(join(SNAP_DIR, STATEMENT), `${JSON.stringify(statementOf({ project: PROJECT, timestamp: TS, status: overallStatus().status, steps }), null, 2)}\n`);
 }
 
 // ============================================================
@@ -611,19 +756,50 @@ async function buildZip() {
   return { zipPath, size: info.bytes, entries: info.entries };
 }
 
+/** The copy made to leave this computer (--light-copy): the snapshot without the environment's
+ *  values and without the storage's files, with a note that says so. */
+async function buildLightZip() {
+  const name = `${SNAP_NAME}-light`;
+  const lightDir = join(WORK_DIR, "light", name);
+  const left = (src) => {
+    const rel = relative(SNAP_DIR, src).split("\\").join("/");
+    if (rel === "env" || rel.startsWith("env/") || rel === "storage" || rel.startsWith("storage/")) return false;
+    // An untracked file of the project that holds values (.env, .env.local...) was copied with the code.
+    if (rel.startsWith("code/untracked/") && /^\.env(\.|$)/.test(rel.split("/").pop())) return false;
+    return true;
+  };
+  cpSync(SNAP_DIR, lightDir, { recursive: true, filter: left });
+  writeFileSync(join(lightDir, "LIGHT-COPY.md"), [
+    "# A light copy",
+    "",
+    "This archive was made to be kept somewhere else than the computer that made it. It holds the code and its history, the database's data, the project's configuration and its memory.",
+    "",
+    "It does NOT hold:",
+    "- the values of the environment (`env/`): they live in the vault and at the site's host;",
+    "- the storage's files (`storage/`): they live in the project's storage.",
+    "",
+    "The complete snapshot of the same moment is on the computer that made this one. MANIFEST.md describes it: what it says of `env/` and `storage/` applies to that complete snapshot.",
+    "",
+  ].join("\n"));
+  const lightZipPath = join(tmpdir(), `${name}.zip`);
+  const info = await zipDirectory(lightDir, lightZipPath);
+  return { lightZipPath, lightSize: info.bytes };
+}
+
 // ============================================================
 // Main
 // ============================================================
 try {
   stepGitBundle();
-  stepEnvVars();
+  await stepEnvVars();
   stepDbDump();
-  stepR2Download();
+  stepStorage();
   stepMemory();
-  stepConfigs();
+  await stepConfigs();
   writeManifest();
 
   const zipInfo = await buildZip();
+  const light = LIGHT_COPY ? await buildLightZip() : null;
 
   // Cleanup work dir
   try { rmSync(WORK_DIR, { recursive: true, force: true }); } catch {}
@@ -635,6 +811,7 @@ try {
     project: PROJECT,
     zipPath: zipInfo.zipPath,
     zipSize: humanSize(zipInfo.size),
+    ...(light ? { lightZipPath: light.lightZipPath, lightZipBytes: light.lightSize } : {}),
     timestamp: TS,
     ...(incomplete.length > 0 ? { incompleteSteps: incomplete } : {}),
     steps,

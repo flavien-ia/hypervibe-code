@@ -15,8 +15,18 @@
   },
   "preserveSubstitutions": [
     {
+      "placeholder": "CONTROLLER",
+      "extractRegex": "(?:const\\s+CONTROLLER\\s*=\\s*|<strong>\\{)\"([^\"]+)\"",
+      "fallback": "{{PROJECT_NAME}}"
+    },
+    {
+      "placeholder": "CONTACT_EMAIL",
+      "extractRegex": "const\\s+CONTACT_EMAIL\\s*=\\s*\"([^\"]+)\"",
+      "fallback": "contact@example.com"
+    },
+    {
       "placeholder": "PROJECT_NAME",
-      "extractRegex": "title:\\s*[\"']Politique de confidentialité\\s*\\|\\s*([^\"']+)[\"']",
+      "extractRegex": "title:\\s*(?:\\{\\s*absolute:\\s*)?[\"']Politique de confidentialité\\s*\\|\\s*([^\"\\n]+?)[\"']\\s*[,}]",
       "fallback": "{{PROJECT_NAME}}"
     },
     {

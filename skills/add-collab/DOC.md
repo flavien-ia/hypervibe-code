@@ -1,62 +1,58 @@
 # /add-collab
 
-Invite or remove collaborators on your project without paying for one Vercel seat per person. Everything goes through GitHub and an automatic deployment system wired in as a replacement for the native Vercel integration.
+Invite or remove collaborators on your project without opening them an account at your host. Everything goes through the forge that keeps your code (GitHub, by default): its automations deploy the site on every push, with a key that can deploy this site and nothing else.
 
 ## When to use it
 
-- You want to **invite a developer** to work on your project without paying for an extra Vercel license
+- You want to **invite a developer** to work on your project without paying for an extra seat at your host
 - You want to **remove a collaborator** (an employee leaving, end of an engagement, etc.)
 - You just want to see your current list of collaborators
 
 ## How it works
 
-1. **Setup detection**: the first time you run `/add-collab` on a project, Hypervibe detects that the **GitHub Actions** deployment chain is not yet configured. It sets it up automatically:
-  - A Vercel key **limited to this project** is created (1 action in the Vercel dashboard, Hypervibe guides you through it), kept in your vault, and checked before it goes to GitHub: Hypervibe refuses a key that opens anything else of your Vercel account
-  - The necessary secrets are pushed to GitHub
-  - A workflow file is created so that every `git push` to `main` redeploys to production, and every other branch generates a preview deployment
-  - **One last setting on the Vercel side for you to do yourself**: pause the native Vercel integration on GitHub to avoid having two deployments running in parallel on every push. Hypervibe gives you the exact clicks.
+1. **Setup, the first time**: Hypervibe Code sees that the deployment chain through the **repository's automations** (for example GitHub Actions, at GitHub, the default forge) is not in place yet, and sets it up:
+  - A **key limited to your site** is made: it deploys this site and nothing else of your account. When your sign-in at the host cannot make one (the usual case), Hypervibe guides you through making it yourself in a minute, and you paste it in a window that opens on your screen, never in the conversation.
+  - That key and the site's identifiers are stored in the repository's secrets
+  - Two automations are added to the project: every `git push` to the repository's main branch goes to production, every other branch gets a preview
+  - The host stops deploying the repository by itself: no more double deployments, **nothing to set on your side**
 
-   This setup happens only **once per project**. On subsequent runs, Hypervibe checks the key again before going to your collaborators. A project set up before version 3.4.22 deploys with your whole-account key: Hypervibe tells you, and offers to replace it with a key limited to this project.
+   This setup happens only **once per project**: on subsequent runs, Hypervibe jumps straight to collaborator management. If an earlier version set the project up, storing your personal token in the repository, Hypervibe replaces it and tells you how to delete that old token.
 
-2. **Current list**: Hypervibe displays the existing collaborators with their role (admin / push / triage / read).
+2. **Current list**: Hypervibe displays the existing collaborators; on an organisation's repository, with their role (on your personal repository, they all have the same right, the right to push).
 
 3. **Your actions**: you say in plain language what you want to do:
-  - *"Add alice"*, an invitation is sent to the GitHub user `alice` with the default `push` role
+  - *"Add alice"*, an invitation is sent to the account `alice` at the forge: on your personal repository every collaborator gets the same right, the right to push (on an organisation's repository, a role can be chosen)
   - *"Remove bob"*, bob is removed from the collaborators immediately
   - *"Add charlie and remove dave"*, multiple actions in a single sentence
-  - *"Add eve as admin"*, a specific role (you can also ask for `pull`, `triage`, `push`, `maintain`)
+  - *"Add eve as admin"*, a specific role, on an organisation's repository (you can also ask for `pull`, `triage`, `push`, `maintain`)
 
-4. **Verification + recap**: Hypervibe re-lists the collaborators after each action so you can see the up-to-date state. It says "removed" only once GitHub confirms it: an invitation still pending is cancelled, and a list that could not be read is said to be so.
+4. **Verification + recap**: Hypervibe re-lists the collaborators after each action so you can see the up-to-date state. It says "removed" only once the forge confirms it: an invitation still pending is cancelled, and a list that could not be read is said to be so.
 
 ## What it creates for you
 
-- On the first run: the complete **GitHub Actions chain** (workflow + secrets) that lets you deploy without Vercel seats
-- Over time: **invitations sent** to collaborators (they receive a GitHub email to accept)
+- On the first run: the complete **chain of the repository's automations** (two automations, the key limited to the site and its identifiers as repository secrets), which lets people deploy without an account at the host
+- Over time: **invitations sent** to collaborators (they receive an email from the forge to accept)
 - **Immediate removals** when you remove someone
 
 ## Prerequisites
 
-- The project must be a **GitHub repo** linked to a **Vercel project** (typically after `/bootstrap`)
+- The project must have its **repository at the forge** (GitHub, by default), and its site online at your host (typically after `/bootstrap`)
 - You must be the owner (or have admin rights) on the repo
 
 ## Tips
 
-{{callout:tip|Why GitHub Actions rather than native Vercel}}
-By default, Vercel deploys via its native GitHub integration, but every GitHub collaborator who wants to view / trigger deployments must have a **paid Vercel seat** (~$20/month/person). By switching to GitHub Actions, **any GitHub collaborator** can trigger a deployment just by pushing, with no extra Vercel seat to pay for. You keep your single Vercel account as owner.
+{{callout:tip|Why the repository's automations rather than the host's own integration}}
+The host's native integration deploys every push, but it wants every person who deploys to be a member of its team, often a **paid seat** per person. With the repository's automations, **any collaborator of the repository** deploys just by pushing their code. You remain the only account holder at the host, and the key stored in the repository can only touch this site.
 {{/callout}}
 
 {{callout:warning|One push = one deploy}}
-Once the chain is in place, **any push** to `main` (by any authorized collaborator) triggers a production deployment. Pushes to other branches create preview deployments. If you want to block that for some contributors, use GitHub's branch protection rules (require PR review before merging to main): on a private repository, they need GitHub Pro or a paid organization.
+Once the chain is in place, **any push** to the repository's default branch (by any authorized collaborator) triggers a production deployment. Pushes to other branches create previews. If you want to prevent that for some contributors, protect the default branch in the repository's settings at the forge (a review required before merging).
 {{/callout}}
 
-{{callout:warning|What a collaborator can reach}}
-Anyone who can write to your repository can read the key GitHub deploys with. That is why it is limited to this project: they reach nothing else of your Vercel account. But someone who can push code can still deploy code that reads every variable of this project, even those marked **Sensitive** on Vercel: only invite people you would trust with this project's secrets. Marking your secrets Sensitive still helps, since the key alone can no longer read them back. Once you have replaced an old key, delete it on your Vercel key page; keep your general Vercel key in your vault, other commands use it.
-{{/callout}}
-
-{{callout:warning|The main branch of a private repository on a free GitHub account}}
-On a free GitHub account, the main branch of a private repository cannot be protected: GitHub asks you to upgrade to GitHub Pro. A collaborator with write access can then push straight to production. Ask each person to work on their own branch and open a pull request that you merge. GitHub Pro (or a paid organization) lets you protect the main branch for real.
+{{callout:info|On a site built at its host}}
+On the European stack, your site is put online by Hypervibe from your computer, with the key of your account at the host. Your collaborators do not hold that key: they can push code to your repository, and you publish. `/add-collab` explains it before changing anything. The project needs a repository at a forge for that: a project created without a forge has none, and `/add-collab` tells you at once.
 {{/callout}}
 
 {{callout:info|Removing a collaborator does not roll back their deployments}}
-When you remove someone, **the deployments they already made stay online**: nothing is undone automatically. If you want to remove a specific deployment, do it manually from your Vercel dashboard.
+When you remove someone, **the deployments they already made stay online**: nothing is undone automatically. If you want to remove a specific deployment, do it from your site's page at the host.
 {{/callout}}

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Push environment variables to the local .env file AND to Vercel,
+// Push environment variables to the local .env file AND to the project's hosting,
 // targeting specific environments (production / preview / development).
 //
 // Usage:
-//   node push-env-vars.mjs [--target=<env>[,<env>...]] KEY1=VALUE1 [KEY2=VALUE2 ...]
-//   node push-env-vars.mjs [--target=...] --stdin      # KEY=VALUE lines on the standard input
+//   node push-env-vars.mjs [--target=<env>[,<env>...]] [--no-local] KEY1=VALUE1 [KEY2=VALUE2 ...]
+//   node push-env-vars.mjs [--target=...] [--no-local] --stdin   # KEY=VALUE lines on the standard input
 //   node push-env-vars.mjs --remove KEY [KEY ...] [--target=...] [--no-local]
 //   node push-env-vars.mjs --help
 //
@@ -24,45 +24,45 @@
 // quoting can carry is refused before anything is written.
 //
 // --target options:
-//   - omitted (default): writes to "production" + "preview" for sensitive vars,
-//     or all three (incl. "development") for NEXT_PUBLIC_*. Existing entries in
-//     other environments are NEVER touched.
+//   - omitted (default): "production" + "preview" for a secret, every environment the host
+//     keeps for a public variable (NEXT_PUBLIC_*). Existing entries in other environments
+//     are NEVER touched.
 //   - --target=preview              → writes only to preview (production untouched)
 //   - --target=production           → writes only to production (preview untouched)
 //   - --target=production,preview   → writes to those two envs
-//   - --target=all                  → forces write to all three envs regardless of key prefix
+//   - --target=all                  → every environment the host keeps, whatever the key
 //
-// --no-local: the hosting only, the local .env left as it is.
+// --no-local: the hosting only, the local .env left as it is. A live key must reach production
+// without replacing the test key a developer's machine runs on (hosting inventory, 27/09/2026).
 //
 // --remove KEY [KEY ...]: takes the variables OUT, names only, no value. Without --target, the
-// line leaves the local .env (unless --no-local) and the variable leaves every environment of
-// the hosting. With --target, only the named environments of the hosting lose it, and the local
+// line leaves the local .env (unless --no-local) and the variable leaves every environment the
+// host keeps. With --target, only the named environments of the host lose it, and the local
 // .env is left as it is. A variable that is not there counts as removed. It is the same tooled
-// gesture as a push, for the day a variable must go: never `vercel env rm` by hand, one
+// gesture as a push, for the day a variable must go: never the host's own tool by hand, one
 // environment at a time.
 //
-// Non-destructive strategy: for each existing entry of the same key on Vercel,
-//   * Full overlap with write targets → delete entirely (idempotent re-runs).
-//   * No overlap                      → leave alone (preserves OTHER environments).
-//   * Partial overlap                 → patch the entry to remove only the overlapping
-//                                       targets, then create a new entry for write targets.
-// This matters when pushing a different value to a single environment (e.g. a
-// TEST tax rate to preview while keeping the LIVE tax rate in production).
+// A host freezes its variables when a deployment is built: a value that replaces one the host
+// already had, or a variable removed, only counts from the NEXT deployment. The last line says
+// so when it applies.
 //
-// A hosting freezes its variables when a deployment is built: a value that replaces one the
-// hosting already had, or a variable removed, only counts from the NEXT deployment. The last
-// line says so when it applies.
+// The hosting is reached through its facade (scripts/host/host.mjs), whichever provider runs
+// the site. The site is the one the project's manifest records, else the one the host's own
+// tool linked this folder to (rule 5 of the host contract): never one guessed from a name.
+// An entry of the same variable is updated in place, or narrowed to its other environments,
+// never deleted then recreated: a creation that failed used to leave the project without it.
+// This matters when pushing a different value to a single environment (e.g. a TEST tax rate
+// to preview while keeping the LIVE tax rate in production).
 //
 // Exit codes:
-//   0 = success (or partial success when Vercel isn't linked - local only)
-//   1 = invalid args, or one or more Vercel pushes failed (details on stderr)
+//   0 = success (or local only, when no site is recorded nor linked for this folder)
+//   1 = invalid args, or one or more pushes to the hosting failed (details on stderr)
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { spawn } from "node:child_process";
-import { platform } from "node:os";
-import { loadAuthToken } from "./_vercel-auth.mjs";
-import { vercelApiBase } from "./_vercel-projects.mjs";
 import { dotenvExpands, dotenvLine, dotenvValue } from "./_env-line.mjs";
+import { EXIT } from "./stack/contract.mjs";
+import { ENVIRONMENTS, VAR_NAME, isPublicVar } from "./host/contract.mjs";
+import { appOf, openHost, setVars } from "./host/host.mjs";
 
 const USAGE = [
   "Usage:",
@@ -71,9 +71,10 @@ const USAGE = [
   "  node push-env-vars.mjs --remove KEY [KEY ...] [--target=...] [--no-local]",
   "",
   "Options:",
-  "  --target=<envs>   production, preview, development (comma-separated), or all.",
-  "                    Default for a push: production + preview, plus development for NEXT_PUBLIC_*.",
-  "                    Default for --remove: every environment, and the local .env.",
+  `  --target=<envs>   ${ENVIRONMENTS.join(", ")} (comma-separated), or all.`,
+  "                    Default for a push: production + preview for a secret, every environment",
+  "                    the host keeps for a public variable (NEXT_PUBLIC_*).",
+  "                    Default for --remove: every environment the host keeps, and the local .env.",
   "                    With --remove, naming environments leaves the local .env as it is.",
   "  --no-local        The hosting only: the local .env is left as it is.",
   "  --stdin           Read KEY=VALUE lines on the standard input (a secret never sits in an argument).",
@@ -81,35 +82,34 @@ const USAGE = [
   "  --remove          Take the named variables out of the local .env and of the hosting.",
   "  --help, -h        This text.",
   "",
-  "A value that replaces one the hosting already had, or a variable removed, counts from the next deployment.",
+  "A value that replaces one the host already had, or a variable removed, counts from the next deployment.",
 ].join("\n");
 
 // ─── Parse args ────────────────────────────────────────────────────────
 const rawArgs = process.argv.slice(2);
+// -h was taken for a malformed KEY=VALUE pair, and the only usage shown named half the options.
 if (rawArgs.includes("--help") || rawArgs.includes("-h")) {
   console.log(USAGE);
   process.exit(0);
 }
 if (rawArgs.length === 0) {
   console.error(
-    "Usage: node push-env-vars.mjs [--target=<env>[,<env>...]] [--stdin] KEY=VALUE [KEY=VALUE ...]   (--help for everything)",
+    "Usage: node push-env-vars.mjs [--target=<env>[,<env>...]] [--no-local] [--stdin] KEY=VALUE [KEY=VALUE ...]   (--help for everything)",
   );
   process.exit(1);
 }
 
 let readStdin = false;
-// --no-local: the hosting only, the local .env left as it is. A live key must reach production
-// without replacing the test key a developer's machine runs on (hosting inventory, 27/09/2026).
 let noLocal = false;
+let allTargets = false;
 let allowEmpty = false;
+let explicitTargets = null; // null = smart per-key default
+const pairs = [];
 // --remove: every other bare word is then the NAME of a variable to take out.
 const removeMode = rawArgs.includes("--remove");
 const removeKeys = [];
-const VALID_ENVS = ["production", "preview", "development"];
-let explicitTargets = null; // null = smart per-key default
-const pairs = [];
 
-for (const arg of rawArgs) {
+for (const [n, arg] of rawArgs.entries()) {
   if (arg === "--remove") continue;
   if (arg === "--stdin") {
     readStdin = true;
@@ -126,14 +126,14 @@ for (const arg of rawArgs) {
   if (arg.startsWith("--target=")) {
     const v = arg.slice("--target=".length);
     if (v === "all") {
-      explicitTargets = [...VALID_ENVS];
+      allTargets = true;
       continue;
     }
     const envs = v.split(",").map((s) => s.trim()).filter(Boolean);
-    const invalid = envs.filter((e) => !VALID_ENVS.includes(e));
+    const invalid = envs.filter((e) => !ENVIRONMENTS.includes(e));
     if (invalid.length || envs.length === 0) {
       console.error(
-        `Invalid --target value: "${v}". Allowed: production, preview, development, all (comma-separated).`,
+        `Invalid --target value: "${v}". Allowed: ${ENVIRONMENTS.join(", ")}, all (comma-separated).`,
       );
       process.exit(1);
     }
@@ -142,32 +142,25 @@ for (const arg of rawArgs) {
   }
   if (removeMode) {
     // Names only. A value here would be a push hidden in a removal: two different commands.
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg)) {
+    // Never repeated either: what follows a "=" may be a secret.
+    if (!VAR_NAME.test(arg)) {
       console.error(
         arg.includes("=")
           ? "Refused: --remove takes variable names, never KEY=VALUE. A removal and a push are two commands. Nothing was changed."
-          : `Invalid variable name after --remove: ${arg}. Nothing was changed.`,
+          : `Invalid argument ${n + 1} after --remove (expected a variable name). Nothing was changed.`,
       );
       process.exit(1);
     }
-    removeKeys.push(arg);
+    if (!removeKeys.includes(arg)) removeKeys.push(arg);
     continue;
   }
+  // Never repeated: an argument that is not KEY=VALUE may be a value typed on its own.
   const idx = arg.indexOf("=");
-  if (idx <= 0) {
-    console.error(`Invalid arg: ${arg} (expected KEY=VALUE with a non-empty key; --help says everything)`);
+  if (idx <= 0 || !VAR_NAME.test(arg.slice(0, idx))) {
+    console.error(`Invalid argument ${n + 1} (expected KEY=VALUE, KEY a variable name).`);
     process.exit(1);
   }
   pairs.push({ key: arg.slice(0, idx), value: arg.slice(idx + 1) });
-}
-
-if (removeMode && (readStdin || allowEmpty)) {
-  console.error("Refused: --remove reads no value (--stdin and --allow-empty belong to a push). Nothing was changed.");
-  process.exit(1);
-}
-if (removeMode && removeKeys.length === 0) {
-  console.error("No variable name after --remove. Nothing was changed.");
-  process.exit(1);
 }
 
 if (readStdin) {
@@ -177,7 +170,7 @@ if (readStdin) {
   const lines = readFileSync(0, "utf8").split(/\r?\n/).filter((l) => l.trim() !== "");
   for (const [n, line] of lines.entries()) {
     const idx = line.indexOf("=");
-    if (idx <= 0 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(line.slice(0, idx))) {
+    if (idx <= 0 || !VAR_NAME.test(line.slice(0, idx))) {
       console.error(`Invalid line ${n + 1} on the standard input (expected KEY=VALUE).`);
       process.exit(1);
     }
@@ -194,6 +187,14 @@ if (readStdin) {
   }
 }
 
+if (removeMode && (readStdin || allowEmpty)) {
+  console.error("Refused: --remove reads no value (--stdin and --allow-empty belong to a push). Nothing was changed.");
+  process.exit(1);
+}
+if (removeMode && removeKeys.length === 0) {
+  console.error("No variable name after --remove. Nothing was changed.");
+  process.exit(1);
+}
 if (!removeMode && pairs.length === 0) {
   console.error("No KEY=VALUE pairs provided.");
   process.exit(1);
@@ -201,7 +202,7 @@ if (!removeMode && pairs.length === 0) {
 
 // An empty value is refused unless asked for (--allow-empty). In a pipe, a step that fails
 // upstream still sends its line, empty: `KEY=` replaced a production key with nothing and the
-// push ended on a success (outside review, 3.3.2: /rotate-secret with a mistyped format,
+// push ended on a success (3.3.2: /rotate-secret with a mistyped format,
 // /add-stripe without its file of live keys). Refused before anything is written, the local
 // .env included.
 const emptyKeys = pairs.filter((p) => p.value.trim() === "").map((p) => p.key);
@@ -215,6 +216,14 @@ if (emptyKeys.length && !allowEmpty) {
   process.exit(1);
 }
 
+// A key given twice keeps its last value, once.
+const vars = new Map();
+for (const { key, value } of pairs) {
+  vars.delete(key);
+  vars.set(key, value);
+}
+const plural = (removeMode ? removeKeys.length : vars.size) > 1 ? "s" : "";
+
 // A value written into the local .env must come back unchanged when the site reads it: one no
 // quoting can carry is refused here, by its name, before anything is written anywhere.
 if (!noLocal && !removeMode) {
@@ -227,58 +236,81 @@ if (!noLocal && !removeMode) {
 }
 
 // ─── Step 1 - Update .env (unless --no-local) ──────────────────────────
-// A removal narrowed by --target names environments of the HOSTING: the local .env is not one
-// of them, and losing its line for "take it out of preview" would break the machine in silence.
-const keepLocal = noLocal || (removeMode && explicitTargets !== null);
+// A removal narrowed by --target names environments of the HOST: the local .env is not one of
+// them, and losing its line for "take it out of preview" would break the machine in silence.
+const keepLocal = noLocal || (removeMode && (explicitTargets !== null || allTargets));
 if (noLocal) console.log("[env] --no-local: the local .env is left as it is");
-else if (keepLocal) console.log("[env] --remove with --target: only the hosting's named environments, the local .env is left as it is");
+else if (keepLocal) console.log("[env] --remove with --target: only the host's named environments, the local .env is left as it is");
 const envPath = ".env";
-const existingContent = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
-const lines = existingContent.split("\n");
-
-// The keys whose line leaves the file: replaced by a push, or taken out by --remove.
-const keysToReplace = new Set(removeMode ? removeKeys : pairs.map((p) => p.key));
-const filtered = lines.filter((line) => {
-  const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
-  if (!m) return true;
-  return !keysToReplace.has(m[1]);
-});
-const removedLocally = lines.length - filtered.length;
-
-while (filtered.length > 0 && filtered[filtered.length - 1].trim() === "") {
-  filtered.pop();
-}
-
-for (const { key, value } of pairs) {
-  filtered.push(dotenvLine(key, value));
-}
-
+let removedLocally = 0;
 if (removeMode) {
   // A removal never creates a .env, and never rewrites one it has nothing to take out of.
-  if (!keepLocal && removedLocally > 0) {
-    writeFileSync(envPath, filtered.join("\n") + "\n");
-    console.log(`[env] Removed ${removedLocally} line${removedLocally > 1 ? "s" : ""} from ${envPath}`);
-  } else if (!keepLocal) {
-    console.log(`[env] Nothing to remove from ${envPath}`);
+  if (!keepLocal) {
+    const lines = existsSync(envPath) ? readFileSync(envPath, "utf8").split("\n") : [];
+    const filtered = lines.filter((line) => {
+      const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
+      return !m || !removeKeys.includes(m[1]);
+    });
+    removedLocally = lines.length - filtered.length;
+    if (removedLocally > 0) {
+      // The host never gives a secret's value back: a variable removed by mistake would be lost on
+      // both sides. Its lines are copied first into .env.removed, beside the .env and ignored by git
+      // like it (report, 29/11/2026). One file that grows, emptied by hand.
+      const gone = lines.filter((line) => removeKeys.includes(line.match(/^([A-Za-z_][A-Za-z0-9_]*)=/)?.[1]));
+      const keptPath = ".env.removed";
+      const before = existsSync(keptPath) ? readFileSync(keptPath, "utf8") : "";
+      const stamp = `# removed on ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC by push-env-vars --remove ${removeKeys.join(" ")}`;
+      writeFileSync(keptPath, `${before}${before && !before.endsWith("\n") ? "\n" : ""}${stamp}\n${gone.join("\n")}\n`);
+      // Ignored by git wherever the .env is: in a .gitignore already there, or in a repository.
+      const gitignorePath = ".gitignore";
+      if (existsSync(gitignorePath) || existsSync(".git")) {
+        const gitignore = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf8") : "";
+        if (!gitignore.split("\n").some((l) => l.trim() === keptPath)) {
+          writeFileSync(gitignorePath, gitignore + (gitignore.length === 0 || gitignore.endsWith("\n") ? "" : "\n") + keptPath + "\n");
+        }
+      }
+      while (filtered.length > 0 && filtered[filtered.length - 1].trim() === "") filtered.pop();
+      writeFileSync(envPath, filtered.join("\n") + "\n");
+      console.log(`[env] Removed ${removedLocally} line${removedLocally > 1 ? "s" : ""} from ${envPath} (copied first into ${keptPath}, ignored by git: the host never gives a value back)`);
+    } else {
+      console.log(`[env] Nothing to remove from ${envPath}`);
+    }
   }
 } else if (!noLocal) {
+  const existingContent = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
+  const filtered = existingContent.split("\n").filter((line) => {
+    const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
+    return !m || !vars.has(m[1]);
+  });
+  while (filtered.length > 0 && filtered[filtered.length - 1].trim() === "") filtered.pop();
+  for (const [key, value] of vars) filtered.push(dotenvLine(key, value));
   writeFileSync(envPath, filtered.join("\n") + "\n");
-  console.log(`[env] Updated ${envPath} (${pairs.length} var${pairs.length > 1 ? "s" : ""})`);
+  console.log(`[env] Updated ${envPath} (${vars.size} var${plural})`);
+
+  const gitignorePath = ".gitignore";
+  const gitignore = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf8") : "";
+  if (!gitignore.split("\n").some((l) => l.trim() === ".env")) {
+    const suffix = gitignore.length === 0 || gitignore.endsWith("\n") ? "" : "\n";
+    writeFileSync(gitignorePath, gitignore + suffix + ".env\n");
+    console.log(`[env] Added .env to .gitignore`);
+  }
 }
 
-const gitignorePath = ".gitignore";
-const gitignore = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf8") : "";
-const alreadyIgnored = gitignore.split("\n").some((l) => l.trim() === ".env");
-if (!removeMode && !noLocal && !alreadyIgnored) {
-  const suffix = gitignore.length === 0 || gitignore.endsWith("\n") ? "" : "\n";
-  writeFileSync(gitignorePath, gitignore + suffix + ".env\n");
-  console.log(`[env] Added .env to .gitignore`);
-}
+// What an error says, never a value: the host's messages name variables, not their values.
+const said = (e) => `${e?.message ?? e}${e?.procedure ? ` (procedure: ${e.procedure})` : ""}`;
 
-// ─── Step 2 - Check if Vercel is linked ────────────────────────────────
-const vercelProjectPath = ".vercel/project.json";
-if (!existsSync(vercelProjectPath)) {
-  console.log("[vercel] Project not linked (no .vercel/project.json). Skipping Vercel push.");
+// ─── Step 2 - The project's site at its host ───────────────────────────
+let st;
+let app;
+try {
+  st = await openHost({ projectDir: process.cwd() });
+  ({ app } = await appOf(st));
+} catch (e) {
+  if (e?.code !== EXIT.NOT_FOUND) {
+    console.error(`${noLocal ? "Nothing written" : "The local .env is written, the hosting is not"}: ${said(e)}`);
+    process.exit(1);
+  }
+  console.log("[host] No site is recorded for this project nor linked in its folder. Skipping the hosting.");
   if (keepLocal) {
     // Nothing was written anywhere: never a success.
     console.error(
@@ -287,385 +319,152 @@ if (!existsSync(vercelProjectPath)) {
     process.exit(1);
   }
   if (removeMode && removedLocally === 0) console.log(`ℹ️ Nothing removed: ${removeKeys.join(", ")} ${removeKeys.length > 1 ? "are" : "is"} not in the local .env, and this folder is not linked to a hosting.`);
-  else if (removeMode) console.log(`✅ Removed ${removeKeys.length} env var${removeKeys.length > 1 ? "s" : ""} from the local .env only.`);
-  else console.log(`✅ Pushed ${pairs.length} env var${pairs.length > 1 ? "s" : ""} to local .env only.`);
+  else if (removeMode) console.log(`✅ Removed ${removeKeys.length} env var${plural} from the local .env only.`);
+  else console.log(`✅ Pushed ${vars.size} env var${plural} to local .env only.`);
   process.exit(0);
 }
 
-const project = JSON.parse(readFileSync(vercelProjectPath, "utf8"));
-const projectId = project.projectId;
-const orgId = project.orgId; // Vercel team ID (null for personal accounts)
+const host = st.displayName;
+const kept = (st.module.meta.environments ?? ENVIRONMENTS).filter((e) => ENVIRONMENTS.includes(e));
 
-// ─── Step 3 - Try to load CLI auth token (for REST API) ────────────────
-// Resolution lives in _vercel-auth.mjs, shared with scripts/vercel/check-deploy.mjs.
-const token = loadAuthToken({ onWarn: (m) => console.log(`[vercel] ${m}`) });
-// The real address, or the loopback one a recette aims at its fake API (nothing else is accepted).
-const API = vercelApiBase();
+// An environment the host does not keep (development, at a host where the project's .env is it):
+// the .env written above holds it, and that is said. The host is never asked for it: it would
+// refuse, and the whole push would end in a failure for a value that is where it belongs.
+const notKept = explicitTargets ? explicitTargets.filter((e) => !kept.includes(e)) : [];
+if (notKept.length) {
+  explicitTargets = explicitTargets.filter((e) => kept.includes(e));
+  console.log(`[host] ${host} keeps no ${notKept.join(", ")} environment: ${noLocal ? "nothing is written for it" : "the local .env holds it"}.`);
+}
+const localOnly = explicitTargets !== null && explicitTargets.length === 0;
 
-// Vercel rejects "development" as a target for sensitive vars (local dev reads
-// .env instead). So sensitive vars go to production + preview only by default;
-// NEXT_PUBLIC_* and explicit --target overrides may include "development".
+// A secret goes to production + preview by default: in development the project reads its .env.
+// A public variable is in the page the browser receives anyway: every environment.
 function targetsFor(key) {
+  if (allTargets) return [...kept];
   if (explicitTargets) return [...explicitTargets];
-  return key.startsWith("NEXT_PUBLIC_") ? [...VALID_ENVS] : ["production", "preview"];
-}
-// A removal means everywhere, unless --target names some environments.
-const removeTargets = () => (explicitTargets ? [...explicitTargets] : [...VALID_ENVS]);
-
-// ─── Step 4a - REST API path ───────────────────────────────────────────
-// Returns how many entries of the key the hosting ALREADY had in the write targets: what a push
-// replaces (so the new value only counts from the next deployment), and what a removal takes out.
-async function cleanupConflictsViaApi(key, writeTargets) {
-  const teamQuery = orgId ? `?teamId=${orgId}` : "";
-  const listRes = await fetch(
-    `${API}/v10/projects/${projectId}/env${teamQuery}`,
-    { headers: { Authorization: `Bearer ${token}` } },
-  );
-  if (!listRes.ok) {
-    throw new Error(`list env failed: HTTP ${listRes.status} ${await listRes.text()}`);
-  }
-  const data = await listRes.json();
-  const matches = (data.envs || []).filter((e) => e.key === key);
-  const writeSet = new Set(writeTargets);
-  let touched = 0;
-
-  for (const entry of matches) {
-    const entryTargets = entry.target || [];
-    const overlap = entryTargets.filter((t) => writeSet.has(t));
-
-    if (overlap.length === 0) {
-      // No conflict → leave alone (this preserves entries in other envs).
-      continue;
-    }
-    touched += 1;
-
-    if (overlap.length === entryTargets.length) {
-      // Full overlap → delete entirely (idempotent re-run).
-      const delUrl = `${API}/v9/projects/${projectId}/env/${entry.id}${teamQuery}`;
-      const res = await fetch(delUrl, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok && res.status !== 404) {
-        throw new Error(
-          `delete env ${entry.id} failed: HTTP ${res.status} ${await res.text()}`,
-        );
-      }
-      continue;
-    }
-
-    // Partial overlap → patch the entry to keep only the non-overlapping targets.
-    const remainingTargets = entryTargets.filter((t) => !writeSet.has(t));
-    const patchUrl = `${API}/v9/projects/${projectId}/env/${entry.id}${teamQuery}`;
-    const res = await fetch(patchUrl, {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ target: remainingTargets }),
-    });
-    if (!res.ok) {
-      throw new Error(
-        `patch env ${entry.id} failed: HTTP ${res.status} ${await res.text()}`,
-      );
-    }
-  }
-  return touched;
+  return isPublicVar(key) ? [...kept] : ["production", "preview"].filter((e) => kept.includes(e));
 }
 
-// NEXT_PUBLIC_* vars are embedded in the client bundle by design, so
-// marking them "sensitive" adds no real protection and blocks dashboard
-// debugging. Everything else defaults to "sensitive" (opaque, unreadable
-// after write) - matches Vercel's post-April-2026 hardening guidance.
-function envType(key) {
-  return key.startsWith("NEXT_PUBLIC_") ? "encrypted" : "sensitive";
-}
-
-async function addViaApi(key, value, writeTargets) {
-  const teamQuery = orgId ? `?teamId=${orgId}` : "";
-  const baseType = envType(key); // "sensitive" or "encrypted"
-
-  // Vercel rejects type=sensitive for target=development with HTTP 400
-  // ("You cannot set a Sensitive Environment Variable's target to development.").
-  // When the caller asks for development on a would-be-sensitive var, split:
-  //   - production/preview keep type=sensitive (opaque in dashboard)
-  //   - development falls back to type=encrypted (visible in dashboard, but local
-  //     dev reads .env anyway - Vercel's "development" target is only used by
-  //     `vercel dev`, which is rare).
-  const groups =
-    baseType === "sensitive" && writeTargets.includes("development")
-      ? [
-          { targets: writeTargets.filter((t) => t !== "development"), type: "sensitive" },
-          { targets: ["development"], type: "encrypted" },
-        ].filter((g) => g.targets.length > 0)
-      : [{ targets: writeTargets, type: baseType }];
-
-  for (const { targets, type } of groups) {
-    const res = await fetch(
-      `${API}/v10/projects/${projectId}/env${teamQuery}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          key,
-          value,
-          type,
-          target: targets,
-          gitBranch: null, // null = all preview branches
-        }),
-      },
-    );
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} ${await res.text()}`);
-    }
-  }
-}
-
-async function pushViaApi(key, value, writeTargets) {
-  const replaced = await cleanupConflictsViaApi(key, writeTargets);
-  await addViaApi(key, value, writeTargets);
-  return replaced > 0;
-}
-
-// ─── Retry helper for transient REST API errors ───────────────────────
-//
-// The Vercel API can return transient errors when:
-//   - The project was just linked (404 - index not propagated yet)
-//   - We hit rate limit (429)
-//   - Their infra is having a momentary issue (502, 503, 504, 408)
-//   - Network blip (ETIMEDOUT, ECONNRESET, …)
-//
-// Earlier the script gave up on the first REST error and fell back to the CLI,
-// which often had the same transient issue (the CLI hits the same API). The
-// retry loop with exponential backoff covers ~14s of total wait, which is
-// enough for most fresh-project cases. If after 4 attempts it still fails, we
-// fall back to CLI as the last resort.
-const RETRY_BACKOFFS_MS = [0, 2000, 4000, 8000]; // attempt 1 immediate, then 2s/4s/8s
-
-function isTransientError(err) {
-  const msg = err?.message || "";
-  if (/HTTP (404|408|429|502|503|504)/.test(msg)) return true;
-  if (/ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|fetch failed|network/i.test(msg))
-    return true;
-  return false;
-}
-
-/** Runs `fn` with the retries above, and returns what it returned. */
-async function withRetry(fn, label) {
-  let lastErr = null;
-  for (let i = 0; i < RETRY_BACKOFFS_MS.length; i++) {
-    if (RETRY_BACKOFFS_MS[i] > 0) {
-      console.log(
-        `[vercel] ${label}: retry ${i + 1}/${RETRY_BACKOFFS_MS.length} after ${RETRY_BACKOFFS_MS[i] / 1000}s…`,
-      );
-      await new Promise((r) => setTimeout(r, RETRY_BACKOFFS_MS[i]));
-    }
-    try {
-      const result = await fn();
-      if (i > 0) console.log(`[vercel] ${label}: succeeded on attempt ${i + 1}.`);
-      return result;
-    } catch (err) {
-      lastErr = err;
-      if (!isTransientError(err)) {
-        // Non-retryable error (auth, bad request, …) - bail immediately.
-        throw err;
-      }
-      const isLast = i === RETRY_BACKOFFS_MS.length - 1;
-      console.log(
-        `[vercel] ${label}: attempt ${i + 1}/${RETRY_BACKOFFS_MS.length} failed - ${err.message.slice(0, 120)}.${
-          isLast ? " Giving up on REST API." : ""
-        }`,
-      );
-    }
-  }
-  throw lastErr;
-}
-
-// Strip the Vercel CLI's `<claude-code-hint v="..." />` marker from captured
-// output. Vercel prepends this marker on stderr in non-TTY contexts (subprocess
-// captures); it's not a real error - but it pollutes our error messages when
-// something else fails. Cosmetic cleanup.
-function stripCliNoise(s) {
-  return s
-    .replace(/<claude-code-hint[^>]*\/>/g, "")
-    .replace(/^\s+|\s+$/g, "")
-    .replace(/\n\s*\n/g, "\n");
-}
-
-// ─── Step 4b - CLI fallback path ───────────────────────────────────────
-// Note: we don't shell-escape values anymore - they're piped via stdin to
-// `vercel env add` (which expects stdin since v48 dropped the `--value` flag).
-// Only the env name needs shell-arg escaping.
-
-function escapeArg(s) {
-  if (platform() === "win32") return `"${s.replace(/"/g, '""')}"`;
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
-
-// How a removal is approved, read once from the CLI's version (29/11/2026): from Vercel CLI 66
-// (18/11/2026) a removal run by an agent refuses `--yes` ("confirmation_required") and takes
-// `--confirm-name <the variable's name>`, an option the CLI did not know before 66.
-let removalApproval = null;
-async function approveRemoval(name) {
-  if (removalApproval === null) {
-    const v = await runVercel("vercel --version");
-    const major = Number(/(\d+)\.\d+\.\d+/.exec(`${v.stdout}\n${v.stderr}`)?.[1] ?? 0);
-    removalApproval = major >= 66 ? "name" : "yes";
-  }
-  return removalApproval === "name" ? `--confirm-name ${name}` : "--yes";
-}
-
-function runVercel(cmdStr, stdinValue = null) {
-  return new Promise((resolve) => {
-    const child = spawn(cmdStr, {
-      stdio: [stdinValue !== null ? "pipe" : "ignore", "pipe", "pipe"],
-      shell: true,
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => { stdout += d.toString(); });
-    child.stderr.on("data", (d) => { stderr += d.toString(); });
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.on("error", (err) => resolve({ code: -1, stdout, stderr: err.message }));
-    if (stdinValue !== null) {
-      child.stdin.write(stdinValue);
-      child.stdin.end();
-    }
-  });
-}
-
-async function pushViaCli(key, value, writeTargets) {
-  const k = escapeArg(key);
-  // `--value` was removed/deprecated in Vercel CLI ~48 (seen with CLI 48.12.1
-  // returning "Error: unknown or unexpected option: --value"). The canonical
-  // way is to pipe the value via stdin (no shell escaping needed).
-  const isPublic = key.startsWith("NEXT_PUBLIC_");
-  let replaced = false;
-  // Only touch the write-target environments. `vercel env rm` is a no-op if
-  // the var doesn't exist, so we don't gate on existence.
-  for (const env of writeTargets) {
-    const rm = await runVercel(`vercel env rm ${k} ${env} ${await approveRemoval(k)}`);
-    if (rm.code === 0) replaced = true;
-    // For preview, the CLI has a quirk: it prompts for a git branch even with
-    // a value piped in. Passing `""` as the 3rd positional arg means
-    // "all preview branches".
-    const branchArg = env === "preview" ? ' ""' : "";
-    // Vercel rejects --sensitive on the development target (same restriction as
-    // the REST API). For development, push as plain (encrypted) regardless of
-    // the key's NEXT_PUBLIC prefix.
-    const sensitiveFlag = !isPublic && env !== "development" ? " --sensitive" : "";
-    const result = await runVercel(
-      `vercel env add ${k} ${env}${branchArg}${sensitiveFlag}`,
-      value,
-    );
-    if (result.code !== 0) {
-      // Strip the Vercel CLI's `<claude-code-hint .../>` marker from output -
-      // it's emitted on stderr in non-TTY contexts and is not part of the actual error.
-      const detail = stripCliNoise(result.stderr || result.stdout || "") || `exit ${result.code}`;
-      throw new Error(`vercel env add ${key} ${env}: ${detail}`);
-    }
-  }
-  return replaced;
-}
-
-// A removal by the CLI: the same `vercel env rm` the push runs before it writes, one
-// environment at a time. "Not found" is a variable that is already out: a success.
-async function removeViaCli(key, targets) {
-  const k = escapeArg(key);
-  let removed = 0;
-  for (const env of targets) {
-    const rm = await runVercel(`vercel env rm ${k} ${env} ${await approveRemoval(k)}`);
-    if (rm.code === 0) {
-      removed += 1;
-      continue;
-    }
-    const detail = stripCliNoise(rm.stderr || rm.stdout || "") || `exit ${rm.code}`;
-    // The CLI's own words for a variable that is not there ("Environment Variable was not
-    // found."). Nothing wider: "Project not found" is a failure, never a variable already out.
-    if (/environment variable\b[^\n]*\bwas not found/i.test(detail)) continue;
-    throw new Error(`vercel env rm ${key} ${env}: ${detail}`);
-  }
-  return removed;
-}
-
-// ─── Step 5 - Execute ──────────────────────────────────────────────────
-const method = token ? "REST API" : "CLI fallback";
+// A failure that is not one key's makes every other key fail the same way: said once, never
+// retried key after key (a closed vault, no sign-in, a site recorded but gone).
 const results = [];
-// What the hosting already had: a value replaced, or a variable removed. It only counts from
-// the next deployment, and the last line says so.
-const alreadyThere = new Set();
-const failed = (key, targets, error) => {
-  for (const env of targets) results.push({ key, env, ok: false, error });
-};
-
-if (removeMode) {
-  console.log(`[vercel] Removing from Vercel via ${method}.`);
-  for (const key of removeKeys) {
-    const targets = removeTargets();
-    let removed = null;
-    try {
-      removed = token ? await withRetry(() => cleanupConflictsViaApi(key, targets), key) : await removeViaCli(key, targets);
-    } catch (err) {
-      if (token) {
-        console.log(`[vercel] REST API gave up for ${key} (${err.message.slice(0, 120)}). Falling back to CLI…`);
-        try {
-          removed = await removeViaCli(key, targets);
-        } catch (cliErr) {
-          failed(key, targets, cliErr.message);
-        }
-      } else {
-        failed(key, targets, err.message);
-      }
-    }
-    if (removed === null) continue;
-    if (removed > 0) alreadyThere.add(key);
-    for (const env of targets) results.push({ key, env, ok: true, absent: removed === 0 });
+let stopped = null;
+async function stopIfNotAKeysFailure(e) {
+  if ([EXIT.LOCKED, EXIT.EXPIRED, EXIT.NOT_CONFIGURED].includes(e?.code)) {
+    stopped = said(e);
+    return;
   }
-} else {
-  console.log(`[vercel] Pushing to Vercel via ${method}.`);
-  for (const { key, value } of pairs) {
-    const writeTargets = targetsFor(key);
-    try {
-      // REST API with retry-on-transient (covers fresh-project 404, 429 rate limits,
-      // 502/503/504, network blips). ~14s total wait spread over 4 attempts.
-      const replaced = token ? await withRetry(() => pushViaApi(key, value, writeTargets), key) : await pushViaCli(key, value, writeTargets);
-      if (replaced) alreadyThere.add(key);
-      for (const env of writeTargets) results.push({ key, env, ok: true });
-    } catch (err) {
-      // REST API exhausted retries (or non-transient error). Last-resort CLI fallback.
-      if (token) {
-        console.log(`[vercel] REST API gave up for ${key} (${err.message.slice(0, 120)}). Falling back to CLI…`);
-        try {
-          if (await pushViaCli(key, value, writeTargets)) alreadyThere.add(key);
-          for (const env of writeTargets) results.push({ key, env, ok: true });
-        } catch (cliErr) {
-          failed(key, writeTargets, cliErr.message);
-        }
-      } else {
-        failed(key, writeTargets, err.message);
+  try {
+    await st.module.findApp(app);
+  } catch (gone) {
+    if (gone?.code === EXIT.NOT_FOUND) stopped = `the site recorded for this project is not at ${host} any more (${said(gone)})`;
+  }
+}
+
+// What the host already had: a value replaced, or a variable removed. It only counts from the
+// next deployment, and the last line says so. Read once before anything is written; a host
+// whose module cannot list, or a listing that fails for a reason of its own, simply leaves
+// that line out.
+const alreadyThere = new Set();
+let listed = [];
+if (!localOnly && !removeMode && typeof st.module.listVars === "function") {
+  try {
+    listed = await st.module.listVars(app);
+  } catch (e) {
+    listed = [];
+    await stopIfNotAKeysFailure(e);
+  }
+}
+const hadOne = (key, targets) => listed.some((v) => v.name === key && !v.branch && v.environments.some((e) => targets.includes(e)));
+
+// ─── Step 3 - Push, the keys of the same environments together (or take them out) ───
+if (removeMode && !localOnly) {
+  // A removal means every environment the host keeps, unless --target names some.
+  const targets = explicitTargets ? [...explicitTargets] : [...kept];
+  console.log(`[host] Removing from ${host} (${app.name ?? app.id}).`);
+  try {
+    const { removed } = await st.module.removeVars(app, removeKeys, { environments: targets });
+    for (const key of removeKeys) {
+      const gone = targets.filter((env) => (removed?.[env] ?? []).includes(key));
+      if (gone.length) alreadyThere.add(key);
+      for (const env of targets) results.push({ key, env, ok: true, absent: gone.length === 0 });
+    }
+  } catch (e) {
+    for (const key of removeKeys) for (const env of targets) results.push({ key, env, ok: false, error: said(e) });
+  }
+}
+if (!localOnly && !removeMode) console.log(`[host] Pushing to ${host} (${app.name ?? app.id}).`);
+// The keys that go to the same environments are written in ONE call. A host that keeps an
+// environment as one document (read whole, written whole) then writes it once: a call per key
+// rewrote it as many times as there are keys, each one a window in which another writer's change
+// could be lost (review of 19/11/2026). A host that writes key by key does so inside that call.
+const groups = new Map();
+for (const [key, value] of removeMode ? [] : vars) {
+  const targets = targetsFor(key);
+  if (targets.length === 0) continue;
+  const id = targets.join(",");
+  if (!groups.has(id)) groups.set(id, { targets, values: {} });
+  groups.get(id).values[key] = value;
+}
+const confirmed = (keys, targets, r) => {
+  for (const key of keys) {
+    if (hadOne(key, targets)) alreadyThere.add(key);
+    for (const env of targets) {
+      results.push({ key, env, ok: (r.written?.[env] ?? []).includes(key), readable: (r.readable?.[env] ?? []).includes(key), error: "not confirmed by the host" });
+    }
+  }
+};
+const failed = (keys, targets, error) => {
+  for (const key of keys) for (const env of targets) results.push({ key, env, ok: false, error });
+};
+for (const { targets, values } of groups.values()) {
+  const keys = Object.keys(values);
+  if (stopped) {
+    failed(keys, targets, stopped);
+    continue;
+  }
+  try {
+    confirmed(keys, targets, await setVars(st, values, { environments: targets.join(","), app }));
+  } catch (e) {
+    await stopIfNotAKeysFailure(e);
+    // One key, a failure that is no key's, or a write that crossed someone else's (it went
+    // through: writing it again would only bury what it replaced): said as it is.
+    if (keys.length === 1 || stopped || e?.reason === "crossed-write") {
+      failed(keys, targets, said(e));
+      continue;
+    }
+    // Several keys: each is tried on its own, so that the failure is said of the key it belongs to.
+    for (const key of keys) {
+      if (stopped) {
+        failed([key], targets, stopped);
+        continue;
+      }
+      try {
+        confirmed([key], targets, await setVars(st, { [key]: values[key] }, { environments: targets.join(","), app }));
+      } catch (one) {
+        failed([key], targets, said(one));
+        await stopIfNotAKeysFailure(one);
       }
     }
   }
 }
 
-// ─── Step 6 - Report ───────────────────────────────────────────────────
+// ─── Step 4 - Report ───────────────────────────────────────────────────
 console.log("");
-const reported = removeMode ? removeKeys.map((key) => ({ key, targets: removeTargets() })) : pairs.map(({ key }) => ({ key, targets: targetsFor(key) }));
-for (const { key, targets } of reported) {
-  const statuses = targets
-    .map((env) => {
-      const r = results.find((x) => x.key === key && x.env === env);
-      return r?.ok ? `${env}:✅` : `${env}:❌`;
-    })
+for (const key of localOnly ? [] : removeMode ? removeKeys : vars.keys()) {
+  const statuses = results
+    .filter((r) => r.key === key)
+    .map((r) => `${r.env}:${r.ok ? "✅" : "❌"}${r.ok && r.readable ? " (readable there)" : ""}`)
     .join("  ");
-  const absent = removeMode && results.some((x) => x.key === key && x.ok && x.absent) ? "  (was not there)" : "";
+  const absent = removeMode && results.some((r) => r.key === key && r.ok && r.absent) ? "  (was not there)" : "";
   console.log(`  ${key}  ${statuses}${absent}`);
 }
+if (results.some((r) => r.ok && r.readable)) {
+  console.log(`  (readable there: ${host} keeps no secret in that environment, the value stays readable in its dashboard)`);
+}
 
+// exitCode, never exit(): on Windows, exiting within milliseconds of an HTTPS answer trips a
+// libuv assertion, and the process reports 127 instead of its real code.
 const failures = results.filter((r) => !r.ok);
 if (failures.length > 0) {
   console.error("");
@@ -677,26 +476,31 @@ if (failures.length > 0) {
     seen.add(sig);
     console.error(`  ${f.key}: ${f.error}`);
   }
-  // Never process.exit() right after a network call (it can abort Node on Windows): the code
-  // is set, and the process ends by itself.
   process.exitCode = 1;
+} else if (localOnly) {
+  // Every environment asked is one the host does not keep: the .env is the only place.
+  if (keepLocal) {
+    console.error(`Nothing ${removeMode ? "removed" : "written"}: the local .env is left as it is, and ${host} keeps none of the environments asked.`);
+    process.exitCode = 1;
+  } else {
+    console.log(`✅ Pushed ${vars.size} env var${plural} to the local .env only (${host} keeps no ${notKept.join(", ")} environment).`);
+  }
 } else {
   console.log("");
-  const targetSummary = explicitTargets
-    ? explicitTargets.join(", ")
-    : removeMode
-      ? "every environment"
-      : "smart per-key (production + preview, dev for NEXT_PUBLIC_*)";
-  if (removeMode) {
-    console.log(`✅ Removed ${removeKeys.length} env var${removeKeys.length > 1 ? "s" : ""} from ${keepLocal ? "" : ".env + "}Vercel (${targetSummary}).`);
-  } else {
-    console.log(`✅ Pushed ${pairs.length} env var${pairs.length > 1 ? "s" : ""} to ${noLocal ? "" : ".env + "}Vercel (${targetSummary}).`);
-  }
+  const targetSummary = allTargets
+    ? "every environment"
+    : explicitTargets
+      ? explicitTargets.join(", ")
+      : removeMode
+        ? "every environment"
+        : "smart per-key (production + preview, every environment for NEXT_PUBLIC_*)";
+  if (removeMode) console.log(`✅ Removed ${removeKeys.length} env var${plural} from ${keepLocal ? "" : ".env + "}${host} (${targetSummary}).`);
+  else console.log(`✅ Pushed ${vars.size} env var${plural} to ${noLocal ? "" : ".env + "}${host} (${targetSummary}).`);
   if (alreadyThere.size > 0) {
     console.log(
       removeMode
-        ? `ℹ️ ${[...alreadyThere].join(", ")}: removed at the hosting. The deployment that is online keeps ${alreadyThere.size > 1 ? "them" : "it"} until the NEXT deployment.`
-        : `ℹ️ ${[...alreadyThere].join(", ")}: the hosting already had a value. The new one is taken into account at the NEXT deployment; the one online keeps the old value until then.`,
+        ? `ℹ️ ${[...alreadyThere].join(", ")}: removed at the host. The deployment that is online keeps ${alreadyThere.size > 1 ? "them" : "it"} until the NEXT deployment.`
+        : `ℹ️ ${[...alreadyThere].join(", ")}: the host already had a value. The new one is taken into account at the NEXT deployment; the one online keeps the old value until then.`,
     );
   }
 }

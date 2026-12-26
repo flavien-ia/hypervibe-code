@@ -1,0 +1,57 @@
+name: Clock watch
+
+# Reads, on a schedule, when the account's clock last ran at its provider, with a key that can
+# only read, and fails when the clock is silent, cannot be read, or carries a task that is late or
+# failed. Forgejo then tells of the failure by itself, by email, to the repository's owner (the
+# account the watch is written for), unless that account turned email notifications off: that is
+# the alert.
+#
+# Written and updated by the harness (its clock facade: watch-setup). The script is the clock
+# module's own (.forgejo/scripts/clock-watch.mjs): changing clock changes that file, never this one.
+# Paused while the repository's variable {{PAUSED}} is 1.
+#
+# Repository secret (set by the harness, never by hand in this file):
+#   CLOCK_TOKEN   a key that can only READ the clock at its provider
+# What it watches is written below, and is not secret.
+
+on:
+  schedule:
+    - cron: "{{SCHEDULE}}"
+  workflow_dispatch:
+
+enable-email-notifications: true
+
+# One watch at a time; a watch never cancels the one before.
+concurrency:
+  group: clock-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: ${{ vars.{{PAUSED}} != '1' }}
+    runs-on: {{RUNS_ON}}
+    timeout-minutes: 10
+    env:
+      CLOCK_PROVIDER: "{{PROVIDER}}"
+      CLOCK_SPACE: "{{SPACE}}"
+      CLOCK_ID: "{{ID}}"
+      CLOCK_WATCH_EVERY: "{{EVERY}}"
+      CLOCK_WATCH_NOTIFIES: "{{NOTIFIES}}"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The run's key is not left in the copy: nothing here pushes.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          # No automatic cache: nothing is installed, and setup-node would look for a package
+          # manager that is not there.
+          package-manager-cache: false
+
+      # The run's key lists no run of the repository: the script looks back over one interval.
+      - name: Read the clock
+        env:
+          CLOCK_TOKEN: ${{ secrets.CLOCK_TOKEN }}
+        run: node .forgejo/scripts/clock-watch.mjs

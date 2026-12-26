@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// dump-db.mjs - Dump a Postgres database to JSON files (one per table) + schema.
+// dump-db.mjs - Dump a PostgreSQL database to JSON files (one per table) + schema.
 //
 // Usage:
 //   DUMP_DB_CONN=<postgres-url> node dump-db.mjs --out-dir <dir> [--project-dir <path>]
@@ -14,8 +14,13 @@
 //   <out-dir>/<schema>.<table>.json - data rows for each user table
 //   <out-dir>/_summary.json        - quick summary (table count, total rows)
 //
-// Driver detection: tries @neondatabase/serverless, pg, then postgres (in that order),
-// resolved from the project's node_modules via createRequire.
+// The database is read through the EXECUTOR of the project's database module
+// (scripts/db/contract.mjs): SQL over HTTP where the provider answers it, the project's own
+// PostgreSQL driver otherwise. Nothing to install, and no provider is named here.
+//
+// What this export does NOT capture is said in its summary (`notCaptured`): indexes,
+// constraints, sequences, extensions, views, functions. It saves the DATA; the provider's
+// own backups, named by its module, save the rest.
 //
 // Exits 0 on success, 1 on error. Final stdout line is a JSON status report:
 //   "ok"       every table was read
@@ -23,208 +28,100 @@
 //   "error"    nothing could be read, or no table at all was readable: exit 1
 // An export of a database nothing could be read from is not a backup, and never says "ok".
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { loadModule } from "../stack/resolve.mjs";
+import { everyModule } from "../stack/modules.mjs";
+import { hostOf } from "../db/connection.mjs";
+// The export itself is scripts/db/dump-core.mjs, which a project's repository also carries for
+// its weekly export (lot 7, step 6): this script only opens the project's database for it.
+import { dump } from "../db/dump-core.mjs";
 
-const args = process.argv.slice(2);
-function arg(name) {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : null;
-}
+export { dump };
 
-const CONN = process.env.DUMP_DB_CONN || arg("--conn-string");
-const OUT = arg("--out-dir");
-const PROJECT_DIR = arg("--project-dir") || process.cwd();
-
-if (!CONN || !OUT) {
-  console.error("Usage: DUMP_DB_CONN=<url> node dump-db.mjs --out-dir <dir> [--project-dir <path>]");
-  process.exit(1);
-}
-if (!process.env.DUMP_DB_CONN) {
-  console.error(
-    "[dump-db] --conn-string met l'URL de connexion dans la liste des processus et l'historique du shell : preferer la variable d'environnement DUMP_DB_CONN.",
-  );
-}
-
-mkdirSync(OUT, { recursive: true });
-
-// Try drivers from the project's node_modules
-const pkgJson = resolve(PROJECT_DIR, "package.json");
-if (!existsSync(pkgJson)) {
-  console.log(JSON.stringify({ status: "error", reason: `package.json not found in ${PROJECT_DIR}` }));
-  process.exit(1);
-}
-const projectRequire = createRequire(pkgJson);
-
-async function tryDriver(name) {
-  try {
-    const pkgPath = projectRequire.resolve(name);
-    return await import(pathToFileURL(pkgPath).href);
-  } catch {
-    return null;
-  }
-}
-
-async function getQueryFn() {
-  // 1) @neondatabase/serverless - Hypervibe default
-  const neon = await tryDriver("@neondatabase/serverless");
-  if (neon && (neon.neon || neon.default?.neon)) {
-    const neonFn = neon.neon || neon.default.neon;
-    const sql = neonFn(CONN, { fullResults: false });
-    return {
-      driver: "@neondatabase/serverless",
-      query: async (text) => {
-        // Recent @neondatabase/serverless refuses the conventional call
-        // `sql(text)` and requires either a tagged template or `sql.query()`.
-        // `sql.query(text)` returns the rows array directly.
-        if (typeof sql.query === "function") return await sql.query(text);
-        return await sql(text); // older driver versions
-      },
-      end: async () => {},
-    };
-  }
-  // 2) pg
-  const pg = await tryDriver("pg");
-  if (pg) {
-    const PgClient = pg.Client || pg.default?.Client;
-    if (PgClient) {
-      const client = new PgClient({ connectionString: CONN });
-      await client.connect();
-      return {
-        driver: "pg",
-        query: async (text) => (await client.query(text)).rows,
-        end: async () => client.end(),
-      };
-    }
-  }
-  // 3) postgres (postgres.js)
-  const pgjs = await tryDriver("postgres");
-  if (pgjs) {
-    const postgresFn = pgjs.default || pgjs;
-    const sql = postgresFn(CONN);
-    return {
-      driver: "postgres",
-      query: async (text) => await sql.unsafe(text),
-      end: async () => sql.end({ timeout: 5 }),
-    };
-  }
-  return null;
-}
-
-let qfn;
-try {
-  qfn = await getQueryFn();
-} catch (e) {
-  console.log(JSON.stringify({ status: "error", reason: `driver init failed: ${e.message}` }));
-  process.exit(1);
-}
-if (!qfn) {
-  console.log(JSON.stringify({ status: "error", reason: "No Postgres driver found in project node_modules (looked for @neondatabase/serverless, pg, postgres)" }));
-  process.exit(1);
-}
-
-try {
-  // List user tables
-  const tables = await qfn.query(`
-    SELECT table_schema, table_name
-    FROM information_schema.tables
-    WHERE table_type = 'BASE TABLE'
-      AND table_schema NOT IN ('pg_catalog', 'information_schema')
-    ORDER BY table_schema, table_name
-  `);
-
-  // No table listed. information_schema only lists the tables the role holds a right on, so the
-  // catalog says which it is: a database that holds no table yet (a project whose /add-db created
-  // the database and nothing else, bench of 04/11/2026), or tables this role cannot read, which is
-  // no backup at all. A catalog that cannot be read decides nothing: the caller keeps its own rule.
-  let emptyDatabase = false;
-  if (tables.length === 0) {
-    let inCatalog = null;
+/**
+ * The module that reads THIS connection (revue finale, 2.9): the project's choice. When nothing
+ * chose (no stack manifest: the harness's default answers) and the default does not own the
+ * connection's host, the project was wired by hand to another PostgreSQL, which the versions before
+ * the seam saved through the project's own driver: it is read by the first module this harness ships
+ * that owns that host, a module that reaches any PostgreSQL by its connection alone coming last, and
+ * `readAs` says so (with the command that records the choice). `home`: recettes only (where the
+ * machine's stack manifest is looked for).
+ * @returns {Promise<{module: object, displayName: string, readAs: {provider: string, note: string}|null}>}
+ */
+export async function moduleFor(projectDir, conn, { home } = {}) {
+  const resolved = await loadModule("db", { projectDir, ...(home ? { home } : {}) });
+  const mine = resolved.module;
+  const host = hostOf(conn);
+  const owned = (mod, h) => {
     try {
-      const [row] = await qfn.query(`
-        SELECT count(*)::int AS n
-        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace s ON s.oid = c.relnamespace
-        WHERE c.relkind IN ('r', 'p')
-          AND s.nspname NOT IN ('pg_catalog', 'information_schema') AND s.nspname NOT LIKE 'pg_toast%'
-      `);
-      inCatalog = Number(row?.n);
+      return mod.ownsHost(h) === true;
     } catch {
-      inCatalog = null;
+      return false;
     }
-    if (inCatalog > 0) {
-      console.log(JSON.stringify({ status: "error", driver: qfn.driver, tableCount: 0, totalRows: 0, reason: `${inCatalog} table(s) exist in the database, but the role this connection uses can read none of them` }));
-      process.exitCode = 1;
-      throw Object.assign(new Error("reported"), { reported: true });
-    }
-    emptyDatabase = inCatalog === 0;
-  }
-
-  // Columns metadata
-  const columns = await qfn.query(`
-    SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default, ordinal_position
-    FROM information_schema.columns
-    WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-    ORDER BY table_schema, table_name, ordinal_position
-  `);
-
-  const schema = {
-    driver: qfn.driver,
-    dumpedAt: new Date().toISOString(),
-    tables: tables.map((t) => `${t.table_schema}.${t.table_name}`),
-    columns,
   };
-  writeFileSync(resolve(OUT, "schema.json"), JSON.stringify(schema, null, 2));
-
-  // Dump table data
-  const tablesDumped = [];
-  let totalRows = 0;
-  for (const t of tables) {
-    const fullName = `${t.table_schema}.${t.table_name}`;
-    const safeName = fullName.replace(/[^\w.-]/g, "_");
-    let rows;
-    try {
-      rows = await qfn.query(`SELECT * FROM "${t.table_schema}"."${t.table_name}"`);
-    } catch (e) {
-      tablesDumped.push({ name: fullName, error: e.message });
-      continue;
-    }
-    writeFileSync(resolve(OUT, `${safeName}.json`), JSON.stringify(rows, null, 2));
-    tablesDumped.push({ name: fullName, rows: rows.length });
-    totalRows += rows.length;
+  if (resolved.source !== "default" || !host || typeof mine.ownsHost !== "function" || owned(mine, host)) {
+    return { module: mine, displayName: mine.meta.displayName, readAs: null };
   }
+  const specific = [];
+  const anyHost = [];
+  for (const { provider, module: mod } of await everyModule("db")) {
+    if (provider === resolved.provider) continue;
+    if (typeof mod.ownsHost !== "function" || typeof mod.executor !== "function" || !owned(mod, host)) continue;
+    // A module that owns a name nobody can have reaches any PostgreSQL: the last resort.
+    (owned(mod, "hypervibe-no-such-host.invalid") ? anyHost : specific).push(mod);
+  }
+  const chosen = specific[0] ?? anyHost[0];
+  if (!chosen) return { module: mine, displayName: mine.meta.displayName, readAs: null };
+  const note = `read as ${chosen.meta.displayName}: no provider is recorded for this project, and ${mine.meta.displayName}, the default one, does not reach ${host}. \`node scripts/db/db.mjs use ${chosen.meta.provider}\` records the project's.`;
+  return { module: chosen, displayName: chosen.meta.displayName, readAs: { provider: chosen.meta.provider, note } };
+}
 
-  writeFileSync(resolve(OUT, "_summary.json"), JSON.stringify({
-    driver: qfn.driver,
-    tableCount: tables.length,
-    totalRows,
-    tables: tablesDumped,
-  }, null, 2));
+// ─── Launched as a script, or imported ────────────────────────────────────────
+// Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
+// they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
+// temporary folder, a ~/.claude kept by a configuration repository): the script then did
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
+// Both are read to their real path. The same block in every script, held by
+// tests/test-entry-point.mjs.
+import { realpathSync as realPathOf } from "node:fs";
+import { fileURLToPath as pathOfUrl } from "node:url";
+function launchedDirectly() {
+  try {
+    if (!process.argv[1]) return false;
+    const self = realPathOf(pathOfUrl(import.meta.url));
+    const launched = realPathOf(process.argv[1]);
+    return process.platform === "win32" ? self.toLowerCase() === launched.toLowerCase() : self === launched;
+  } catch {
+    return false;
+  }
+}
 
-  // A table that could not be read (permissions, suspended compute, exhausted quota) used
-  // to vanish into _summary.json while the run reported "ok" with totalRows: 0.
-  const failed = tablesDumped.filter((t) => t.error).map((t) => t.name);
-  const status = failed.length === 0 ? "ok" : failed.length === tables.length ? "error" : "partial";
-  console.log(JSON.stringify({
-    status,
-    driver: qfn.driver,
-    tableCount: tables.length,
-    totalRows,
-    ...(emptyDatabase ? { emptyDatabase: true } : {}),
-    ...(failed.length
-      ? {
-          failedTables: failed,
-          reason: `${failed.length} of ${tables.length} table(s) could not be read (details in _summary.json)`,
-        }
-      : {}),
-  }));
-  if (status === "error") process.exitCode = 1;
-} catch (e) {
-  if (!e?.reported) {
-    console.log(JSON.stringify({ status: "error", reason: e.message }));
+const isMain = launchedDirectly();
+if (isMain) {
+  const args = process.argv.slice(2);
+  const arg = (name) => (args.indexOf(name) >= 0 ? args[args.indexOf(name) + 1] : null);
+  const CONN = process.env.DUMP_DB_CONN || arg("--conn-string");
+  const OUT = arg("--out-dir");
+  const PROJECT_DIR = arg("--project-dir") || process.cwd();
+  if (!CONN || !OUT) {
+    console.error("Usage: DUMP_DB_CONN=<url> node dump-db.mjs --out-dir <dir> [--project-dir <path>]");
+    process.exit(1);
+  }
+  if (!process.env.DUMP_DB_CONN) {
+    console.error("[dump-db] --conn-string met l'URL de connexion dans la liste des processus et l'historique du shell : preferer la variable d'environnement DUMP_DB_CONN.");
+  }
+  let executor = null;
+  try {
+    const chosen = await moduleFor(PROJECT_DIR, CONN);
+    executor = chosen.module.executor(CONN, { projectDir: PROJECT_DIR });
+    const report = await dump({ executor, outDir: OUT, via: chosen.displayName });
+    console.log(JSON.stringify(chosen.readAs ? { ...report, readAs: chosen.readAs } : report));
+    if (report.status === "error") process.exitCode = 1;
+  } catch (e) {
+    // Never the connection string: a module's refusal names the host at most.
+    console.log(JSON.stringify({ status: "error", reason: String(e.message).replaceAll(CONN, "[connection]") }));
     process.exitCode = 1;
+  } finally {
+    if (executor) await executor.close().catch(() => {});
   }
-} finally {
-  try { await qfn.end(); } catch {}
 }

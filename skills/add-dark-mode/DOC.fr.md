@@ -10,7 +10,7 @@ Active le **mode sombre** sur votre site (clair / sombre / système), avec un bo
 
 ## Comment ça se passe
 
-1. **Vérification** : si le dark mode est déjà en place, Hypervibe vous propose un menu (changer le mode par défaut, réinstaller le bouton, refaire l'audit des couleurs, placer le bouton dans l'UI, ou désinstaller).
+1. **Vérification** : si le dark mode est déjà en place, Hypervibe Code vous propose un menu (changer le mode par défaut, réinstaller le bouton, refaire l'audit des couleurs, placer le bouton dans l'UI, ou désinstaller).
 
 2. **Détection du projet** : Hypervibe vérifie que c'est bien un projet Next.js avec **Tailwind v4**. Pour les projets Tailwind v3, elle vous explique comment migrer d'abord.
 

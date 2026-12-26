@@ -12,21 +12,20 @@
 // theirs and is kept byte for byte. The mechanism is a fingerprint of the
 // delivered text carried by each marker; see scripts/rules/managed-block.mjs.
 //
-// Before that, this script was additive only and ran at /start alone: a rule
+// Before that, this script was additive only and ran at /start-hypervibe-code alone: a rule
 // shipped with a mistake stayed wrong on every machine forever, and even new
-// rules never reached anyone who had already run /start. It is now also called
-// by /update-hypervibe.
+// rules never reached anyone who had already run /start-hypervibe-code. It is now also called
+// by /update-hypervibe-code.
 //
 // Usage:
-//   node scripts/update-global-claude-md.mjs [--with-neon] [--with-gitleaks]
+//   node scripts/update-global-claude-md.mjs [--with-gitleaks]
 //                                            [--dry-run] [--home <dir>]
 //
-//   --with-neon      accepted for compatibility (the Neon rule moved to the
-//                    project block, where a database actually exists)
 //   --with-gitleaks  assert the global gitleaks hook is installed. When the
-//                    flag is absent the script detects it, so /start and
-//                    /update-hypervibe reach the same result.
+//                    flag is absent the script detects it, so /start-hypervibe-code and
+//                    /update-hypervibe-code reach the same result.
 //   --dry-run        report what would change, write nothing
+//   --reset <ids>    put these kept rules back to the plugin's wording (comma-separated ids)
 //   --home <dir>     use <dir>/.claude/CLAUDE.md instead of the real home (tests)
 //
 // stdout: one JSON line
@@ -38,6 +37,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { buildRuleSets, CATALOG } from "./rules/rules.mjs";
+import { databaseRules } from "./db/project-rules.mjs";
+import { vaultRules } from "./vault/vault-rules.mjs";
 import { GLOBAL_BLOCK } from "./rules/blocks.mjs";
 import { syncManagedBlock } from "./rules/managed-block.mjs";
 
@@ -45,6 +46,10 @@ const argv = process.argv.slice(2);
 const args = new Set(argv);
 const homeIdx = argv.indexOf("--home");
 const home = homeIdx >= 0 ? argv[homeIdx + 1] : homedir();
+// A rule kept as the person's that names an old copy of the plugin (the answer's `stalePaths`) is put
+// back to the plugin's wording only when named here, on the person's yes.
+const resetIdx = argv.indexOf("--reset");
+const reset = resetIdx >= 0 ? String(argv[resetIdx + 1] ?? "").split(",").map((s) => s.trim()).filter(Boolean) : [];
 
 /** The gitleaks rule describes a hook that either exists on this machine or
  *  does not. Detecting it (instead of trusting a flag the caller may forget)
@@ -64,16 +69,21 @@ function gitleaksInstalled() {
   }
 }
 
+// What the database module brings (its rules are project-scoped: here they are only known so that a
+// copy left in the global block by an earlier version is recognised and moved out). The machine's
+// module, never that of the project the command runs in (R7, revue finale 7.16).
+const moduleRules = [...(await databaseRules(null)), ...(await vaultRules({ home }))];
+
 const flags = new Set();
-if (args.has("--with-neon")) flags.add("--with-neon");
 if (args.has("--with-gitleaks") || gitleaksInstalled()) flags.add("--with-gitleaks");
 
 const file = join(home, ".claude", "CLAUDE.md");
 const report = syncManagedBlock({
   file,
   ...GLOBAL_BLOCK,
-  ...buildRuleSets("global", flags),
+  ...buildRuleSets("global", flags, moduleRules),
   dryRun: args.has("--dry-run"),
+  reset,
 });
 
 // Une regle qui quitte le bloc global le quitte pour deux raisons opposees, et
@@ -84,7 +94,7 @@ const report = syncManagedBlock({
 // regles disparaitre de son global sans savoir qu'il devait aller les chercher
 // ailleurs. Le catalogue sait deja les distinguer : la liste est donc separee
 // ici, pour que l'appelant puisse le dire au lieu de le deviner.
-const parScope = new Map(CATALOG.map((r) => [r.id, r]));
+const parScope = new Map([...CATALOG, ...moduleRules].map((r) => [r.id, r]));
 const deplacees = (report.retired ?? []).filter(
   (id) => parScope.get(id) && !parScope.get(id).retired && parScope.get(id).scope === "project",
 );

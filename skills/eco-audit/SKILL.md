@@ -2,7 +2,7 @@
 name: eco-audit
 description: "Eco-responsibility audit of a deployed Next.js site. Measures representative pages via the PageSpeed Insights API, computes the EcoIndex score (open French methodology, grade A to G) and the per-visit impact estimate (gCO2e, water), identifies waste (images, unused JS, cache, third-party scripts), then proposes fixes validated one by one. Re-measures after deployment to quantify the before/after. Reuses the PAGESPEED key from the vault (shared with seo-perf)."
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # eco-audit: Eco-responsibility audit (EcoIndex + carbon impact)
@@ -18,6 +18,11 @@ You audit the environmental footprint of the **deployed** site: page weight, Eco
 **The difference with `/seo-perf`**: seo-perf optimizes **perceived speed** (and the Google ranking); eco-audit optimizes **bytes and energy**. A site can be fast AND obese (thanks to caching and the CDN): that is precisely what this audit reveals, with a normalized score (EcoIndex) and a quantified impact that speed alone does not show.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -42,12 +47,16 @@ The user is not a green IT expert. Explain each concept on its first occurrence:
 
 ## Step 0: Preflight
 
-1. **Deployed site**: the audit measures the site **online**. Retrieve the prod URL (`NEXT_PUBLIC_SITE_URL` / `NEXT_PUBLIC_APP_URL` in `.env`, or a known custom domain) and verify it responds (`curl -s -o /dev/null -w "%{http_code}"`). If not deployed, explain and stop cleanly.
+1. **Deployed site**: the audit measures the site **online**, at its production address. That address is **read** at the site's host: never composed, and never taken from the local `.env` (locally, `NEXT_PUBLIC_APP_URL` is the development address, or is missing).
+   ```bash
+   node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address
+   ```
+   `url` in the answer is the production address (the site's own domain when it has one). Verify it responds (`curl -s -o /dev/null -w "%{http_code}"`). Exit code 4 (never put into production) or no answer: explain that the audit measures a site that is online, and stop cleanly. Exit code 2 or 3: the vault is closed, follow **`_ensure-vault`** and read again. Exit code 7: the host is not set up on this machine (`/start-hypervibe-code`).
 2. **PageSpeed Insights key**: the same one as `/seo-perf` (item `PAGESPEED`, field `api_key` in the vault). Follow the `_get-secret` pattern:
    ```bash
    KEY=$(node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" get PAGESPEED api_key 2>/dev/null); echo "exit=$?"
    ```
-   - exit 2/3, warn the user then `launch.mjs unlock --lang <LANG>`, retry.
+   - exit 2/3: follow **`_ensure-vault`**, retry.
    - exit 4, first use: follow **the "Create the PageSpeed Insights key" appendix in the SKILL.md of the `seo-perf` skill** (same key, hardcoded instructions there), store it via `launch.mjs add --lang <LANG> --name PAGESPEED --service PageSpeed --fields "api_key:secret"`, then document it via `remember-global-key.mjs` (cf. seo-perf Step 0b).
    - **Never display the key value.**
 
@@ -99,7 +108,7 @@ Based on `waste` + `heaviest` + code inspection, propose patches sorted by KB sa
 | Finding | Next.js patch |
 |---|---|
 | Heavy images / wrong format (`waste.imagesKb`) | Convert the sources to WebP/AVIF (one-off `sharp` script), check `next/image` everywhere (it serves AVIF/WebP automatically), adjust `sizes`/`quality` (75-80 is almost always enough), `priority` only on the LCP image. ⚠️ Common pitfall: images in CSS `background-image` or raw `<img>` tags escape next/image. |
-| Weak caching (`waste.cacheKb`) | Long cache headers on static assets (`vercel.json` / `next.config`), immutable for fingerprinted assets. |
+| Weak caching (`waste.cacheKb`) | Long cache headers on static assets (`next.config`, or the host's configuration file the project carries: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" runtime` lists it in `files`), immutable for fingerprinted assets. |
 | Unused JS (`waste.unusedJsKb`) | `next/dynamic` for heavy non-critical components (maps, players, editors), check for imports of entire libraries (`import { x } from "lib"` vs sub-path). |
 | Heavy fonts (`resourceBreakdown`) | `next/font` with `subsets`, limit the loaded weights, consider a variable or system font. |
 | Auto-loaded videos/GIFs | Clickable facade (poster + load on click), `preload="none"`. |

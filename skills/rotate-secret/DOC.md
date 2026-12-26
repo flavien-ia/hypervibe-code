@@ -1,6 +1,6 @@
 # /rotate-secret
 
-Renews a secret key everywhere it lives, locally and online, in a single command. Stripe, Resend, Google, GitHub OAuth, internal secrets: Hypervibe guides you based on the type of key.
+Renews a secret key everywhere it lives, locally and online, in a single command. Stripe, Resend, Google, GitHub OAuth, internal secrets: Hypervibe Code guides you based on the type of key.
 
 ## When to use it
 
@@ -17,13 +17,15 @@ Renews a secret key everywhere it lives, locally and online, in a single command
   - **A self-managed secret** (CRON_SECRET, AUTH_SECRET, etc.) -> Hypervibe can regenerate it on its own
 
 3. **For a third-party key**: Hypervibe guides you **click by click** through the relevant provider's dashboard:
-  - **Stripe**: dashboard.stripe.com/apikeys -> Roll key
-  - **Resend**: resend.com/api-keys -> Revoke + Create new
-  - **The project's sending key at Brevo**: Hypervibe makes the project a new sending application, then deletes the old one once your live site is redeployed with the new one (never before: it would stop sending). For a secret that leaked, it renews it at once instead, and the site is to be redeployed right away
-  - **Google OAuth**: Google Cloud Console -> credentials -> reset secret
-  - **GitHub OAuth**: github.com/settings/developers -> your app -> Generate a new client secret
+  - **Stripe**: dashboard.stripe.com/apikeys -> Roll key, the old one kept working for up to 7 days
+  - **The project's sending key** (Resend, Brevo...): renewed as the project's own key, never your account's: the new one is made and filed first, then the old one is revoked once your live site runs with the new one (after its redeployment, never before: it would stop sending), without touching the other projects (at Brevo, a new sending application of the project, the old one deleted once the site runs with the new one; for a key that leaked, its secret renewed at once instead, the site to redeploy right away)
+  - **Google OAuth**: Google Cloud Console -> your OAuth client -> Add secret, the old one deleted afterwards
+  - **GitHub OAuth**: github.com/settings/developers -> your app -> Generate a new client secret, the old one deleted afterwards
+  - **OpenAI, Anthropic**: a new key beside the old one, which is deleted last
   - Etc.
    
+   The order is always the same: the new key, your site deployed with it, a check, then the old key deleted. Only a key that **leaked** is cut at once, and what uses it on your site stops until the redeployment.
+
    A small window then opens on your machine: you paste the new value there, never into the conversation. It goes straight into `.env` and the hosting.
 
 4. **For a self-managed secret**: Hypervibe generates a new cryptographically strong value itself, without asking you anything.
@@ -39,8 +41,8 @@ Renews a secret key everywhere it lives, locally and online, in a single command
 
 - A **new value** for the chosen secret
 - **Updated everywhere**: local `.env` + Vercel (production + preview)
-- The **old value** revoked at the provider (you did this in the dashboard during step 3)
-- Minimal downtime: for most providers you create the new key alongside the old one, so there is no interruption; for a few (for example the Stripe webhook secret or a database password) the old value is invalidated the moment you regenerate it, leaving a brief window until the new value is pushed and redeployed
+- The **old value** revoked at the provider, once your live site runs with the new one (at once for a key that leaked)
+- Minimal downtime: you create the new key alongside the old one, so there is no interruption; for a few secrets (for example a database password) the old value is invalidated the moment you regenerate it, leaving a brief window until the new value is pushed and redeployed
 
 ## Prerequisites
 

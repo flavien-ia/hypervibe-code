@@ -2,7 +2,7 @@
 name: add-dark-mode
 description: Add dark mode support (light / dark / system) to an existing Next.js + Tailwind v4 project using next-themes. Configures the dark variant in globals.css, audits existing colors and proposes dark-mode tokens, mounts ThemeProvider in the root layout (and in the [locale] layout if i18n is detected), and creates a 3-state ThemeToggle component ready to drop in the header / navbar / footer. Not for a site that is only dark (a single dark palette, no switch).
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Dark Mode - next-themes + Tailwind v4
@@ -16,6 +16,11 @@ compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; 
 Adds dark mode support to the current Next.js project with `next-themes` (the standard for Next.js dark mode). 3 states (light / dark / system, default `system`), zero flash on load, persisted in `localStorage`. Configures the Tailwind v4 dark variant in `globals.css`, audits existing colors and proposes dark variants, creates `ThemeProvider` and `ThemeToggle` components, and mounts the provider in the root layout. Can be called by `/bootstrap` or standalone on an existing project.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0 - Preflight: dark mode already configured?
 
@@ -54,7 +59,7 @@ Wait for the answer.
 | 2 (reinstall toggle) | Re-run only the "Create ThemeToggle component" section (Step 6 of the nominal flow). |
 | 3 (color audit) | Re-run only the "Audit existing colors + propose dark variants" section (Step 4 of the nominal flow). |
 | 4 (button placement) | Jump directly to **Step 9** (guided placement of the toggle in header/navbar/footer). |
-| 5 (uninstall) | Ask for explicit confirmation. Then: `pnpm remove next-themes` (in `WEB_DIR`), remove `<ThemeProvider>` from the layout, remove `suppressHydrationWarning` from `<html>`, delete `ThemeProvider.tsx` and `ThemeToggle.tsx`, remove `@custom-variant dark` from `globals.css`, remove the dark mode section from `CLAUDE.md`. Do NOT purge the `dark:*` variants from the components - that is too invasive and the user may want to keep the work. Tell them to do it by hand with a grep if they want. |
+| 5 (uninstall) | Ask for explicit confirmation. Then: `pnpm remove next-themes` (in `WEB_DIR`), remove `<ThemeProvider>` from the layout, remove `suppressHydrationWarning` from `<html>`, delete `ThemeProvider.tsx` and `ThemeToggle.tsx`, remove `@custom-variant dark` from `globals.css`, remove the dark mode lines Step 10 wrote in `CLAUDE.md`. Do NOT purge the `dark:*` variants from the components - that is too invasive and the user may want to keep the work. Tell them to do it by hand with a grep if they want. |
 | 6 (something else) | Ask for clarification. Do not launch the full flow by default. |
 
 **If `dark_variant = false` but `dm_ok = true`**: before the menu above, alert the user that the ThemeProvider is mounted BUT that `@custom-variant dark` is missing in `globals.css` (a case where Tailwind v4 will not recognize the `dark:*` classes). Offer to add it automatically before continuing (Step 3 below).
@@ -114,7 +119,7 @@ Read the file. Add (right after the `@import "tailwindcss";`, before the `@theme
 
 **Why this specific syntax:** Tailwind v4 no longer reads `darkMode: 'class'` from a JS config (which no longer exists in v4). The `@custom-variant dark` must target `.dark` AND all its descendants so that `dark:bg-foo` works on any element under `<html class="dark">`. The form `(&:where(.dark, .dark *))` has a specificity of 0-0-0 thanks to `:where()`, which avoids conflicts with other styles.
 
-If the directive is already present (re-run case), do NOT duplicate it.
+If a `@custom-variant dark` directive is already present, in any form, keep it as it is and do NOT add a second one. The shadcn scaffold that `/bootstrap` runs writes `@custom-variant dark (&:is(.dark *));`: it targets the descendants of `.dark`, which is all a site needs (the `dark:` classes sit on elements under `<html>`, not on `<html>` itself). Rewrite it to the form above only if the person wants `dark:` classes on the `<html>` element itself.
 
 ## Step 4 - Audit existing colors and propose dark variants
 
@@ -125,7 +130,7 @@ This is the most context-dependent step - every project has its own palette. Do 
 Extract the CSS variables from the `@theme` block (or the other `:root` blocks):
 
 ```bash
-grep -E "^\s*--color-|^\s*--background|^\s*--foreground" "$globals_css" || true
+grep -E "^\s*--color-|^\s*--background|^\s*--foreground" "<WEB_DIR>/src/app/globals.css" || true
 ```
 
 Identify the "semantic" tokens (background, foreground, border, muted, accent, primary, etc.) - the ones for which a dark variant makes sense. Ignore the "raw" tokens that are just colors (e.g. `--color-blue-500`) - they don't need a variant.
@@ -288,7 +293,7 @@ Reason: the ThemeProvider is purely presentation-UI, it does not need the contex
 
 ## Step 8 - Add suppressHydrationWarning to <html>
 
-In the `<html>` of the root layout (the very first one - the one in `app/layout.tsx`, NOT the one in `[locale]/layout.tsx` if i18n):
+On the `<html>` element, wherever the project renders it: there is exactly one per page. Without i18n it is in `app/layout.tsx`. After `/add-i18n`, the root `app/layout.tsx` only returns its children (it has no `<html>`), and the only `<html>` is the one of `app/[locale]/layout.tsx`: put the attribute there. Search for it (`grep -rn "<html" src/app`) rather than assuming the file:
 
 ```tsx
 <html lang="fr" suppressHydrationWarning>

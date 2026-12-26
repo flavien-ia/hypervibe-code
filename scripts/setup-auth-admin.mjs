@@ -17,10 +17,11 @@
 //   - Live logs: ▸ <step>, ✅ <result>, ⚠️ <warning>
 //   - Handoff banner at the end
 //   - Last line on success: JSON Claude can parse:
-//     {"success":true,"authMode":"admin","credentialsFile":"<path>","envVars":[...]}
-//     The production password is NEVER in it (3.4.13): it is written, with the identifier and the
-//     sign-in page, in a file of the person's downloads folder (admin-password.mjs), and only its
-//     hash goes to the project. Displayed in the chat, it stayed in the conversation's history.
+//     {"success":true,"authMode":"admin","adminAccess":"sealed","signInAddress":"<status>","envVars":[...]}
+//     There is no production password at this point (decision of 20/11/2026): the admin space is
+//     born SEALED, with a hash no password opens (admin-password.mjs, sealedHash), and its owner
+//     chooses the password afterwards in the masked window (admin-password.mjs choose). Nothing is
+//     generated, nothing is written in a file for them to copy.
 //
 // Exit codes:
 //   0 = success
@@ -31,16 +32,22 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { missingScript } from "./plugin-check.mjs";
 import { randomBytes } from "node:crypto";
 import { render } from "./_render.mjs";
-import { newAdminPassword, signinUrl, writeCredentialsFile } from "./admin-password.mjs";
-import { ensureAdminMiddleware } from "./admin-gate.mjs";
+import { ensureClientIp, hostClientAddress } from "./_client-ip.mjs";
+import { DEV_PASSWORD, ensureStageIgnored, publication, sealedHash } from "./admin-password.mjs";
+import { ensureAuthUrl } from "./_auth-url.mjs";
+import { BARRIER_REASONS, ensureAdminMiddleware } from "./admin-gate.mjs";
+import { REQUIRE_ADMIN, takenAdminPages, writeAdminPages as writePages } from "./admin-pages.mjs";
+import { isI18nSetUp } from "./_i18n-detect.mjs";
 
 import { ensureToolsInPath } from "./_ensure-tools-path.mjs";
+import { pnpmEnv } from "./_pnpm-store.mjs";
 
 // Prepend common CLI install dirs to process.env.PATH so subprocess invocations
-// (pnpm, gh, vercel, git, node) find their binaries even if Claude Code
-// inherited a stale PATH (typical when tools were just installed via /start).
+// (pnpm, the forge's tool, the host's tool, git, node) find their binaries even if Claude Code
+// inherited a stale PATH (typical when tools were just installed via /start-hypervibe-code).
 ensureToolsInPath();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -73,9 +80,11 @@ const STEPS = [
   "writePasswordTs",
   "writeAuthTs",
   "writeApiRoute",
+  "ignorePasswordFile",
   "writeAdminPages",
   "writeAdminGate",
   "pushEnvVars",
+  "giveSiteAddress",
 ];
 const completed = [];
 const warnings = [];
@@ -84,8 +93,9 @@ const state = {
   authSecret: null,
   devHash: null,
   prodHash: null,
-  credentialsFile: null,
   adminGate: null,
+  signInAddress: null,
+  pages: [],
 };
 
 async function step(stepName, fn) {
@@ -148,6 +158,7 @@ function run(cmd, cwd, opts = {}) {
     stdio: opts.capture ? "pipe" : "inherit",
     shell: true,
     encoding: "utf8",
+    env: pnpmEnv(cmdStr, cwd),
   });
   if (res.status !== 0 && !opts.allowFail) {
     if (opts.capture) {
@@ -175,6 +186,14 @@ async function preflight() {
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   if (!deps.next) fail(`${WEB_DIR} doesn't depend on Next.js - add-auth requires a Next.js project.`);
 
+  // The production password is for whoever may publish (admin-password.mjs, publication): where
+  // the hosting is reached through the project's repository, that right is read here, before
+  // anything is installed or written, rather than met as a refused push at the last step.
+  const right = publication(WEB_DIR);
+  if (!right.may) {
+    fail(`The admin login's production password is set by whoever may publish, and ${right.reason}. Nothing was installed nor written: your administrator sets the admin login up, or gives you that right.`);
+  }
+
   // Refuse if any auth.ts exists (fresh install only - upgrade is Claude's job).
   const authPath = join(WEB_DIR, "src/server/auth.ts");
   if (existsSync(authPath)) {
@@ -186,13 +205,9 @@ async function preflight() {
   }
 
   // Refuse if any of the admin pages we'll scaffold already exist (avoid clobbering
-  // user customizations on a re-run).
-  const pageCollisions = [
-    "src/app/admin/signin/page.tsx",
-    "src/app/admin/(protected)/layout.tsx",
-    "src/app/admin/(protected)/page.tsx",
-    "src/server/require-admin.ts",
-  ];
+  // user customizations on a re-run), at the root of src/app or under [locale]: a page left on
+  // the other side would answer in place of the new one.
+  const pageCollisions = [...takenAdminPages(WEB_DIR).map((t) => t.file), REQUIRE_ADMIN[0]];
   for (const rel of pageCollisions) {
     if (existsSync(join(WEB_DIR, rel))) {
       fail(
@@ -241,12 +256,12 @@ async function hashPasswords() {
   log("Hashing admin passwords (dev + prod)");
 
   const hashScript = join(__dirname, "hash-password.mjs");
-  if (!existsSync(hashScript)) fail(`Sibling script missing: ${hashScript}`);
+  { const damaged = missingScript(hashScript); if (damaged) fail(damaged); }
 
-  // Dev: fixed password "Admin1234!" piped via stdin
+  // Dev: the fixed development password (DEV_PASSWORD), piped via stdin
   const devRes = spawnSync("node", [hashScript], {
     cwd: WEB_DIR,
-    input: "Admin1234!",
+    input: DEV_PASSWORD,
     stdio: ["pipe", "pipe", "pipe"],
     encoding: "utf8",
   });
@@ -260,17 +275,12 @@ async function hashPasswords() {
   }
   ok("Dev hash ready");
 
-  // Prod: a generated password, written for the person in a file of their downloads folder, never
-  // printed; only its hash is kept here. The file is written BEFORE anything is pushed: a password
-  // nobody can read would lock the admin out.
-  const { password, hash } = newAdminPassword();
-  state.prodHash = hash;
-  try {
-    state.credentialsFile = writeCredentialsFile({ project: name, username: "admin", password, url: signinUrl(WEB_DIR) });
-  } catch (e) {
-    fail(`The production password's file could not be written in the downloads folder (${e.code ?? e.message}). Nothing was pushed.`);
-  }
-  ok(`Prod hash ready; the password is in ${state.credentialsFile}`);
+  // Prod: no password at all. The admin space is born sealed, with a hash no password opens, and
+  // its owner chooses the password afterwards in the masked window (admin-password.mjs choose).
+  // This script often runs with nobody at the keyboard (/bootstrap's autonomous phase): a
+  // password generated here had to be written somewhere readable for its owner to find.
+  state.prodHash = sealedHash();
+  ok("Prod: the admin space is sealed (no password exists yet; its owner chooses one in the masked window)");
 }
 
 // ─── Step 5: write src/lib/password.ts ────────────────────────────────
@@ -287,7 +297,9 @@ async function writeAuthTs() {
   log("Writing src/server/auth.ts");
   const dest = join(WEB_DIR, "src/server/auth.ts");
   writeFileSync(dest, render("auth/admin/auth.ts", {}));
-  ok("auth.ts written (mode: admin)");
+  // authorize() reads the visitor's address where the project's host gives it (scripts/_client-ip.mjs).
+  const address = ensureClientIp(WEB_DIR, { clientAddress: await hostClientAddress(WEB_DIR) });
+  ok(`auth.ts written (mode: admin); src/lib/client-ip.ts: ${address}`);
 }
 
 // ─── Step 7: write API route (NextAuth's handlers; the limit is in authorize()) ───
@@ -305,24 +317,11 @@ async function writeApiRoute() {
 // redirect loop). Claude restyles afterwards based on the project's design.
 // Every page of the group calls requireAdmin() on its first line (3.4.17): the
 // layout's check alone let the page's content leave in the body of its redirect.
+// On a multilingual site they go under src/app/[locale]/, like every page (admin-pages.mjs).
 async function writeAdminPages() {
   log("Writing admin pages (signin + protected route group + requireAdmin)");
-
-  const targets = [
-    ["src/server/require-admin.ts", "auth/admin/require-admin.ts"],
-    ["src/app/admin/signin/page.tsx", "auth/admin/pages/signin.tsx"],
-    ["src/app/admin/(protected)/layout.tsx", "auth/admin/pages/protected-layout.tsx"],
-    ["src/app/admin/(protected)/page.tsx", "auth/admin/pages/protected-page.tsx"],
-    // A client signOut(): the server action it replaces left the session open (12/11/2026).
-    ["src/app/admin/(protected)/sign-out-button.tsx", "auth/admin/pages/sign-out-button.tsx"],
-  ];
-
-  for (const [relDest, tplPath] of targets) {
-    const dest = join(WEB_DIR, relDest);
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, render(tplPath, {}));
-  }
-  ok("Pages written: /admin/signin (signin form), /admin (protected dashboard placeholder), src/server/require-admin.ts");
+  state.pages = writePages(WEB_DIR);
+  ok(`Pages written: /admin/signin (signin form), /admin (protected dashboard placeholder): ${state.pages.join(", ")}`);
 }
 
 // ─── Step 8b: the first barrier, a middleware (3.4.17) ────────────────
@@ -336,20 +335,36 @@ async function writeAdminGate() {
   const { status, file, next } = state.adminGate;
   if (status === "written") ok(`Middleware written: ${file} (Next.js ${next ?? "version unknown"})`);
   else if (status === "present") ok(`Admin gate already in place: ${file}`);
-  else {
+  else if (status === "skipped") {
+    // The corrective 3.4.18 (reported in R7e): a next-auth older than 5, or a renamed session cookie.
+    warn(`No middleware written (${state.adminGate.reason}): ${BARRIER_REASONS[state.adminGate.reason]}. The pages stay protected by requireAdmin().`);
+  } else {
     warn(
       `The project already has a middleware (${file}): left as it is. The admin gate is not in it yet: ` +
         "merge templates/auth/admin/middleware.ts into it by hand when that is safe, or tell the person what to add. " +
+        (isI18nSetUp(WEB_DIR) ? "The site is multilingual: the check must cover /admin and /<locale>/admin, the sign-in page excepted, before the languages' own routing. " : "") +
         "The pages stay protected by requireAdmin() either way.",
     );
   }
+}
+
+// ─── Step 7b: the masked window's file, ignored by git from now on ────
+// The window where the owner chooses the production password keeps the entry in
+// .env.admin-password for the seconds it takes to hash it. It opens at the very end of /bootstrap:
+// written here, the line of .gitignore leaves with the commit of the sign-in, and the repository's
+// last commit stays the one online (scripts/admin-password.mjs, ensureStageIgnored).
+async function ignorePasswordFile() {
+  log("Keeping the password window's file out of git (.gitignore)");
+  const r = ensureStageIgnored(WEB_DIR);
+  if (r.failed) warn(`.gitignore could not be written: the window adds ${r.file} itself when it opens, in a commit of its own.`);
+  else ok(r.added ? `.gitignore: ${r.file} added` : `.gitignore already names ${r.file}`);
 }
 
 // ─── Step 9: push env vars ────────────────────────────────────────────
 async function pushEnvVars() {
   log("Pushing AUTH_SECRET + ADMIN_USERNAME + ADMIN_PASSWORD_HASH_DEV + ADMIN_PASSWORD_HASH_PROD");
   const helper = join(__dirname, "push-env-vars.mjs");
-  if (!existsSync(helper)) fail(`Sibling script missing: ${helper}`);
+  { const damaged = missingScript(helper); if (damaged) fail(damaged); }
 
   const kvs = [
     `AUTH_SECRET=${state.authSecret}`,
@@ -378,6 +393,23 @@ async function pushEnvVars() {
   ok("Env vars pushed");
 }
 
+// ─── The site's address, for the sign-in, where its host does not say it ───
+// The sign-in library answers 500 to every one of its routes in production unless it is told the
+// site's address or runs on a platform it recognises (scripts/_auth-url.mjs). Where the host's
+// module says the project must, AUTH_URL is written at the host, for production, with the address
+// read there. Never fails the installation: a site that has no address yet gets it before its
+// next publication (scripts/host/publish.mjs), and the handoff says what is left.
+async function giveSiteAddress() {
+  log("Giving the sign-in the site's address, where the site's host does not say it");
+  state.signInAddress = await ensureAuthUrl({ projectDir: WEB_DIR, webDir: WEB_DIR });
+  const s = state.signInAddress;
+  if (s.status === "not-needed") ok(`Nothing to give: ${s.host ?? "the site's host"} tells the sign-in the site's address itself`);
+  else if (s.status === "written" || s.status === "replaced") ok(`AUTH_URL written at the host for production: ${s.url} (read by the next deployment)`);
+  else if (s.status === "present") ok("AUTH_URL is already at the host for production");
+  else if (s.status === "no-address") console.log(`  ℹ️  ${s.next}`);
+  else warn(`setup-auth-admin: AUTH_URL was not written (${s.status}${s.reason ? `: ${s.reason}` : ""}). ${s.next ?? ""}`);
+}
+
 // ─── MAIN ─────────────────────────────────────────────────────────────
 await step("preflight", preflight);
 await step("installNextAuth", installNextAuth);
@@ -386,9 +418,11 @@ await step("hashPasswords", hashPasswords);
 await step("writePasswordTs", writePasswordTs);
 await step("writeAuthTs", writeAuthTs);
 await step("writeApiRoute", writeApiRoute);
+await step("ignorePasswordFile", ignorePasswordFile);
 await step("writeAdminPages", writeAdminPages);
 await step("writeAdminGate", writeAdminGate);
 await step("pushEnvVars", pushEnvVars);
+await step("giveSiteAddress", giveSiteAddress);
 
 dumpHandoff(true);
 
@@ -403,23 +437,26 @@ console.log(`
    Pages:          /admin/signin (signin form) + /admin (protected dashboard placeholder)
                    Route group (protected) isolates the gate from the signin page (no redirect loop)
                    Every page of the group starts with await requireAdmin() (src/server/require-admin.ts)
-   Middleware:     ${state.adminGate?.status === "existing" ? `none added, the project already has ${state.adminGate.file}` : state.adminGate?.file ?? "none"}
-   Env vars:       AUTH_SECRET, ADMIN_USERNAME, ADMIN_PASSWORD_HASH_DEV, ADMIN_PASSWORD_HASH_PROD
+   Middleware:     ${state.adminGate?.status === "existing" ? `none added, the project already has ${state.adminGate.file}` : state.adminGate?.status === "skipped" ? `none added (${state.adminGate.reason})` : state.adminGate?.file ?? "none"}
+   Env vars:       AUTH_SECRET, ADMIN_USERNAME, ADMIN_PASSWORD_HASH_DEV, ADMIN_PASSWORD_HASH_PROD${state.signInAddress?.url ? `\n                   AUTH_URL at the host, production only: ${state.signInAddress.url}` : ""}
 
 Dev login:    admin / Admin1234!
-Prod login:   admin / the password written in ${state.credentialsFile}
+Prod login:   admin / no password yet: the admin space online is sealed until its owner chooses
+              one in the masked window (node admin-password.mjs choose --project-dir <app folder>)
 
 Next: Claude takes over for the CLAUDE.md update (via _update-claude-md) and the user-facing
-summary, which gives the file's path: never the password itself.
+summary, and has the person choose the production password in the masked window.
 `);
 
-// Last line: structured JSON. It carries the file's path, never the password.
+// Last line: structured JSON. No password exists at this point: `adminAccess` says so.
 console.log(
   JSON.stringify({
     success: true,
     authMode: "admin",
-    credentialsFile: state.credentialsFile,
+    adminAccess: "sealed",
+    signInAddress: state.signInAddress?.status ?? null,
     adminGate: state.adminGate,
+    pages: state.pages,
     envVars: ["AUTH_SECRET", "ADMIN_USERNAME", "ADMIN_PASSWORD_HASH_DEV", "ADMIN_PASSWORD_HASH_PROD"],
   }),
 );

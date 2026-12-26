@@ -3,7 +3,7 @@ name: _check-deps
 description: Internal helper to check project dependencies (DB, email, etc.) with robust heuristics that don't fall for T3 bootstrap placeholders or localhost defaults. Delegates to bundled scripts/check-deps.mjs. Returns JSON. Triggered by add-auth, add-backup-db, and any skill that needs to verify a real cloud dependency is wired up. Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Check Deps - Internal helper
@@ -18,45 +18,51 @@ Check if a project has real cloud dependencies wired up (not just T3 defaults / 
 
 ## Env files read
 
-The script merges all Next.js-style env files found at the cwd, with Next.js precedence (later overrides earlier) :
+The script reads the project's env files through the harness's one reader, with Next.js precedence (a later file overrides an earlier one):
 
 1. `.env`
 2. `.env.development`
 3. `.env.development.local`
 4. `.env.local`
 
-So a var set in **any** of these is detected - critical since some projects put `DATABASE_URL` in `.env.local` only.
+At the project's root first, then in `apps/web/` (the monorepo layout, where the site lives and its `.env.local` is written): a value in `apps/web/` wins over the root's. So a var set in **any** of these files is detected, critical since some projects keep their keys in `.env.local` only.
+
+`DATABASE_URL` apart: the `db` check reads it in the database facade's own order, the one every database command uses (the process environment, then `.env` before `.env.local` in the project's folder, then the same two in `apps/web/`, then in up to four parent folders; the first found wins). This check and the commands that reach the database never judge two different connections.
 
 ## Invocation
 
 From the project root :
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" <check1> [<check2> ...] [--include-vercel]
+node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" <check1> [<check2> ...] [--web-dir <dir>] [--include-host]
 ```
 
-Output : JSON on stdout. Exit code is always 0 - parse the JSON to get per-check `ok` + `reason`.
+Output : JSON on stdout. Exit code is always 0 - parse the JSON to get per-check `ok` + `reason`. Run with no check named, the script prints its usage, the list of the checks it supports, and exits 1.
 
-### Flag `--include-vercel`
+### Flag `--web-dir <dir>`
 
-Opt-in : runs a `vercel env pull` on the `production` environment and **merges the Vercel vars on top of the local vars** (Vercel wins on conflict). Useful for checks like "is production correctly configured?" (e.g., `/security`, `/clean`).
+The site's folder, when it is not the current one: the `email` check looks there (and in its `apps/web/`) for the project's sender and its mail layer. The other checks read from the current folder. Defaults to `.`.
 
-Prerequisites : project linked to Vercel (`.vercel/project.json` present) and Vercel CLI installed.
+### Flag `--include-host`
 
-Cost : ~2 seconds of network call. Only use it when the Vercel source matters.
+Opt-in : reads the `production` variables at the site's host, through its facade, and **merges them on top of the local vars** (the host wins on conflict; a secret the host never gives back never hides a local value). Useful for checks like "is production correctly configured?" (e.g., `/security`, `/clean`).
 
-If `--include-vercel` is passed, the JSON output includes a `_meta` key with :
-- `sources: ["local", "vercel-production"]` if the pull succeeded, otherwise `["local"]` only
-- `vercelPull.keys` : list of the **names** of the vars retrieved from Vercel (never the values - no secret leak in the output)
+Prerequisites : a site recorded for the project in its manifest, or linked in its folder (the `host` check below says so), and a sign-in at the host (`node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" status`).
 
-Whatever the checks requested, `_meta.sharedWorker` is present when a shared clock was deployed from this machine. `stale: true` means it runs an older plugin version, which happens after a manual install of the plugin: say it once, in one sentence, with the remedy in `hint`. Never redeploy from here.
+Cost : ~2 seconds of network call. Only use it when the host's values matter.
+
+If `--include-host` is passed, the JSON output includes a `_meta` key with :
+- `sources: ["local", "host-production"]` if the read succeeded, otherwise `["local"]` only
+- `hostPull` : `{ ok, reason, keys, unreadable }`, where `keys` lists the **names** of the vars read at the host (never the values - no secret leak in the output) and `unreadable` the names of the secrets the host never gives back
+
+Whatever the checks requested, `_meta.sharedClock` is present when this machine holds a working copy of the shared clock. `stale: true` means that copy holds an older version of the clock's code than this plugin, which happens after a manual install of the plugin: say it once, in one sentence, with the remedy in `hint`. Never redeploy from here.
 
 ## Supported checks
 
 ### `db` - real cloud DB wired up
 
 `ok: true` if and only if :
-1. `DATABASE_URL` is present in `.env`
+1. `DATABASE_URL` is found, in the database facade's order (see "Env files read"; with `--include-host`, the host's production value comes first when it was read)
 2. Its value matches NONE of the disqualifying patterns (case-insensitive) :
    - `@localhost:` (points to local)
    - `@127.0.0.1:` (same)
@@ -68,11 +74,11 @@ Whatever the checks requested, `_meta.sharedWorker` is present when a shared clo
 
 Fields returned : `{ ok, reason, host?, drizzleConfig? }`.
 
-### `email` - Resend or Brevo configured
+### `email` - the project's sender, and its mail layer
 
-`ok: true` if `RESEND_API_KEY`, `BREVO_CLIENT_ID` with `BREVO_CLIENT_SECRET` (the project's Brevo sending application, 3.4.34), OR `BREVO_API_KEY` is present in `.env` AND does not match a placeholder pattern (empty, `placeholder`, `your_api_key`, `xxx...`, `re_your...`, `xkeysib-your...`).
+Asks the email facade which sender the project uses (`email.mjs which`: its key's variable or its package, at the root or in `apps/web`), then whether that sender's key (the variable its module names) is in the project's environment and is not a placeholder (empty, `placeholder`, `your_api_key`, `xxx...`, a prefix followed by `your`), and whether the project's mail layer is written (`src/server/mail.ts`). `ok` says the key, `wired` the code: a key with no mail layer is not a project that sends. Two senders and nothing chosen: `ambiguous`, never a choice made in silence.
 
-Fields returned : `{ ok, provider: "resend"|"brevo"|null, reason }`.
+Fields returned : `{ ok, provider, how, ambiguous, candidates, wired, reason }` (`proposed` too, when the project has no sender yet).
 
 ### `auth` - NextAuth / auth lib installed & configured
 
@@ -84,17 +90,17 @@ The check also tries to **infer the mode** from the env : presence of `ADMIN_PAS
 
 Fields returned : `{ ok, reason, authFile?, secretVar?, mode?: "admin-credentials"|"user-credentials" }`.
 
-### `vercel` - project linked to Vercel
+### `host` - the project's site at its host
 
-`ok: true` if `.vercel/project.json` exists at the root and contains valid `projectId` + `orgId`.
+`ok: true` if a site is recorded for the project in its manifest, or linked in its folder by the host's own tool. No network call.
 
-Fields returned : `{ ok, reason, projectId?, orgId? }`.
+Fields returned : `{ ok, reason, host?, app?: { id, name, scope }, from?: "manifest"|"local link" }`.
 
-### `github-repo` - project pushed to a GitHub remote
+### `repository` - project pushed to its forge
 
-`ok: true` if `.git/config` contains a remote pointing to `github.com` (HTTPS or SSH). Parses the owner and the repo name.
+`ok: true` if the repository's `origin` (found by walking up to the repository's root) points to a host of the project's forge, as the forge's module declares its hosts. The address is read by the forge contract's one analysis (HTTPS or SSH, a dot kept in a name). No network call.
 
-Fields returned : `{ ok, reason, owner?, repo?, nameWithOwner? }`.
+Fields returned : `{ ok, reason, provider?, repository?, owner?, repo?, nameWithOwner?, repoRoot? }`.
 
 ### `i18n` - next-intl installed
 
@@ -108,18 +114,13 @@ Fields returned : `{ ok, reason, packageJson?, messagesDir?: string|null }`.
 
 Fields returned : `{ ok, reason, mode?: "test"|"live"|"unknown" }`.
 
-### `storage` - Cloudflare R2 configured
+### `storage` - file storage configured
 
-`ok: true` if `R2_ACCOUNT_ID` (or `CLOUDFLARE_ACCOUNT_ID`), `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY` are all present and non-placeholders.
+Read through the storage contract: the neutral names of the projects created since it (`S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, plus `S3_REGION`, `S3_FORCE_PATH_STYLE`, `S3_PUBLIC_URL`), or the older names of a project created before (`R2_ENDPOINT`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_URL`). `ok: true` when the endpoint, the bucket and both keys are present and are not placeholders.
 
-Also detects the **R2 jurisdiction** from the format of `R2_ENDPOINT` :
-- `https://<acc>.eu.r2.cloudflarestorage.com` → `jurisdiction: "eu"` (strict GDPR ✅)
-- `https://<acc>.r2.cloudflarestorage.com` → `jurisdiction: "default"` (global jurisdiction, data potentially outside the EU)
-- absent → `jurisdiction: "unknown"`
+**Where the bucket lives** (`residency`) comes from the project's manifest, which records it when the bucket is created (`residencySource: "manifest"`). For a bucket the manifest does not record, the storage module gives a hint from the endpoint (`residencySource: "endpoint"`): a hint for a diagnostic, never a basis for creating or destroying anything. When the residency is unknown, or not in the EU, `residencyWarning` says so with a recommendation; `ok` stays `true`, and it is up to the consuming skill to surface the warning (e.g. the Step 0 menu of `add-storage`).
 
-If the jurisdiction is not EU, also returns a `jurisdictionWarning` field (string) with a migration recommendation. `ok` stays `true` so as not to break existing setups - it is up to the consuming skill to surface the warning if relevant (e.g., in the Step 0 menu of `add-storage`).
-
-Fields returned : `{ ok, reason, bucket?: string|null, publicUrl?: string|null, jurisdiction?: "eu"|"default"|"unknown", jurisdictionWarning?: string|null }`.
+Fields returned: `{ ok, reason, provider?: string, naming?: "neutral"|"legacy", bucket?: string|null, publicUrl?: string|null, residency?: string|null, residencySource?: "manifest"|"endpoint"|null, residencyWarning?: string|null }`.
 
 ### `analytics` - Google Analytics (GA4) configured
 
@@ -127,18 +128,25 @@ Fields returned : `{ ok, reason, bucket?: string|null, publicUrl?: string|null, 
 
 Fields returned : `{ ok, reason, gaId? }`.
 
-### `cloudflare` - Cloudflare API token configured AND valid
+### `zone` - The zone host's key configured AND valid
 
-Checks that a Cloudflare API token is in place in the **system** env (not in `.env`, because it is a machine config shared across projects) AND that it is actually valid by querying `https://api.cloudflare.com/client/v4/user/tokens/verify`.
+Reads the zone host's key through its facade (`scripts/dns/dns.mjs`), where this harness keeps it: the vault first, never an older environment variable that could name another account. A command line's own session is not read: the skills never use it.
 
-`ok: true` if and only if :
-1. `CLOUDFLARE_API_TOKEN` OR `CF_API_TOKEN` is present (hypervibe convention = both point to the same token - `wrangler` reads `CLOUDFLARE_API_TOKEN`, the `curl` REST API calls can use either name)
-2. The value is not a placeholder
-3. The Cloudflare API returns `{ success: true, result: { status: "active" } }` for this token
+`ok: true` if and only if the key answers AND has the rights the domain skills use (`missing` empty). Otherwise `reason` says why: no key (run /start-hypervibe-code to set it up), a closed vault, or the rights it lacks, with the `procedure` (a section of the zone host's setup sheet) to follow.
 
-If the check fails, the `reason` includes a suggestion : `- run /start to configure`. To be used before any Cloudflare operation (DNS via curl API, Workers via wrangler, Email Routing via curl, R2 via wrangler or curl...).
+Fields returned : `{ ok, reason, provider, displayName, missing?, procedure? }`.
 
-Fields returned : `{ ok, reason, varName? }`.
+### `tests` - the project equipped by `/add-test`
+
+Looks at the project's root, then in `apps/web/`, for the three pieces `/add-test` installs together: `vitest` in the dependencies, the cahier de recette (`docs/recette.md`) and its checker (`scripts/check-recette.mjs`); plus the guard that runs them before a push (`.hooks/pre-push`, at the root) and, when it is there, this clone's opt-in to it (`git config --local hypervibe.hooks true`, which a person sets, never a skill). `ok: true` when everything is in place. One piece without the others is a half-installation: `ok: false`, and `manque` lists what is missing, so the skill knows what to complete.
+
+Fields returned : `{ ok, reason, webDir?, manque? }`.
+
+### `dark-mode` - next-themes installed AND mounted
+
+`ok: true` if `next-themes` is in the dependencies of `package.json` (root) or `apps/web/package.json`, AND a root layout mounts it (`src/app/layout.tsx` or `app/layout.tsx`, their `[locale]/` variants for next-intl, at the root or in `apps/web/`): the package installed without its `ThemeProvider` is inert, and is reported as an incomplete installation. Also says whether the Tailwind v4 dark variant (`@custom-variant dark`) is declared in the global CSS (`darkVariantConfigured`, never blocking).
+
+Fields returned : `{ ok, reason, packageJson?, layoutFile?, cssFile?, darkVariantConfigured? }`.
 
 ## Typical usage
 
@@ -154,8 +162,8 @@ email_provider=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').
 
 - **Always** use this helper when a skill's next step depends on a dependency being real (never `grep DATABASE_URL .env` inline - T3 placeholders systematically cause false positives).
 - If a check returns `ok: false`, relay the `reason` to the user in plain language (translate from technical to non-tech - ex: *"DATABASE_URL points to localhost"* → *"your database points to your own computer, you need one reachable from the internet"*). Then offer to invoke the corresponding `add-*` skill via a natural-language prompt.
-- Exit code is always 0 - the script never fails just because a check is negative. Only a truly malformed invocation (unknown flag) exits non-zero.
+- Exit code is always 0 - the script never fails just because a check is negative. Only a malformed invocation (an unknown flag, no check named) exits non-zero; an unknown check is answered in the JSON (`ok: false`, with the list of the supported ones).
 
 ## Extending
 
-To add a new check (e.g., `auth`, `vercel-linked`, `github-repo`), add a function in `scripts/check-deps.mjs` and wire it into the dispatch switch. Document the new check here in the "Supported checks" section. Keep heuristics encapsulated - never require callers to reimplement them.
+To add a new check (say `pwa`), add a function in `scripts/check-deps.mjs`, wire it into its `dispatchers` table and name it in the script's usage message and header. Document the new check here in the "Supported checks" section: the recipe (`test-check-deps-env.mjs`) checks that the table, the usage, the header and this page name the same checks. Keep heuristics encapsulated - never require callers to reimplement them.

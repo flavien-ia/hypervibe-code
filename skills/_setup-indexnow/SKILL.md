@@ -3,7 +3,7 @@ name: _setup-indexnow
 description: Internal helper to set up IndexNow (proactive URL submission to Bing, Yandex, Seznam) on a Next.js project. Generates the proof key, drops the verification file in /public, creates a reusable helper, and wires the ping to the project's publication event (cron, postbuild, webhook, or manual CLI). Triggered by /geo when the user has content that publishes regularly. Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash, Read, Edit, Write
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Setup IndexNow - Internal helper
@@ -16,7 +16,7 @@ compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; 
 
 You set up IndexNow on the current project.
 
-IndexNow is a protocol created by Microsoft (Bing) and adopted by Yandex, Seznam, and Cloudflare. When a new page is published, the site **POSTs the URL** to `api.indexnow.org`, and participating engines index it within minutes instead of several days. Bing relays this signal to Copilot and ChatGPT search. Google does not support IndexNow.
+IndexNow is a protocol created by Microsoft (Bing) and adopted by Yandex and Seznam, among others. When a new page is published, the site **POSTs the URL** to `api.indexnow.org`, and participating engines index it within minutes instead of several days. Bing relays this signal to Copilot and ChatGPT search. Google does not support IndexNow.
 
 ⚠️ **Precondition**: this skill assumes the caller (`/geo`) has already confirmed that the project publishes content regularly. If you are called without clear context, ask the user before continuing.
 
@@ -127,4 +127,4 @@ Confirm to the user that IndexNow is in place and summarize:
 - Wiring chosen (pipeline / postbuild / webhook / manual)
 - Test passed
 
-Then hand back to `/geo` (which continues with 3g).
+Then hand back to `/geo` (which continues with 3i).

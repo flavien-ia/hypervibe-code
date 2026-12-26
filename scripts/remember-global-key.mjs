@@ -8,8 +8,10 @@
 // Comportement :
 //   - Si la clé (--name) est déjà mentionnée n'importe où dans le fichier -> no-op
 //     (idempotent ; évite aussi de dupliquer une entrée déjà rédigée à la main).
-//   - Sinon, ajoute une ligne sous une section gérée "## Clés API enregistrées
-//     par les skills". Crée la section (et le fichier) si besoin.
+//   - Sinon, ajoute une ligne sous une section gérée, dans la langue du harnais
+//     ("## API keys recorded by the skills" au solo, "## Clés API enregistrées
+//     par les skills" chez Enterprise ; celle déjà présente est gardée). Crée la section
+//     (et le fichier) si besoin.
 //
 // Usage :
 //   node remember-global-key.mjs --name PAGESPEED --line "PAGESPEED (api_key) : ..."
@@ -17,6 +19,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 function arg(flag) {
   const i = process.argv.indexOf(flag);
@@ -44,7 +47,20 @@ if (content.includes(name)) {
   process.exit(0);
 }
 
-const HEADING = "## Clés API enregistrées par les skills";
+// The heading speaks the harness's language: English in the solo, French in the Enterprise harnesses (R7, revue
+// finale 7.4: the solo, an English harness, wrote a French heading). A heading of either language
+// already in the file is kept, so that a person who changed harness never gets a second section.
+const HEADINGS = { en: "## API keys recorded by the skills", fr: "## Clés API enregistrées par les skills" };
+let harness = "";
+try {
+  harness = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".claude-plugin", "plugin.json"), "utf8")).name ?? "";
+} catch {
+  harness = "";
+}
+// The solo under either of its names (`hypervibe-code` since 3.5.0, `hypervibe` before): never an
+// organisation's harness, whose names all start with the same words.
+const SOLO = /^hypervibe(?:-code)?$/.test(harness);
+const HEADING = Object.values(HEADINGS).find((h) => content.includes(h + "\n")) ?? (SOLO ? HEADINGS.en : HEADINGS.fr);
 const entry = `- ${line}`;
 
 let out;

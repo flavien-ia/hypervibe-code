@@ -1,0 +1,4 @@
+# The tests of the plugin live in this repository and stay out of what people install: the
+# archive made for a tag (the one the site serves) leaves them out, and this file with them.
+/tests export-ignore
+/.gitattributes export-ignore

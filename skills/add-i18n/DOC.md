@@ -10,7 +10,7 @@ Makes your site multilingual by offering several languages to your visitors. Fre
 
 ## How it works
 
-1. **Check**: if i18n is already in place, Hypervibe offers you a menu: add a new language, change the default language, remove a language, etc.
+1. **Check**: if i18n is already in place, Hypervibe Code offers you a menu: add a new language, change the default language, remove a language, etc.
 
 2. **Choice of languages**: Hypervibe asks you which languages you want to support (e.g. `fr en es`) and which one will be the **default** language.
 

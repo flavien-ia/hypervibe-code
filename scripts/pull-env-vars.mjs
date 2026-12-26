@@ -1,26 +1,43 @@
 #!/usr/bin/env node
-// Pull environment variables FROM Vercel for a given target.
+// Pull environment variables FROM the project's hosting for a given environment.
 // Optionally filters by keys, optionally merges into local .env.local.
 //
-// A "sensitive" variable is never given back by Vercel: its command line writes KEY="" for it.
-// That empty string is NOT the value. It is never written over a local value, never added as an
-// empty line, reported as not readable, and null in the JSON (as the organisation's pull
-// workflow has always done). Until 3.3.3 it erased every local secret of a .env.local restored
-// this way, and was announced "present".
+// The hosting is reached through its facade (scripts/host/host.mjs), whichever provider runs
+// the site: the one the project's manifest records, else the one the host's own tool linked
+// this folder to (rule 5 of the host contract).
+//
+// A secret is never given back by the host. It is NOT an empty value: it is never written over
+// a local value, never added as an empty line, reported as not readable, and null in the JSON
+// (as the organisation's pull workflow has always done). Until 3.3.3 it erased every local
+// secret of a .env.local restored this way, and was announced "present".
+//
+// A value is never PRINTED unless it is public by nature (NEXT_PUBLIC_*, the site's own addresses):
+// in the JSON every other variable is null, present at the host or not readable there. Some hosts
+// give their secrets back (kept in a store that reads them; a variable created by hand as readable
+// elsewhere), and what this script prints ends up in a conversation: a bench of 25/12/2026 saw a
+// key that had just been renewed written there in full. --write-to-local writes the real values to
+// the file, never to the output.
+//
+// The site's own addresses (SITE_ADDRESSES of _env-line.mjs: NEXT_PUBLIC_APP_URL and the others)
+// are never merged into .env.local: this machine keeps its development address, which Next reads
+// before .env, and a trial run here no longer comes back to the site online. They are read, said
+// as left out, and given in the JSON (decision 3 of the final review, as decision 23 has it for an
+// organisation's collaborator).
 //
 // Usage:
 //   node pull-env-vars.mjs --target=<production|preview|development> [--keys=K1,K2] [--write-to-local] [--json]
 //
 // Exit codes:
 //   0 = success
-//   1 = invalid args, Vercel not linked, or pull failed
+//   1 = invalid args, no site recorded nor linked for this folder, or the read failed
 
-import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdtempSync, rmSync } from "node:fs";
-import { spawn } from "node:child_process";
-import { spawnSpec } from "./_spawn.mjs";
-import { dotenvLine } from "./_env-line.mjs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { EXIT } from "./stack/contract.mjs";
+import { ENVIRONMENTS } from "./host/contract.mjs";
+import { openHost, readVars } from "./host/host.mjs";
+import { dotenvLine, SITE_ADDRESSES } from "./_env-line.mjs";
+import { isSystemVar, setApartSystem, systemNotice, systemOf } from "./_env-system.mjs";
 
 // ─── Parse args ────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -47,84 +64,40 @@ for (const arg of args) {
   }
 }
 
-const VALID_TARGETS = ["production", "preview", "development"];
-if (!target || !VALID_TARGETS.includes(target)) {
-  console.error(`--target is required. Valid values: ${VALID_TARGETS.join(", ")}`);
+if (!target || !ENVIRONMENTS.includes(target)) {
+  console.error(`--target is required. Valid values: ${ENVIRONMENTS.join(", ")}`);
   process.exit(1);
 }
 
-// ─── Verify Vercel linked ──────────────────────────────────────────────
-if (!existsSync(".vercel/project.json")) {
+// ─── Read the environment at the host ──────────────────────────────────
+let st;
+let read;
+try {
+  st = await openHost({ projectDir: process.cwd() });
+  read = await readVars(st, target);
+} catch (e) {
   console.error(
-    "Project not linked to Vercel. Call from the project root, or link it first with " +
-      "`vercel link --yes --project <name> --scope <team>` (the scope is the account or team that " +
-      "holds the project: without it, an account with several of them makes the command stop).",
+    e?.code === EXIT.NOT_FOUND
+      ? "This project is not linked to its hosting: no site is recorded in its manifest nor linked in its folder. Call from the project root, or link it first."
+      : `The ${target} variables could not be read: ${e?.message ?? e}${e?.procedure ? ` (procedure: ${e.procedure})` : ""}`,
   );
   process.exit(1);
 }
 
-// ─── Pull env from Vercel ──────────────────────────────────────────────
-const tmpDir = mkdtempSync(join(tmpdir(), "vercel-env-pull-"));
-const tmpFile = join(tmpDir, `.env.${target}`);
-
-function runVercel(args) {
-  return new Promise((resolve) => {
-    // spawnSpec: every argument quoted for the Windows shell (the temporary file's path carries
-    // the user's folder, which may hold a space).
-    const spec = spawnSpec("vercel", args);
-    const proc = spawn(spec.file, spec.args, { stdio: ["ignore", "pipe", "pipe"], shell: spec.shell });
-    let stdout = "";
-    let stderr = "";
-    proc.stdout.on("data", (d) => (stdout += d.toString()));
-    proc.stderr.on("data", (d) => (stderr += d.toString()));
-    proc.on("close", (code) => resolve({ code, stdout, stderr }));
-    proc.on("error", (err) => resolve({ code: 127, stdout, stderr: stderr + err.message }));
-  });
-}
-
-const result = await runVercel(["env", "pull", tmpFile, `--environment=${target}`, "--yes"]);
-if (result.code !== 0) {
-  console.error(`vercel env pull failed (exit ${result.code}):\n${result.stderr.trim() || result.stdout.trim()}`);
-  rmSync(tmpDir, { recursive: true, force: true });
-  process.exit(1);
-}
-
-// ─── Parse the pulled file ─────────────────────────────────────────────
-const raw = readFileSync(tmpFile, "utf8");
-const envs = {};
-for (const line of raw.split("\n")) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith("#")) continue;
-  const idx = trimmed.indexOf("=");
-  if (idx <= 0) continue;
-  const key = trimmed.slice(0, idx).trim();
-  let value = trimmed.slice(idx + 1).trim();
-  // Strip surrounding quotes if present (Vercel CLI sometimes wraps values)
-  if (
-    (value.startsWith('"') && value.endsWith('"')) ||
-    (value.startsWith("'") && value.endsWith("'"))
-  ) {
-    value = value.slice(1, -1);
-  }
-  envs[key] = value;
-}
-
 // ─── Apply key filter, and set apart what the host would not give back ─
-let wanted = envs;
-if (keysFilter && keysFilter.length > 0) {
-  wanted = {};
-  for (const k of keysFilter) {
-    if (k in envs) wanted[k] = envs[k];
-  }
-}
 const filtered = {};
 const unreadable = [];
-// Values no .env line can carry unchanged (every kind of quote mixed with a line break): never
-// written to .env.local, and named in the summary.
-const unwritable = [];
-for (const [k, v] of Object.entries(wanted)) {
-  if (v === "") unreadable.push(k);
-  else filtered[k] = v;
+// The variables the hosting sets itself (its deployment token among them, a real token) are never
+// given back: not in the JSON, not in .env.local, named on the error output (_env-system.mjs).
+const sysOpts = systemOf(st.module.meta);
+const { kept: projectValues, system } = setApartSystem(read.values, sysOpts);
+for (const [k, v] of Object.entries(projectValues)) {
+  if (!keysFilter?.length || keysFilter.includes(k)) filtered[k] = v;
+}
+const leftOut = system.filter((k) => !keysFilter?.length || keysFilter.includes(k));
+if (leftOut.length) console.error(systemNotice(leftOut));
+for (const k of read.unreadable) {
+  if ((!keysFilter?.length || keysFilter.includes(k)) && !isSystemVar(k, sysOpts)) unreadable.push(k);
 }
 
 // ─── Optional merge into .env.local ────────────────────────────────────
@@ -144,6 +117,7 @@ if (writeToLocal) {
   // (_env-line.mjs): a `$` written bare or between double quotes was expanded by Next, and a `\"`
   // kept its backslash. The host's file writes line breaks as `\n` between double quotes. A value
   // no line can carry is not written, and said: the local line, if any, is kept.
+  const unwritable = [];
   const lineOf = (k, v) => {
     try {
       return dotenvLine(k, String(v).replace(/\\n/g, "\n").replace(/\\r/g, "\r"));
@@ -153,22 +127,24 @@ if (writeToLocal) {
     }
   };
 
+  // The site's own addresses stay out (decision 3): the local line, if any, is kept, none is added.
+  const merged = Object.fromEntries(Object.entries(filtered).filter(([k]) => !SITE_ADDRESSES.includes(k)));
+
   // Update lines that match a pulled key, leave others alone
   const updated = lines.map((line) => {
     const idx = line.indexOf("=");
     if (idx <= 0 || line.trimStart().startsWith("#")) return line;
     const key = line.slice(0, idx).trim();
-    if (key in filtered) return lineOf(key, filtered[key]) ?? line;
-    return line;
+    return key in merged ? (lineOf(key, merged[key]) ?? line) : line;
   });
 
   // Append keys that weren't in the existing file
-  const toAppend = Object.entries(filtered).filter(([k]) => !presentKeys.has(k));
+  const toAppend = Object.entries(merged).filter(([k]) => !presentKeys.has(k));
   if (toAppend.length > 0) {
     if (updated.length > 0 && updated[updated.length - 1].trim() !== "") {
       updated.push("");
     }
-    updated.push(`# Pulled from Vercel ${target} on ${new Date().toISOString().slice(0, 10)}`);
+    updated.push(`# Pulled from ${st.displayName} ${target} on ${new Date().toISOString().slice(0, 10)}`);
     for (const [k, v] of toAppend) {
       const written = lineOf(k, v);
       if (written) updated.push(written);
@@ -176,12 +152,15 @@ if (writeToLocal) {
   }
 
   writeFileSync(localPath, updated.join("\n"), "utf8");
+  if (unwritable.length) {
+    console.error(`Not written to .env.local (no .env line carries their value unchanged; the local line, if any, is kept): ${unwritable.sort().join(", ")}`);
+  }
 
   // Make sure .env.local is gitignored
   const gitignorePath = ".gitignore";
   if (existsSync(gitignorePath)) {
     const gi = readFileSync(gitignorePath, "utf8");
-    if (!gi.split("\n").some((l) => l.trim() === ".env.local" || l.trim() === ".env.*.local")) {
+    if (!localIgnored(gi)) {
       writeFileSync(gitignorePath, gi.trimEnd() + "\n.env.local\n", "utf8");
     }
   }
@@ -189,7 +168,9 @@ if (writeToLocal) {
 
 // ─── Output ────────────────────────────────────────────────────────────
 if (asJson) {
-  process.stdout.write(JSON.stringify({ ...filtered, ...Object.fromEntries(unreadable.map((k) => [k, null])) }));
+  const printable = (k) => k.startsWith("NEXT_PUBLIC_") || SITE_ADDRESSES.includes(k);
+  const shown = Object.fromEntries(Object.entries(filtered).map(([k, v]) => [k, printable(k) ? v : null]));
+  process.stdout.write(JSON.stringify({ ...shown, ...Object.fromEntries(unreadable.map((k) => [k, null])) }));
 } else {
   const count = Object.keys(filtered).length;
   if (count === 0 && unreadable.length === 0) {
@@ -203,16 +184,24 @@ if (asJson) {
       console.log(`${unreadable.length} not readable (a secret the host never gives back${writeToLocal ? "; the local value, if any, is kept" : ""}) :`);
       for (const key of unreadable.sort()) console.log(`  - ${key}`);
     }
-    if (unwritable.length) {
-      console.log(`${unwritable.length} not written to .env.local (no .env line carries their value unchanged; the local line, if any, is kept) :`);
-      for (const key of unwritable.sort()) console.log(`  - ${key}`);
-    }
     if (writeToLocal) {
+      const keptLocal = Object.keys(filtered).filter((k) => SITE_ADDRESSES.includes(k)).sort();
+      if (keptLocal.length) {
+        console.log(`${keptLocal.length} left out of .env.local (the site's own address: this machine keeps its development one, so that a trial here never reaches the site online) :`);
+        for (const key of keptLocal) console.log(`  - ${key}`);
+      }
       console.log(`\nMerged into .env.local.`);
     }
   }
 }
 
-// ─── Cleanup ───────────────────────────────────────────────────────────
-rmSync(tmpDir, { recursive: true, force: true });
-process.exit(0);
+/** Whether .env.local is already ignored: git says it (any pattern, any .gitignore of the tree), else
+ *  the patterns of the project's .gitignore that cover it are read (the T3 template writes
+ *  ".env*.local", bench of 08/11/2026: the line was added twice and a step that must change nothing
+ *  left the file modified). */
+function localIgnored(gitignore) {
+  const asked = spawnSync("git", ["check-ignore", "-q", ".env.local"], { encoding: "utf8", windowsHide: true });
+  if (asked.status === 0) return true;
+  if (asked.status === 1) return false;
+  return gitignore.split("\n").map((l) => l.trim()).some((l) => [".env.local", ".env*.local", ".env.*.local", ".env*", ".env.*", "*.local"].includes(l));
+}

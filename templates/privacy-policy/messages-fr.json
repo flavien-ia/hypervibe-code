@@ -12,8 +12,7 @@
       "controller": {
         "title": "1. Responsable du traitement",
         "intro": "Le responsable du traitement des données collectées via ce site est <strong>{project}</strong>.",
-        "contact": "Pour toute question relative à vos données personnelles : <a>{email}</a>.",
-        "placeholder": "Pensez à remplacer cette adresse par votre adresse de contact réelle avant la mise en production."
+        "contact": "Pour toute question relative à vos données personnelles : <a>{email}</a>."
       },
       "collected": {
         "title": "2. Données collectées et finalités",

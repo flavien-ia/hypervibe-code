@@ -1,10 +1,11 @@
-// sql-guard.mjs - The guards every SQL statement goes through.
+// sql-guard.mjs - The guards every SQL statement goes through, whoever the provider is.
 //
-// Destructive SQL is refused unless it was asked for by name. This file is that rule, in ONE
-// place: the command that runs SQL (scripts/neon/run-sql.mjs) and the Bash guardrail
-// (hooks/rules.mjs, rule 6) both read it here. The two used to keep their own expressions and
-// disagreed on a statement that only cites a keyword inside a string literal (outside
-// review, 3.2.5). Nothing in it knows a provider: it reads SQL, it sends nothing.
+// Rule 4 of scripts/db/contract.mjs: destructive SQL is refused unless it was asked for by
+// name. This file is that rule, in ONE place: the command that runs SQL (db/run-sql.mjs) and
+// the Bash guardrail (hooks/rules.mjs, rule 6) both read it here, so the two can no longer
+// disagree on a statement (3.2.5: the guardrail kept its own expressions and
+// refused a keyword inside a string literal). hooks/test-hooks.mjs still replays both. Nothing
+// in it knows a provider: it reads SQL, it sends nothing.
 //
 //   splitStatements(sql)           the statements of a script, split on top-level semicolons
 //   statementsDestructrices(sql)   what a run would destroy: [] when nothing
@@ -122,15 +123,39 @@ function sansCommentaires(stmt) {
   return stmt.replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
 }
 
+/** What a DELETE or an UPDATE found at `debut` reaches of the text: up to the end of its statement, or
+ *  of the parentheses it lives in (a CTE). `propre` is its own text, whatever is between parentheses
+ *  left out: a WHERE that lives only in a subquery bounds that subquery, never the rows it touches. */
+function portee(texte, debut) {
+  let profondeur = 0;
+  let propre = "";
+  let i = debut;
+  for (; i < texte.length; i++) {
+    const c = texte[i];
+    if (c === "(") {
+      if (profondeur === 0) propre += "()";
+      profondeur++;
+    } else if (c === ")") {
+      if (profondeur === 0) break;
+      profondeur--;
+    } else if (profondeur === 0) {
+      if (c === ";") break;
+      propre += c;
+    }
+  }
+  return { propre, entier: texte.slice(debut, i).trim() };
+}
+const sansBorne = ({ propre, entier }) => !/\bWHERE\b/i.test(propre) || WHERE_TOUJOURS_VRAI.test(entier);
+const portees = (texte, motif) => [...texte.matchAll(motif)].map((m) => portee(texte, m.index));
+
 function motifDestructeur(texte) {
   if (DROP_ANYTHING.test(texte)) return /\bALTER\b/i.test(texte) && !/^\s*DROP\b/i.test(texte) ? "ALTER ... DROP" : "DROP";
   if (/\bTRUNCATE\b/i.test(texte)) return "TRUNCATE";
-  const borne = /\bWHERE\b/i.test(texte) && !WHERE_TOUJOURS_VRAI.test(texte.trim());
-  if (/\bDELETE\s+FROM\b/i.test(texte) && !borne) return "DELETE sans WHERE";
+  if (portees(texte, /\bDELETE\s+FROM\b/gi).some(sansBorne)) return "DELETE sans WHERE";
   // An upsert (`ON CONFLICT ... DO UPDATE SET`) rewrites the conflicting row only, and a MERGE
   // (`WHEN MATCHED THEN UPDATE SET`) the matched rows only: neither is an UPDATE of every row.
   const misesAJour = texte.replace(/\b(?:DO|THEN)\s+UPDATE\s+SET\b/gi, " ");
-  if (/\bUPDATE\b[\s\S]*\bSET\b/i.test(misesAJour) && !borne) return "UPDATE sans WHERE";
+  if (portees(misesAJour, /\bUPDATE\b/gi).some((p) => /\bSET\b/i.test(p.propre) && sansBorne(p))) return "UPDATE sans WHERE";
   return null;
 }
 

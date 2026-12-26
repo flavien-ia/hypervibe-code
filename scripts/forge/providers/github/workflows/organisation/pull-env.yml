@@ -1,0 +1,82 @@
+name: Read env vars
+
+# Reads the variables of one environment of the project's site (or the site's production
+# address), for a machine that holds no key of the host: a collaborator's, or the
+# administrator's reading values back. Started by the harness (pull-env-vars.mjs), never by hand.
+#
+# What is read is SEALED for the requester alone: the input `recipient` is a public key the
+# requesting machine made for this read, whose private half never leaves it. The artifact the
+# run uploads holds only that sealed message (kept one day), and the log holds no value. A secret
+# the host never gives back is named, never given (the host's script lists it apart).
+#
+# Required repository secrets (posted by the administrator's harness):
+#   HOST_TOKEN · HOST_SPACE · HOST_SITE
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Environment to read"
+        required: false
+        type: choice
+        options:
+          - preview
+          - production
+          - development
+        default: preview
+      recipient:
+        description: "The requester's one-time public key: what is read is sealed for it"
+        required: true
+      what:
+        description: "What to read"
+        required: false
+        type: choice
+        options:
+          - vars
+          - address
+        default: vars
+      correlation_id:
+        description: "Optional id to let the caller find this run"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    # A run that hangs stops here, not after six hours of the month's shared minutes.
+    timeout-minutes: 15
+    steps:
+      - name: Echo correlation id
+        if: ${{ inputs.correlation_id != '' }}
+        env:
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+        run: echo "correlation_id=$CORRELATION_ID"
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+          # The run's key is not left in the copy: nothing here pushes.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          # No automatic cache: with a package manager declared in package.json, setup-node looks
+          # for it before anything installed it, and the run stops here (trial of 30/09/2026).
+          package-manager-cache: false
+
+      - name: Read, and seal for the requester
+        env:
+          HOST_TOKEN: ${{ secrets.HOST_TOKEN }}
+          HOST_SPACE: ${{ secrets.HOST_SPACE }}
+          HOST_SITE: ${{ secrets.HOST_SITE }}
+        run: node .github/scripts/transport.mjs read-vars --out sealed.json
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sealed
+          path: sealed.json
+          retention-days: 1

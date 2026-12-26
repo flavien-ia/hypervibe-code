@@ -13,7 +13,7 @@ Le critère : le résultat est **pour vous** (ou votre équipe), pas pour votre 
 
 ## Comment ça se passe
 
-1. **Vous décrivez la mission et le rythme.** Si votre phrase contient déjà tout (« briefe-moi chaque matin sur mes concurrents »), Hypervibe ne repose aucune question.
+1. **Vous décrivez la mission et le rythme.** Si votre phrase contient déjà tout (« briefe-moi chaque matin sur mes concurrents »), Hypervibe Code ne repose aucune question.
 
 2. **Le garde-fou** : si ce que vous décrivez sert en réalité votre app (nettoyer la base, écrire à vos clients...), Hypervibe vous arrête honnêtement et vous réoriente : une app ne doit jamais dépendre de votre compte Claude personnel.
 

@@ -1,7 +1,7 @@
 ---
 name: geo
 description: Audit and optimize a Next.js site for AI answer engines (ChatGPT, Claude, Perplexity, Gemini, Copilot). First whether AI robots can read its pages at all (text without JavaScript, firewall, robots.txt), then what makes them citable. Complementary to /seo.
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # GEO - Optimization for AI engines
@@ -19,6 +19,11 @@ You audit the project to optimize it for **AI answer engines** (ChatGPT, Claude,
 **How is this different from classic SEO?** SEO aims to appear in Google's search results (the blue list). GEO (Generative Engine Optimization) aims to be **cited by the AIs** when they answer their users. The signals partly overlap (good titles, clear structure, rich structured data), but GEO has its own: robots of its own to let in or keep out, pages readable without JavaScript, content that can be quoted on its own (figures, dates, sources).
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -132,40 +137,44 @@ The script fetches the page's HTML only, under a browser's name and under each r
 
 A refusal under a robot's name is a strong sign; an acceptance is not a proof: firewalls that recognise robots by their network address can treat the real robot differently from this test. 1a-ii reads the firewall's own setting.
 
+**Say it in the report, every time this test ran**: it sends the robot's name from an ordinary address, while a firewall at the zone's host recognises the real, verified robots by their network addresses. So it can neither confirm nor rule out a block by such a firewall: only the firewall's own settings (1a-ii) say that.
+
 #### 1a-ii - No firewall turns them away without anyone choosing it
 
-Hypervibe puts its domains on Cloudflare, and Cloudflare has been turning AI robots away on its own initiative: since July 2025 a new domain is asked at sign-up whether to let AI crawlers in, with blocking put forward; since 15 September 2026 the setting is **Configure AI bot policies**, one policy per family of robots (Search, Agent, Training). A site can be invisible to ChatGPT or Claude without anyone having chosen it. Read the zone's policies:
+The zone's host can turn AI robots away on its own initiative: the zone host the harness uses by default asks at a new domain's sign-up since July 2025 whether to let AI robots in, with blocking put forward, and since 15 September 2026 keeps one policy per family of robots (Search, Agent, Training). A site can be invisible to ChatGPT or Claude without anyone having chosen it. Read the zone's settings, through the zone's facade:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/geo/cloudflare-ai.mjs" --domain <domain>
+node "${CLAUDE_SKILL_DIR}/../../scripts/dns/dns.mjs" ai-crawlers <domain>
 ```
 
 It only reads. It gives:
 
-- `proxied`: whether the site's records pass through Cloudflare. **The policies only act on the traffic Cloudflare carries.** A record that is "DNS only" (the usual case for a site hosted on Vercel) sends visitors straight to the host: then none of these settings touches the site (`appliesToSite: false`).
-- `policies`: the family policies (`search`, `agent`, `training`: `disabled` lets them in, `block`, `only_on_ad_pages`, and for training `disallow`, a robots.txt rule), the older "Block AI bots" switch (`legacy`, being retired), and whether Cloudflare adds its own rules to the robots.txt it serves (`preferenceSync`, `managedRobotsTxt`).
-- `findings`: what they mean. One matters more than the others: since 15 September 2026, **a Block on the Search family also stops Google's, Bing's and Apple's search robots**: the site then leaves those search engines too.
-- `readable: false` when the key lacks the right to read them (Zone · Bot Management · Read, which keys made before this version do not have): then `procedure` says where to look in the dashboard. Give it to the user, and read the answer with them.
+- `proxied`: for each of the site's names, whether its traffic passes through the zone's host. **The policies only act on the traffic the zone's host carries** (`carried`): a name that is "DNS only" (the usual case when another host serves the site) sends visitors straight to that host, and then none of these settings touches the site.
+- `policies`: the family policies (`search`, `agent`, `training`: `disabled` lets them in, `block`, `only_on_ad_pages`, and for training `disallow`, a robots.txt rule), the older switch (`legacy`, being retired), and whether the zone's host adds its own rules to the robots.txt it serves (`preferenceSync`, `managedRobotsTxt`).
+- `findings`: what they mean. The older switch (`legacy`) is an alert only on a zone without policies by family: where Search, Agent or Training is set, the zone host's API may still answer the old value while those policies replace it, and the finding is `info` (say it as information, never as a block). One matters more than the others: since 15 September 2026, **a Block on the Search family also stops Google's, Bing's and Apple's search robots**: the site then leaves those search engines too.
+- `readable: false` when the key lacks the right to read them: then `procedure` says where to look in the zone host's dashboard. Give it to the user, and read the answer with them.
+- **Exit 6** (not supported): the project's stack has no zone host of that kind. On a stack that keeps the domain's zone at its registrar, nothing stands between the robots and the site: say it in one line ("no firewall sits in front of your site: what AI robots may read is what your own `robots.txt` says") and go on to the next check. Never an error, never a reason to stop.
 
-Exit codes: 0 read, 3 the vault is locked (open it, retry), 4 no Cloudflare key (`/start`), 1 anything else (its words in `error`).
+Exit codes: 0 read, 2 or 3 the vault is locked (open it, retry), 4 no zone serves the domain (connect it with `/add-domain` first), 6 the zone's host keeps no such setting, or the harness cannot read it (its `procedure`, when it gives one), 7 no key for the zone's host (`/start-hypervibe-code`), 1 anything else (its words in `error`).
 
-- A family that cites (Search, Agent) blocked on proxied records, while the person wants to be cited: ❌ (fix in Step 3b).
-- Blocked, but the records are DNS only: ✅, and say that the day they pass through Cloudflare, the policies will apply.
+- A family that cites (Search, Agent) blocked on names the zone's host carries, while the person wants to be cited: ❌ (fix in Step 3b).
+- Blocked, but the names are DNS only (`carried: false`): ✅, and say that the day they pass through the zone's host, the policies will apply.
 - Nothing blocked, or only Training: ✅.
 
-**The hosting's firewall too.** On Vercel, the firewall has an **AI Bots Managed Ruleset**, off by default (Allow), which a project can set to Log or Deny, for all AI robots or per category: a Deny there turns AI robots away whatever Cloudflare says. Read it yourself, from the project's folder:
+**The site host's firewall too.** Some hosts keep a managed rule against AI robots, off by default. When the site's host has one, its setup sheet says where (`node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements` gives the sheet, `setup`, and its section on AI robots). A Deny there turns AI robots away whatever the zone's host says. Read it yourself, from the project's folder:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/geo/vercel-firewall.mjs" --project-dir .
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" ai-crawlers --project-dir .
 ```
 
-It only reads (one reading of the project's published firewall configuration, through the Vercel CLI's login). It gives `turnsAway` (true when the ruleset, or one of its categories, is active with Deny or Challenge on an enabled firewall), the settings found (`aiBots`), and `findings`, what they mean. `configured: false` is a firewall never touched: the ruleset is at its default, nothing is turned away.
+It only reads (one reading of the site's published firewall configuration). It gives `turnsAway` (true when the rule, or one of its categories, is active and refuses AI robots on an enabled firewall), the settings found (`settings`), and `findings`, what they mean. `configured: false` is a firewall never touched: the rule is at its default, nothing is turned away.
 
 - `turnsAway: true`, while the person wants to be cited: ❌ (fix in Step 3b).
-- `turnsAway: false`: ✅ (Log only records).
-- `readable: false` (exit 3: the folder is not linked to a Vercel project, the Vercel CLI is too old for `vercel api`, not logged in, or the reading was refused): the `reason` says why, and `procedure` says where to look in the dashboard. Give it to the user and read the answer with them, as before.
+- `turnsAway: false`: ✅ (a rule that only records blocks nothing).
+- **Exit 6** (not supported): the site's host keeps no such rule, or the harness cannot read it: say it in one line and go on. Never an error.
+- Any other failure (the vault is closed: open it and retry; the project has no site at the host yet; the host refused): the reading says why. Then ask the user to look in the host's dashboard, where the setup sheet's section on AI robots says, and read the answer with them, as before.
 
-Never change it from here: the person decides in the dashboard (Step 3b).
+Never change it from here: the person decides in the host's dashboard (Step 3b).
 
 **Google's own setting.** Since 31 August 2026, Search Console has a setting that excludes a whole site from AI Overviews and AI Mode (Settings, then Search generative AI). If the site is connected to Search Console, ask whether it was changed: Include is the default.
 
@@ -250,7 +259,8 @@ Present the structured report, **the readability of the pages by AI robots first
 >
 > ### Can AI robots read your site?
 > - Text without JavaScript: ❌ your services page draws its text in the browser: AI robots see it empty
-> - Firewall: ✅ AI robots are not blocked (or: ❌ blocked at Cloudflare since the domain was created)
+> - Firewall: ✅ AI robots are not blocked (or: ❌ blocked at the zone's host since the domain was created)
+> - Note: reading the pages under a robot's name comes from an ordinary address; a firewall that recognises the real robots by their addresses may treat them differently, so only the firewall's settings above confirm or rule out a block
 > - robots.txt: ⚠️ no explicit choice for AI robots; one retired name still listed
 >
 > ### Content structure for AI extraction
@@ -300,7 +310,7 @@ For each page found `empty-without-javascript`: find what draws its text in the 
 
 ### 3b - The firewall
 
-If a family that cites is blocked at Cloudflare on records it carries, and the person wants to be cited by AIs: show where to change it (the `procedure` of the script's output: Configure AI bot policies, then Allow on Search and on Agent), and what it changes. **Never change it without the person's explicit word**, and never from here: the dashboard is the place, the person decides there. To keep training robots out while letting the answer engines in, the finer tool is robots.txt (3c), or on Cloudflare the Training policy "Disallow AI Training", which writes a robots.txt rule instead of blocking at the door. On Vercel, a Deny on the AI Bots Ruleset is set back to Allow the same way, by the person.
+If a family that cites is blocked at the zone's host on names it carries, and the person wants to be cited by AIs: show where to change it (the `procedure` of the facade's answer), and what it changes. **Never change it without the person's explicit word**, and never from here: the dashboard is the place, the person decides there. To keep training robots out while letting the answer engines in, the finer tool is robots.txt (3c), or the zone host's own training policy when it writes a robots.txt rule instead of blocking at the door. A Deny in the site host's own rule against AI robots is set back the same way, by the person, where its setup sheet says.
 
 ### 3c - robots.txt: the policy for AI robots
 

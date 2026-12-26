@@ -17,7 +17,7 @@ export const PROJECT_BLOCK = {
   close: "<!-- /hypervibe:project-rules -->",
   heading: "### Règles Hypervibe (projet)",
   intro:
-    "Bloc tenu par le plugin Hypervibe : ces règles valent pour ce projet (Next.js, Neon, déploiement). Une règle que vous éditez devient la vôtre et n'est plus touchée.",
+    "Bloc tenu par le plugin Hypervibe : ces règles valent pour ce projet (Next.js, base de données, déploiement). Une règle que vous éditez devient la vôtre et n'est plus touchée.",
   // Where to drop the block when the file exists but has no block yet.
   anchor: "## Conventions",
 };

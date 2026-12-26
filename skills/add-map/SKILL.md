@@ -2,7 +2,7 @@
 name: add-map
 description: Add an interactive vector map to a Next.js project using MapLibre GL JS + OpenFreeMap (free, no API key, no cookies, EU servers). Supports single pin, multi-pin, route, or full map-first layouts. Can be called by /bootstrap or standalone.
 argument-hint: "[brief description of what the map will display]"
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Map - MapLibre GL JS + OpenFreeMap
@@ -21,6 +21,11 @@ Add an interactive vector map to the current Next.js project. Default stack:
 Can be called by `/bootstrap` or standalone. The deterministic scaffolding is delegated to `scripts/setup-map.mjs` - the skill only handles discovery + page-specific wiring.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -121,10 +126,8 @@ Ask for the **full list** at once:
 > `Point name | address OR lat,lng | optional description`
 >
 > Example:
-> ```
-> Lyon Part-Dieu | 1 rue de la République, 69003 Lyon | Main office, open 9am-6pm
-> Paris Châtelet | 48.8606, 2.3478
-> ```
+> `Lyon Part-Dieu | 1 rue de la République, 69003 Lyon | Main office, open 9am-6pm`
+> `Paris Châtelet | 48.8606, 2.3478`
 
 Parse the list. For each line that is an address, geocode it via Nominatim **with a `sleep 1` between each call** (fair-use).
 
@@ -135,7 +138,7 @@ This is more open-ended - the app will be centered on the map. Ask the user:
 - Whether the markers come from an existing DB (and if so, which table)
 - The desired filters / categories
 
-If the app is going to read the markers from Neon, check that `/add-db` is installed (check for a real `DATABASE_URL`, not a placeholder). Otherwise -> offer to run `/add-db` first.
+If the app is going to read the markers from the database, check that `/add-db` is installed (check for a real `DATABASE_URL`, not a placeholder). Otherwise -> offer to run `/add-db` first.
 
 ---
 
@@ -169,7 +172,7 @@ If the script fails (non-zero exit): read the error message, fix it, retry. Typi
 **The web worker** (the part that breaks silently): MapLibre v6 decodes tiles in a web worker and, behind a bundler, must be told where that file lives. Under Next.js (Turbopack in dev as well as the webpack build), the address it guesses on its own is the page itself, so the worker dies at startup. **Symptom**: the map shows its background and relief but no streets, no labels and no GeoJSON layer, `onLoad` never fires (so `fitToMarkers` never frames the points), and the console says nothing explicit. The wiring written by the script:
 
 - `src/components/site/maplibre-worker.ts` calls `setWorkerUrl("/maplibre/maplibre-gl-worker.mjs")`. **Any other component that renders a map must start with `import "~/components/site/maplibre-worker";`**: MapLibre starts its workers once per page, with the address known at that moment.
-- `scripts/copy-maplibre-worker.mjs` copies `maplibre-gl-worker.mjs` and its sibling `maplibre-gl-shared.mjs` from `node_modules` into `public/maplibre/` (both files: the worker imports the sibling by relative path). It runs from the `predev`, `prebuild` and `prepreview` hooks, so it always matches the installed version, on Vercel too (`pnpm run build` runs `prebuild`). A new script that starts Next (e.g. `build:staging`) needs its own `pre` hook.
+- `scripts/copy-maplibre-worker.mjs` copies `maplibre-gl-worker.mjs` and its sibling `maplibre-gl-shared.mjs` from `node_modules` into `public/maplibre/` (both files: the worker imports the sibling by relative path). It runs from the `predev`, `prebuild` and `prepreview` hooks, so it always matches the installed version, wherever the site is built too (`pnpm run build` runs `prebuild`). A new script that starts Next (e.g. `build:staging`) needs its own `pre` hook.
 - `/public/maplibre/` is ignored by git (regenerated at every start).
 
 What does NOT work, do not retry it: the bundler pattern `new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url)` (under Next.js neither Turbopack nor webpack emits the shared sibling next to the worker, per the MapLibre installation docs, Turbopack tab), and a `postinstall` hook (skipped when an install has nothing to do). Also: v6 is ESM-only, so write named imports (`import { setWorkerUrl } from "maplibre-gl"`) or `import * as maplibregl`, never a default import. CSP: the worker is same-origin, `worker-src 'self'` is enough.
@@ -253,7 +256,7 @@ export const locations = createTable("location", {
 });
 ```
 
-3. Push schema: first `cd <WEB_DIR> && node "${CLAUDE_SKILL_DIR}/../../scripts/neon/schema-drift.mjs"` (read-only). Exit `0`: `npx drizzle-kit push --force`. Exit `4`: `npx drizzle-kit push` after telling the user what changes. Exit `3`: stop, the push would delete data the schema does not declare; show the list and follow choice 1 of `/add-db`'s menu.
+3. Push schema: first `cd <WEB_DIR> && node "${CLAUDE_SKILL_DIR}/../../scripts/db/schema-drift.mjs"` (read-only). Exit `0`: `npx drizzle-kit push --force`. Exit `4`: `npx drizzle-kit push` after telling the user what changes. Exit `3`: stop, the push would delete data the schema does not declare; show the list and follow choice 1 of `/add-db`'s menu.
 4. Create a tRPC procedure `locations.listActive` (public if the map is on a public page).
 5. (Optional) admin UI: page `/admin/locations` with basic CRUD. **Out of scope for v1** - offer the user to build it later in a follow-up "add me an admin to manage the locations".
 
@@ -361,7 +364,7 @@ export default function HomePage() {
 
 **Variants - the `sidebar` slot accepts anything**:
 
-- **Map + navigable list** (a local guide, for instance): `sidebar={<FilterListPanel items={…} />}` - a client component with filters + item cards + selection synced with the map pins (via props/state lifted up).
+- **Map + navigable list** (shop finder case): `sidebar={<FilterListPanel items={…} />}` - a client component with filters + item cards + selection synced with the map pins (via props/state lifted up).
 - **Map + filters only (no list)**: `sidebar={<FilterBar />}` - just chips/dropdowns that filter the markers, no list. Narrow sidebar, maybe `sidebarWidth={280}`.
 - **Map + search panel**: `sidebar={<SearchPanel onPick={…} />}` - an address search input + results as a list.
 - **Map + timeline**: `sidebar={<TimelineSlider years={…} />}` - a slider that filters by year/era. Often you will prefer to put the slider in `position: absolute` over the map rather than in the sidebar - in that case, do NOT include a sidebar and place the overlay directly in the map column (see below).
@@ -431,32 +434,32 @@ small open source project - stated plainly rather than glossed over.
 
 Invoke `_update-claude-md`:
 
-- `stack`: `- **Cartes** : MapLibre GL JS + OpenFreeMap (tile provider). Composant : \`src/components/site/map.tsx\` (client) wrapped by \`map-loader.tsx\` (SSR-safe).`
-- `custom` (heading "## Cartes - MapLibre + OpenFreeMap"):
+- `stack`: `- **Maps**: MapLibre GL JS + OpenFreeMap (tile provider). Component: \`src/components/site/map.tsx\` (client) wrapped by \`map-loader.tsx\` (SSR-safe).`
+- `custom` (heading "## Maps - MapLibre + OpenFreeMap"):
   ```
-  La carte est rendue par <MapLoader /> (dynamic import, ssr: false). Le composant
-  underlying touche `window` donc ne peut pas être SSR.
+  The map is rendered by <MapLoader /> (dynamic import, ssr: false): the underlying
+  component touches `window`, so it cannot be rendered on the server.
 
-  **Tile provider** : OpenFreeMap (gratuit, sans clé API, sans cookie, infra EU,
-  funding par dons - pas de SLA). Si jamais le service tombe, le swap se fait
-  en 1 ligne dans `src/components/site/map.tsx` (constante `TILE_STYLE_URL` en
-  haut du fichier - fallbacks documentés dans le commentaire) :
-    • MapTiler         - 100K loads/mois gratuit, signup requis
-    • Stadia Maps      - 200K loads/mois gratuit en dev, signup requis
-    • PMTiles self-host - ~$3/mois sur Cloudflare R2
-  Aucun refacto code requis pour le swap, juste l'URL.
+  **Tile provider**: OpenFreeMap (free, no API key, no cookie, EU servers, funded
+  by donations - no SLA). If the service ever goes down, the swap is one line in
+  `src/components/site/map.tsx` (the `TILE_STYLE_URL` constant at the top of the
+  file - fallbacks documented in its comment):
+    • MapTiler          - 100K loads/month free, sign-up required
+    • Stadia Maps       - 200K loads/month free in development, sign-up required
+    • PMTiles self-host - a few euros a month on the project's file storage
+  No code refactor needed for the swap, just the URL.
 
-  **SEO + a11y** : chaque page qui rend une carte DOIT avoir un `<noscript>`
-  avec la liste textuelle des markers + lien `google.com/maps/search/?api=1&query=lat,lng`
-  pour que Google et les screen readers aient le contenu.
+  **SEO + a11y**: every page that renders a map MUST have a `<noscript>` with the
+  text list of the markers + a link `google.com/maps/search/?api=1&query=lat,lng`,
+  so that Google and screen readers get the content.
 
-  **Worker MapLibre (v6)** : `public/maplibre/` est recopié depuis node_modules
-  par `scripts/copy-maplibre-worker.mjs` (hooks predev, prebuild, prepreview)
-  et ignoré par git. Toute nouvelle carte commence par
-  `import "~/components/site/maplibre-worker";`, sinon elle s'affiche sans
-  données. Tout nouveau script qui lance Next (ex. `build:staging`) reçoit son
-  propre hook `pre`. Ne jamais redescendre maplibre-gl sous 6.4.1 (faille XSS)
-  ni react-map-gl sous 8.1.2 (plantage à chaque mouvement de caméra).
+  **MapLibre worker (v6)**: `public/maplibre/` is copied from node_modules by
+  `scripts/copy-maplibre-worker.mjs` (predev, prebuild, prepreview hooks) and
+  ignored by git. Every new map starts with
+  `import "~/components/site/maplibre-worker";`, or it shows without its data.
+  Every new script that starts Next (e.g. `build:staging`) gets its own `pre`
+  hook. Never take maplibre-gl below 6.4.1 (XSS flaw) nor react-map-gl below
+  8.1.2 (crash on every camera move).
   ```
 
 ---

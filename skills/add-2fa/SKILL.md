@@ -1,14 +1,14 @@
 ---
 name: add-2fa
-description: Add two-factor authentication (2FA TOTP) to an existing T3 project's login. Orchestrator - asks which authenticator app the user wants, detects whether the project uses admin auth (single fixed login) or user accounts, and delegates to the right setup. Admin mode - 2FA is mandatory for the single admin, secret + backup codes stored in the Bitwarden vault. User mode - 2FA is optional per user, each user enables it from their account page, secrets + backup codes stored per-user in the database. Requires the project to already have hypervibe auth (`/add-auth`).
+description: Add two-factor authentication (2FA TOTP) to an existing T3 project's login. Orchestrator - asks which authenticator app the user wants, detects whether the project uses admin auth (single fixed login) or user accounts, and delegates to the right setup. Admin mode - 2FA is mandatory for the single admin, secret + backup codes stored in the vault. User mode - 2FA is optional per user, each user enables it from their account page, secrets + backup codes stored per-user in the database. Requires the project to already have hypervibe auth (`/add-auth`).
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add 2FA - Orchestrator
 
 Adds **two-factor authentication** (TOTP code from an authenticator app) to the project's login. This skill is an **orchestrator**: it asks which app to use, detects the auth mode, and delegates to the right sub-skill (hidden, prefixed with `_`):
-- **Admin mode** (single login) → `_setup-2fa-admin`: 2FA mandatory, secret + codes in the **Bitwarden vault**.
+- **Admin mode** (single login) → `_setup-2fa-admin`: 2FA mandatory, secret + codes in the **vault**.
 - **User mode** (accounts) → `_setup-2fa-users`: 2FA **optional per user** (each one enables it from their account), secrets + codes **in the database** per user.
 
 ## Communication
@@ -18,6 +18,11 @@ Adds **two-factor authentication** (TOTP code from an authenticator app) to the 
 - Show progress as a short natural-language checklist (in-progress and done states).
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0 - Detect the project
 

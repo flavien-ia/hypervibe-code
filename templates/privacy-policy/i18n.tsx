@@ -4,13 +4,18 @@ import { SUBPROCESSORS, type Subprocessor } from "~/lib/subprocessors";
 export async function generateMetadata() {
   const t = await getTranslations("privacy");
   return {
-    title: `${t("metaTitle")} | {{PROJECT_NAME}}`,
+    // Whole (absolute): a layout's title template must not add the site's name a second time.
+    title: { absolute: `${t("metaTitle")} | {{PROJECT_NAME}}` },
     description: t("metaDescription"),
   };
 }
 
 const LAST_UPDATED = "{{LAST_UPDATED}}";
-const CONTACT_EMAIL = "contact@example.com";
+// Who answers for the data of this site, and where to write to them about it. /bootstrap fills
+// both at its "Legal pages" step with what you gave it; while the address is the example one,
+// /rgpd-audit says so. The only two values of this page to write by hand.
+const CONTROLLER = "{{CONTROLLER}}";
+const CONTACT_EMAIL = "{{CONTACT_EMAIL}}";
 
 /**
  * Return the localized value of a subprocessor field. Falls back to the root
@@ -50,7 +55,7 @@ export default async function PrivacyPolicyPage() {
           <p>
             {t.rich("sections.controller.intro", {
               strong: (chunks) => <strong>{chunks}</strong>,
-              project: "{{PROJECT_NAME}}",
+              project: CONTROLLER,
             })}
           </p>
           <p>
@@ -62,9 +67,6 @@ export default async function PrivacyPolicyPage() {
               ),
               email: CONTACT_EMAIL,
             })}
-          </p>
-          <p className="text-sm text-muted-foreground">
-            {t("sections.controller.placeholder")}
           </p>
         </Section>
 
@@ -97,8 +99,8 @@ export default async function PrivacyPolicyPage() {
                   <span
                     className={
                       sp.isEUResident
-                        ? "rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-900 dark:bg-green-900/30 dark:text-green-200"
-                        : "rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/30 dark:text-amber-200"
+                        ? "rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary"
+                        : "rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-foreground"
                     }
                   >
                     {sp.isEUResident

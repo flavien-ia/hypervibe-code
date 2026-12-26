@@ -11,9 +11,14 @@ compatibility: "Claude Code (CLI or desktop app). Cloud routines need Claude Cod
 - Plain, non-technical language. A routine is "a mission your own Claude runs for you on a schedule" - never "a scheduled cloud agent job".
 - Show progress as a short natural-language checklist.
 
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
+
 ## What this skill is
 
-A thin, user-invocable front for the routine engine (**`_create-routine`**), so that the two shapes a user can name for themselves have a clean direct entry: `/add-cron` (scheduled app task) and `/add-routine` (personal recurring AI mission). The other two, an event-triggered in-app pipeline and an autonomous product agent, are chosen by `/add-automation`, which remains the orchestrator.
+A thin, user-invocable front for the routine engine (**`_create-routine`**), so that the two shapes a user can name for themselves have a clean direct entry: `/add-cron` (scheduled app task) and `/add-routine` (personal recurring AI mission). What starts on an event, and any need whose shape is unclear, goes to `/add-automation`.
 
 ## Step 1 - Gather the mission (light discovery)
 
@@ -42,4 +47,4 @@ Relay the engine's result:
 > ✅ Your routine **<id>** is active: <mission in 1 sentence>, <schedule in plain words>, next run <date/time>.
 > To manage it, just tell me: *"pause my routine"*, *"change the schedule"*, *"show me its last run"*, *"delete it"*.
 
-If the routine touches a Hypervibe project (e.g. "analyze MY PROJECT's errors weekly"), also invoke `_update-claude-md` on that project with the `## Routines (opérateur)` section, same format as `/add-automation` Branch D.
+If the routine touches a Hypervibe project (e.g. "analyze MY PROJECT's errors weekly"), also invoke `_update-claude-md` on that project with the `## Routines (opérateur)` section, same format as in `/add-automation`.

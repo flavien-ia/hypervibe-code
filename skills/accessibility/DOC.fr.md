@@ -1,6 +1,6 @@
 # /accessibility
 
-Audite l'accessibilité de votre app et corrige les problèmes que vous validez. Hypervibe lit votre code, mesure vos pages en ligne et explique chaque problème en mots simples : ce que c’est, et qui il exclut (les personnes qui voient, entendent, bougent ou lisent autrement).
+Audite l'accessibilité de votre app et corrige les problèmes que vous validez. Hypervibe Code lit votre code, mesure vos pages en ligne et explique chaque problème en mots simples : ce que c’est, et qui il exclut (les personnes qui voient, entendent, bougent ou lisent autrement).
 
 ## Quand l’utiliser
 

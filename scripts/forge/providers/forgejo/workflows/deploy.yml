@@ -1,0 +1,54 @@
+name: Deploy to production
+
+# On push to the default branch: deploy the site to production at its host, through the host's own
+# script (.forgejo/scripts/host-ci.mjs, shipped by the project's host module: it knows that host's
+# ways). The host never deploys the repository by itself: this is the only way to production,
+# whoever pushes. Changing host changes that script, never this workflow.
+#
+# Required repository secrets (set by the harness, never by hand in this file):
+#   HOST_TOKEN   a key limited to THIS site at its host (never the owner's own key)
+#   HOST_SPACE   the site's space at its host
+#   HOST_SITE    the site's identifier
+#
+# Whoever may push to the default branch publishes: to require a review first, protect it in the
+# repository's settings (Branches). Paused while the repository's variable {{PAUSED}} is 1.
+
+on:
+  push:
+    # The repository's default branch, read at the forge when the harness wrote this file.
+    branches: [{{DEFAULT_BRANCH}}]
+  workflow_dispatch:
+
+# A single deployment at a time.
+concurrency:
+  group: deploy-${{ forgejo.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ vars.{{PAUSED}} != '1' }}
+    # The label of a runner registered on the instance (forgejo-runner's own).
+    runs-on: {{RUNS_ON}}
+    # A run that hangs stops here, not hours later on the instance's runner.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The run's key is not left in the copy: nothing here pushes, and the host's tool runs in it.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          # No automatic cache: with a package manager declared in package.json, setup-node looks
+          # for it before anything installed it, and the run stops there.
+          package-manager-cache: false
+
+      - name: Deploy to production
+        env:
+          HOST_TOKEN: ${{ secrets.HOST_TOKEN }}
+          HOST_SPACE: ${{ secrets.HOST_SPACE }}
+          HOST_SITE: ${{ secrets.HOST_SITE }}
+        run: |
+          echo "Deploying commit $FORGEJO_SHA (branch $FORGEJO_REF_NAME), pushed by $FORGEJO_ACTOR"
+          node .forgejo/scripts/host-ci.mjs deploy --environment production

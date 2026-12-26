@@ -1,0 +1,44 @@
+name: Preview
+
+# On push to any branch EXCEPT the default one: deploy a PREVIEW of the site at its host, through the
+# host's own script (.forgejo/scripts/host-ci.mjs, shipped by the project's host module). A preview
+# reads the host's preview variables, never production's.
+#
+# Required repository secrets (set by the harness): HOST_TOKEN, HOST_SPACE, HOST_SITE, as in
+# deploy.yml (a key limited to this site). Paused while the repository's variable {{PAUSED}} is 1.
+
+on:
+  push:
+    branches-ignore: [{{DEFAULT_BRANCH}}]
+  workflow_dispatch:
+
+# One preview at a time per branch; a newer push cancels the older run.
+concurrency:
+  group: preview-${{ forgejo.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    if: ${{ vars.{{PAUSED}} != '1' }}
+    runs-on: {{RUNS_ON}}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          # No automatic cache: with a package manager declared in package.json, setup-node looks
+          # for it before anything installed it, and the run stops there.
+          package-manager-cache: false
+
+      - name: Deploy a preview
+        env:
+          HOST_TOKEN: ${{ secrets.HOST_TOKEN }}
+          HOST_SPACE: ${{ secrets.HOST_SPACE }}
+          HOST_SITE: ${{ secrets.HOST_SITE }}
+        run: |
+          echo "Preview of branch $FORGEJO_REF_NAME (commit $FORGEJO_SHA), pushed by $FORGEJO_ACTOR"
+          node .forgejo/scripts/host-ci.mjs deploy --environment preview

@@ -10,7 +10,7 @@ Enables **GitHub login** on your app. Your users can sign in with a one-click "C
 
 ## How it works
 
-1. **Check**: Hypervibe verifies that NextAuth in users mode is already in place. If not, it redirects you to `/add-auth`.
+1. **Check**: Hypervibe Code verifies that NextAuth in users mode is already in place. If not, it redirects you to `/add-auth`.
 
 2. **Creating an OAuth App on GitHub**: Hypervibe guides you through GitHub's developer settings (github.com/settings/developers → OAuth Apps → New OAuth App).
 
@@ -32,7 +32,7 @@ Enables **GitHub login** on your app. Your users can sign in with a one-click "C
 ## Prerequisites
 
 - `/add-auth` must have been run in **users mode** (admin mode is not compatible with OAuth).
-- A GitHub account (free, you necessarily have one since your code is already stored there).
+- A GitHub account (free; you already have one if your code is kept at GitHub, the default forge).
 
 ## Tips
 

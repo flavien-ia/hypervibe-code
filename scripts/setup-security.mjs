@@ -12,7 +12,7 @@
 //      header if a previous version of this script added it. Also injects
 //      images.remotePatterns for the placeholder hosts (picsum.photos, fastly.picsum.photos,
 //      images.unsplash.com) when the config has no `images` key: without it, next/image answers
-//      400 for every placeholder image the project rules prescribe. An existing `images` key is
+//      400 for every placeholder (rule image-placeholders-picsum). An existing `images` key is
 //      never touched.
 //   2. Wraps the `[TRPC]` timing console.log in src/server/api/trpc.ts with
 //      `if (t._config.isDev)` so timing info doesn't leak in production logs.
@@ -21,7 +21,7 @@
 //      import) so other skills can use it for public routes that accept user input.
 //      Its error message is written in English - the calling skill translates it to
 //      the project's language afterwards.
-//   5. Writes the site's Content-Security-Policy (scripts/csp.mjs): a base that is
+//   5. Writes the site's Content-Security-Policy (scripts/host/csp.mjs): a base that is
 //      enforced and blocks nothing a site loads (frame-ancestors, base-uri, object-src,
 //      form-action), and a script policy that is only REPORTED (Report-Only), to which each
 //      building block adds its domains when it installs. Merged into the existing headers(),
@@ -30,7 +30,8 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { applyCsp } from "./csp.mjs";
+import { applyCsp } from "./host/csp.mjs";
+import { ensureClientIp, hostClientAddress } from "./_client-ip.mjs";
 
 const actions = [];
 
@@ -127,7 +128,13 @@ function patchNextConfig() {
     return [{ source: "/(.*)", headers: securityHeaders }];
   },`);
 
-  content = content.replace(objRe, `${SECURITY_HEADERS_BLOCK}\n$1\n${keys.join("\n")}`);
+  // The array goes ABOVE the comment that types the config (`/** @type {import("next").NextConfig} */`),
+  // never between the two: the comment types the declaration right under it, and with the array in
+  // between it typed the array, leaving the config untyped (seen on 2026-11-12).
+  const at = content.indexOf(m[0]);
+  const typed = /\/\*\*(?:(?!\*\/)[\s\S])*\*\/[ \t]*\r?\n[ \t]*$/.exec(content.slice(0, at));
+  const start = typed ? at - typed[0].length : at;
+  content = `${content.slice(0, start)}${SECURITY_HEADERS_BLOCK}\n${content.slice(start, at)}${m[0]}\n${keys.join("\n")}${content.slice(at + m[0].length)}`;
   writeFileSync(file, content);
   actions.push(`✓ ${file}: injected securityHeaders + headers() into the existing config`);
 }
@@ -186,10 +193,13 @@ function patchTrpcFile() {
       }
     }
 
-    // Add the checkRateLimit import
-    if (!content.includes(`from "~/lib/rate-limit"`)) {
+    // Add the checkRateLimit import, and the visitor's address beside it (each when it is missing)
+    for (const [from, insertion] of [
+      [`from "~/lib/rate-limit"`, `import { checkRateLimit } from "~/lib/rate-limit";\n`],
+      [`from "~/lib/client-ip"`, `import { addressKey } from "~/lib/client-ip";\n`],
+    ]) {
+      if (content.includes(from)) continue;
       const lastImportMatch = content.match(/^(?:import[^;]+;[\r\n]*)+/);
-      const insertion = `import { checkRateLimit } from "~/lib/rate-limit";\n`;
       if (lastImportMatch) {
         content = content.replace(lastImportMatch[0], lastImportMatch[0] + insertion);
       } else {
@@ -202,12 +212,9 @@ function patchTrpcFile() {
     // to the project's language right after running this script.
     const procedureBlock = `
 export const rateLimitedProcedure = publicProcedure.use(async ({ ctx, next }) => {
-  // A request that carries no address falls in one of twenty counts drawn at random: no single
-  // count of five closes the door on everyone (the old "unknown" did), and a flood still meets a
-  // ceiling, twenty times wider.
-  const forwarded = ctx.headers?.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-  const ip = forwarded === "" ? null : forwarded;
-  const { allowed, retryAfterMs } = checkRateLimit(ip ?? \`no-address:\${Math.floor(Math.random() * 20)}\`);
+  // One count per visitor address, read where this project's host gives it (~/lib/client-ip):
+  // never the first value of a header the visitor can write.
+  const { allowed, retryAfterMs } = checkRateLimit(addressKey(ctx.headers));
   if (!allowed) {
     throw new TRPCError({
       code: "TOO_MANY_REQUESTS",
@@ -288,10 +295,19 @@ function patchCsp() {
   else actions.push(`⚠️  CSP_REVIEW: ${r.reason}`);
 }
 
+// ─── 4. src/lib/client-ip.ts ───────────────────────────────────────────
+// The visitor's address, read where the project's host gives it: what its module declares, written
+// into the project's own file, which every count per address reads (scripts/_client-ip.mjs).
+async function writeClientIpFile() {
+  const made = ensureClientIp(".", { clientAddress: await hostClientAddress(process.cwd()) });
+  actions.push(made === "kept" ? "✓ src/lib/client-ip.ts: edited by hand, left as it is" : `✓ src/lib/client-ip.ts: ${made}`);
+}
+
 // ─── Run ───────────────────────────────────────────────────────────────
 patchNextConfig();
 patchCsp();
 writeRateLimitFile();
+await writeClientIpFile();
 patchTrpcFile();
 
 console.log("");

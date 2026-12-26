@@ -1,7 +1,7 @@
 ---
 name: _get-secret
-description: Internal pattern for reading a secret from the user's Bitwarden vault inside any skill. Defines the canonical Bash idiom (read into a shell variable, never print) plus the auto-unlock orchestration (if the vault is locked or the 12h session expired, open the unlock window, then retry). Referenced by every skill that consumes a global key from the vault (Cloudflare, Neon, Hostinger, Resend/Brevo, registrar tokens, Anthropic). Not meant to be invoked directly by users.
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+description: Internal pattern for reading a secret from the user's vault inside any skill. Defines the canonical Bash idiom (read into a shell variable, never print) plus the auto-unlock orchestration (if the vault is locked or its session expired, open the unlock window, then retry). Referenced by every skill that consumes a global key from the vault (the zone host, the database provider, a registrar, the email sender, Anthropic). Not meant to be invoked directly by users.
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # _get-secret - read a secret from the vault (internal pattern)
@@ -12,7 +12,7 @@ compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; 
 - When generating user-facing content for the scaffolded project (UI labels, emails, copy), write it in the user's language too.
 - Show progress as a short natural-language checklist (in-progress and done states).
 
-Any skill that needs a **global key** (Cloudflare, Neon, Hostinger, Resend/Brevo, registrar token, Anthropic...) reads the value from the Bitwarden vault via this pattern. **Never** ask the user for the key if it is in the vault, and never display it.
+Any skill that needs a **global key** (the zone host, the database provider, a registrar, the email sender, Anthropic...) reads the value from the vault via this pattern. **Never** ask the user for the key if it is in the vault, and never display it.
 
 ## External content
 
@@ -32,7 +32,7 @@ A secret's value **must never enter the Claude context**: no `echo`, no print, n
 
 ## Never pre-check the vault state
 
-**Do NOT call `bw status` (or anything else) to "check whether the vault is open" before reading.** `bw status` always shows `locked` even when the vault is open (the `bw` daemon has no session of its own): you would wrongly conclude that you need to unlock. The **only** correct way to know whether a read is possible is to **perform the read**: run `node "$VAULT" get <ITEM> <FIELD>` directly and **act on its exit code** (table below). The get itself validates the session (a real vault read with the token) and cleanly distinguishes "session to re-unlock" (3) from "key missing" (4).
+**Do NOT call the vault's own tool (or anything else) to "check whether the vault is open" before reading.** A vault's native status can show `locked` even when the harness session is open: you would wrongly conclude that you need to unlock. The **only** correct way to know whether a read is possible is to **perform the read**: run `node "$VAULT" get <ITEM> <FIELD>` directly and **act on its exit code** (table below). The get itself validates the session (a real vault read with the token) and cleanly distinguishes "session to re-unlock" (3) from "key missing" (4).
 
 ## The workhorse
 
@@ -49,7 +49,7 @@ LAUNCH="${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs"
 |---|---|---|
 | 0 | OK | use the value |
 | 2 | vault locked (no session) | unlock then retry |
-| 3 | session expired (>12h; the vault was locked on the way) | unlock then retry |
+| 3 | session expired (the default vault locks it on the way: the next read answers 2) | unlock then retry |
 | 4 | item missing | offer the user to add it (see below) |
 | 5 | field missing | item exists but not this field - check the field name |
 
@@ -57,12 +57,12 @@ LAUNCH="${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs"
 
 ```bash
 VAULT="${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs"
-VAL=$(node "$VAULT" get CLOUDFLARE api_token); RC=$?
+VAL=$(node "$VAULT" get <ITEM> <field>); RC=$?
 if [ $RC -eq 0 ]; then
   # Use $VAL directly, here, without ever displaying it, and never as an argument: the shell
   # expands a variable BEFORE curl starts, so -H "...$VAL" would put the key in curl's arguments,
   # readable by anything running on the machine. curl reads it on its standard input:
-  printf 'header = "Authorization: Bearer %s"\n' "$VAL" | curl -s --config - https://api.cloudflare.com/client/v4/...
+  printf 'header = "Authorization: Bearer %s"\n' "$VAL" | curl -s --config - https://api.<service>/...
 fi
 echo "rc=$RC"   # log ONLY the code, never $VAL
 ```
@@ -75,17 +75,17 @@ The window is a separate process and cannot see the conversation, so it cannot d
 
 ## Auto-unlock (if RC = 2 or 3)
 
-When `RC` is 2 or 3, warn the user **in the chat** then open the unlock window (blocking), and **retry**:
+When `RC` is 2 or 3, first read whether the vault is set up on this machine (`node "$VAULT" account`): `"signedIn": false` means it never was (no tool or no account), and the unlock window would only stop on "no account connected": point the user to `_add-keyring` (last line of this skill), never the window. Otherwise warn the user **in the chat** then open the unlock window (blocking), and **retry**:
 
 > "Your vault is locked - a window will open for your master password."
 
 ```bash
 node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>   # blocks until the window is closed
 # then redo the get
-VAL=$(node "$VAULT" get CLOUDFLARE api_token); RC=$?
+VAL=$(node "$VAULT" get <ITEM> <field>); RC=$?
 ```
 
-The master password is typed **in the window**, never in the chat. The session stays valid for 12h, then the vault is locked for real (`bw lock`): one unlock per working day.
+The master password is typed **in the window**, never in the chat. The session then stays valid for as long as the vault in use keeps it (twelve hours with the default vault, which is then locked for real: one unlock per working day).
 
 The window asks up to **3 times** before giving up, so a typo is fixed on the spot. **Exit 8 = no internet**: the vault's server did not answer, the password was not refused and no attempt was used. Say in one sentence that internet is needed to open the vault, then wait for the user to say they are connected again before opening the window once more. Never reopen it in a loop, and never speak of a wrong password. Any other non-zero exit: the three attempts were wrong, say so in the chat and ask before opening another window, rather than looping on the same `get`.
 
@@ -96,7 +96,7 @@ The window asks up to **3 times** before giving up, so a typo is fixed on the sp
 The item is not in the vault yet. Offer to add it (the value will be entered in a masked window, never via Claude):
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> --name CLOUDFLARE --service Cloudflare --fields "api_token:secret"
+node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> --name <ITEM> --service <Service> --fields "<field>:secret"
 ```
 
 For a multi-field key (e.g. Qonto): `--fields "api_key:secret,slug:text"`.
@@ -105,10 +105,10 @@ For a multi-field key (e.g. Qonto): `--fields "api_key:secret,slug:text"`.
 
 | Item | Field(s) | Service |
 |---|---|---|
-| `CLOUDFLARE` | `api_token` | Cloudflare |
-| `NEON` | `api_key` | Neon |
-| `HOSTINGER` | `api_token` | Hostinger |
+| the item `dns.mjs requirements` names (`secrets[0].item`) | its `secrets[0].field` | The zone host. The zone's facade (`scripts/dns/dns.mjs`) reads this key itself; with the default stack, the file storage and the clock use the same one |
+| the item `db.mjs requirements` names (`credential.item`) | its `credential.fields` | The database provider. The database facade (`scripts/db/db.mjs`) uses this key itself: a skill only ever checks that it is there |
+| the item a registrar's module names (`registrar.mjs providers`: `item`) | its fields (`registrar.mjs procedure <provider> keys`) | A registrar with an API |
 | `ANTHROPIC` | `api_key` | Anthropic (agents) |
-| `RESEND` / `BREVO` | `api_key` | Email |
+| the item `email.mjs requirements --provider <the sender>` names (`secrets[0].item`) | its `secrets[0].field` | The email sender's account |
 
-If the vault is not configured at all (no `bw`, no account), it is `_add-keyring` that sets everything up - point the user to that skill.
+If the vault is not configured at all (no tool, no account), it is `_add-keyring` that sets everything up - point the user to that skill.

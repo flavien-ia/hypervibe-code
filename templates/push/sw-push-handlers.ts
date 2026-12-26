@@ -20,7 +20,7 @@ self.addEventListener("push", (event) => {
       // Rediffuser le push aux onglets ouverts : si le centre de notifications
       // (/add-notification-center) est installé, sa cloche écoute ce message et
       // invalide son compteur → badge à jour en temps réel, sans polling
-      // agressif (qui garderait la base Neon éveillée, autosuspend 5 min).
+      // agressif (qui garderait la base éveillée : elle ne se rendort qu'après plusieurs minutes sans requête).
       // Sans cloche, ce postMessage est simplement ignoré.
       self.clients
         .matchAll({ type: "window", includeUncontrolled: true })

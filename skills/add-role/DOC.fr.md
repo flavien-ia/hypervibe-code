@@ -11,7 +11,7 @@ Ajoute un **système de rôles utilisateurs** pour différencier les droits d'ac
 
 ## Comment ça se passe
 
-1. **Vérifications** : Hypervibe vérifie que vous avez bien une base de données et un système de comptes utilisateurs (`/add-auth` en mode users). Si l'auth admin manque, elle la pose en amont automatiquement pour que la page de gestion soit protégée.
+1. **Vérifications** : Hypervibe Code vérifie que vous avez bien une base de données et un système de comptes utilisateurs (`/add-auth` en mode users). Si l'auth admin manque, elle la pose en amont automatiquement pour que la page de gestion soit protégée.
 
 2. **Choix des rôles** : Hypervibe vous propose une liste adaptée à votre projet (par exemple `membre, editeur, moderateur` pour un site éditorial, `acheteur, vendeur, moderateur` pour une marketplace). Vous acceptez ou vous donnez la vôtre.
 

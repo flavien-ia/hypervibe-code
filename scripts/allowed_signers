@@ -1,0 +1,4 @@
+# Clé publique de publication de ce harnais, au format allowed_signers d'OpenSSH.
+# La mise à jour vérifie avec CE fichier, celui de la version déjà installée, la signature
+# publiée avec chaque version (<id>-vX.Y.Z.zip.sig) : une version sans elle ne s'installe pas.
+harness-creator-release namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAqVH7FUXHPiorT/puz89VLIE9MvFuYIINFqIBG+erLm hypervibe-release-signing

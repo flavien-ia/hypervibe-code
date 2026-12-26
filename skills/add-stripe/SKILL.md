@@ -2,7 +2,7 @@
 name: add-stripe
 description: Add Stripe Checkout payments to an existing T3 project. Creates server client, webhook endpoint, tRPC example, and local dev setup.
 argument-hint: "[price model, product type, etc.]"
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Stripe - Stripe Checkout Configuration
@@ -17,6 +17,11 @@ Adds Stripe Checkout to the current project. Can be called by `/bootstrap` or st
 
 ---
 
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -40,9 +45,9 @@ stripe_mode=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').rea
 
 ### If `stripe_ok = true` -> re-configuration mode
 
-Stripe is already in place (in `$stripe_mode` mode: test or live). Do NOT redo the entire setup (that would recreate the payment router, overwrite the webhook secret, ask for the API keys again, etc.). Show a menu:
+Stripe is already in place. `$stripe_mode` is the mode of THIS machine (its local `.env`), never production's: the switch to live (Step 13) leaves the local `.env` in test on purpose, so that development never charges real money. Production's mode is the stack line of the project's `CLAUDE.md`, which 13.8 rewrites: `Currently in **LIVE mode**` means the site online collects real payments, `Currently in **TEST mode**` that it does not (no such line: say the production mode is unknown). Read it, and say both. Do NOT redo the entire setup (that would recreate the payment router, overwrite the webhook secret, ask for the API keys again, etc.). Show a menu:
 
-> ## 💳 Stripe is already in place on your project (current mode: **$stripe_mode**)
+> ## 💳 Stripe is already in place on your project (this machine: **$stripe_mode**; production: **<the mode the CLAUDE.md line says>**)
 >
 > What do you want to do?
 >
@@ -59,9 +64,9 @@ Wait for the answer.
 
 | Choice | Action |
 |---|---|
-| 1 (test -> live) | **Jump directly to Step 13** (structured procedure: KYC check + keys + live webhook auto-created + tests + cleanup). Do not handle this choice inline here - Step 13 does the full audit. |
-| 2 (live -> test) | Lighter symmetric path: test keys (`sk_test_...`), webhook via local `stripe listen`. Simpler (no need to touch the prod dashboard). If the user wants to re-enable the old test webhook, remind them to do it in dashboard.stripe.com/test/webhooks. |
-| 3 (key rotation) | Guide the user to dashboard.stripe.com/apikeys -> Roll key. Then push the new one via `_push-env-vars`. |
+| 1 (test -> live) | **Jump directly to Step 13** (structured procedure: KYC check + keys + live webhook auto-created + redeploy + tests + cleanup). Do not handle this choice inline here - Step 13 does the full audit. When the `CLAUDE.md` line already says production is live, say so: there is nothing to switch. |
+| 2 (live -> test) | Lighter symmetric path: the test keys (`sk_test_...`) collected in Step 4's masked window (it writes them into the `.env` and the hosting, never through the conversation), then the redeploy of 13.5 bis, so that the site online runs with them; webhook via local `stripe listen`. Simpler (no need to touch the prod dashboard). If the user wants to re-enable the old test webhook, remind them to do it in dashboard.stripe.com/test/webhooks. Then rewrite the `CLAUDE.md` line back to `Currently in **TEST mode**`. |
+| 3 (key rotation) | The key of the mode production runs in, rolled in the Stripe dashboard (Developers -> API keys -> Roll key: `dashboard.stripe.com/apikeys` for a live site, `dashboard.stripe.com/test/apikeys` for a test one), and never pasted in the conversation. **Live**: collected in 13.1's masked window (its file of its own, `.env.stripe-live`), pushed to the hosting only as 13.4 does (the local `.env` keeps the test keys), the file removed as 13.9 does, then the redeploy of 13.5 bis. **Test**: collected in Step 4's masked window (the `.env` and the hosting), then the same redeploy. The old key stops when it is rolled: say it before the user rolls it, the site online fails its payments until the redeploy has landed. |
 | 4 (webhook secret only) | Re-run Step 8 only (re-capture via `stripe listen --print-secret` or the dashboard webhook). |
 | 5 (redo everything) | Abort: ask the user to clean up their Stripe env vars manually, then re-run. Do NOT do the cleanup for them (destructive, possibly prod). |
 | 6 (something else) | Ask for clarification. Do not launch the full flow by default. |
@@ -132,7 +137,7 @@ pnpm add stripe@^23
 
 The major version is named because the plugin writes the code that calls it: the router and the webhook of Step 6 are checked against that major, and a new major can remove a parameter the template sends (stripe 23 did, on 2026-09-30, and the generated router stopped typechecking). The pin moves when the template has been read again against the next major. A project that already has another major of `stripe` keeps it: say so, and run `pnpm tsc --noEmit` after Step 6 to see whether the generated files fit.
 
-Only the server SDK. Hosted Checkout redirects to `session.url`, so nothing on the page ever loads Stripe.js: `@stripe/stripe-js` was an unused dependency in every project (removed 2026-09-09). Add it back only if you move to Stripe Elements or the embedded pricing table, which do run in the browser, and then let Stripe.js through the site's Content-Security-Policy (the list of its domains lives in the plugin): `node "${CLAUDE_SKILL_DIR}/../../scripts/csp.mjs" preset stripe-js --web-dir "<WEB_DIR>"`. Hosted Checkout needs nothing there: a redirection is not governed by the policy.
+Only the server SDK. Hosted Checkout redirects to `session.url`, so nothing on the page ever loads Stripe.js: `@stripe/stripe-js` was an unused dependency in every project (removed 2026-09-09). Add it back only if you move to Stripe Elements or the embedded pricing table, which do run in the browser, and then let Stripe.js through the site's Content-Security-Policy (the list of its domains lives in the plugin): `node "${CLAUDE_SKILL_DIR}/../../scripts/host/csp.mjs" preset stripe-js --web-dir "<WEB_DIR>"`. Hosted Checkout needs nothing there: a redirection is not governed by the policy.
 
 ## Step 4 - Get API keys from the user
 
@@ -172,9 +177,11 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/setup-stripe.mjs"
 Creates:
 - `src/server/stripe.ts` (server client)
 - `src/app/api/webhooks/stripe/route.ts` (POST handler with `STRIPE_WEBHOOK_SECRET` signature verification)
-- `src/server/api/routers/payment.ts` with a `createCheckoutSession` procedure **if** `src/server/api/trpc.ts` exists (auto-detection - uses `protectedProcedure` if available, otherwise `publicProcedure`).
+- `src/server/api/routers/payment.ts` with a `createCheckoutSession` procedure **if** `src/server/api/trpc.ts` exists (auto-detection - uses `protectedProcedure` if available, otherwise `rateLimitedProcedure`: without accounts the route is public, and each call creates a session at Stripe).
 
 Idempotent: each file is written only if it does not exist (the script warns about the ones it skips).
+
+**If the output says `RATE_LIMIT_MISSING`** (a project without accounts nor `rateLimitedProcedure`): the payment route was written public, without a limit. From the web app's folder, run `node "${CLAUDE_SKILL_DIR}/../../scripts/setup-security.mjs"` (idempotent, it adds the procedure), then replace `publicProcedure` with `rateLimitedProcedure` in `src/server/api/routers/payment.ts` (the import and the procedure).
 
 **Adjustment based on `<product_context>` from Step 2**:
 - If `<product_context>` indicates **subscription** (only) -> after the script, edit `src/server/api/routers/payment.ts` to replace `mode: "payment"` with `mode: "subscription"`.
@@ -255,25 +262,15 @@ Invoke `_update-claude-md` with:
     ```
     To be done ONLY when you are ready to collect real payments (having tested the full flow in test mode beforehand). Strict order:
 
-    1. **Run `/add-stripe` and choose "Switch to live mode".** It collects the live keys in a masked window (never in the conversation), keeps them in a file of their own, checks that the Stripe account can take real payments, sends them to the hosting only (the local `.env` stays in test mode, so development never charges real money), then creates the live webhook and sends its signing secret the same way.
+    1. **Run `/add-stripe` and choose "Switch to live mode".** It collects the live keys in a masked window (never in the conversation), keeps them in a file of their own, checks that the Stripe account can take real payments, sends them to the hosting only (the local `.env` stays in test mode, so development never charges real money), creates the live webhook and sends its signing secret the same way, then redeploys the production site: the hosting freezes its variables when a deployment is built, so the live keys are active only once that deployment has landed.
 
-    5. **Test with a real transaction**
+    2. **Test with a real transaction**, once that redeploy has landed
        - Make a 1 EUR payment from the app in prod with your real card
-       - Check that it shows up in the Stripe Dashboard (Live mode)
+       - Check that it shows up in the Stripe Dashboard (Live mode), and that the live webhook delivered its event (Developers -> Webhooks -> the endpoint)
        - Do an immediate refund from the dashboard
-
-    6. **`git push`** to redeploy (Vercel rebuilds with the new env vars).
 
     If you want to go back to test mode later: run `/add-stripe` again and choose the way back to test mode.
     ```
-
-The live keys are only active once that redeploy has landed, so confirm it before telling the user to test a real payment. **Do not hand-roll a polling loop** (`for i in $(seq 1 20); do vercel ls ...; sleep 10; done`) - it dies on the harness's 2-minute `Bash` timeout without proving anything. Use the bundled waiter, which waits inside a single process:
-
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vercel/check-deploy.mjs" --sha $(git rev-parse HEAD) --timeout 600
-```
-
-Exit codes: `0` ready, `1` failed, `2` timeout, `3` not configured. Use `run_in_background` for a long deploy.
 
 ## Step 10 - Propose Terms of Sale (CGV - Conditions Generales de Vente)
 
@@ -342,13 +339,14 @@ The helper is idempotent. If the `politique-de-confidentialite/page.tsx` page ex
 
 ## Step 12 - Summary
 
-First, read the Vercel plan of the project (read-only, one API read through the Vercel CLI):
+First, read the plan the site is on at its host (read-only):
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vercel/plan.mjs"
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" limits --project-dir "<WEB_DIR>"
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements
 ```
 
-It prints one JSON line whose `plan` is `hobby`, `pro`, `enterprise`, or `null` when it cannot tell (project not linked, Vercel CLI too old for `vercel api`, not logged in). Vercel reserves its free Hobby plan for personal, non-commercial use, and a site that collects payments is commercial by Vercel's own definition: Vercel can pause it. The summary mentions it only when the plan is not a paid one (last block of this step).
+Each prints one JSON object. From `limits`, keep `displayName` (the host's name, to say to the user), `plan` (the plan's name at that host, `unknown` when it cannot tell) and `commercialUse`: `true` when the plan allows commercial use, `false` when it forbids it, `null` when the plan could not be read (no site recorded or linked for the project, not signed in to the host: `reason` says why). `for` says whose plan was read: `site` (the project's own site) or `account` (no site yet: the space new sites are created in). From `requirements`, keep `freeTier` (`summary`: the host's own terms for its free plan; `url`: where they are published; `null` for a host without a free plan, then leave out what quotes it). A site that collects payments is commercial, and a host can pause a site whose plan forbids it. The summary mentions it only when `commercialUse` is not `true` (last block of this step).
 
 Present to the user:
 
@@ -376,13 +374,13 @@ If the emails after a purchase were written in Step 11:
 If email is not configured on the project (Step 11):
 > - ✉️ **You will not be told of a sale** until email is set up on the project: tell me *"add email"*, then *"send an email after each sale"*.
 
-If `plan` is `hobby`:
-> - 💳 **Your Vercel project is on the free Hobby plan.** Vercel reserves it for personal, non-commercial projects, and a site that collects payments needs the paid **Pro** plan (current price: https://vercel.com/pricing). Test mode is fine as it is. Upgrade before switching Stripe to live, or Vercel may pause the site.
+If `commercialUse` is `false`:
+> - 💳 **Your site is on the `<plan>` plan at <displayName>, which does not allow commercial use.** <freeTier.summary, in the user's language> (terms: <freeTier.url>). A site that collects payments needs a plan that allows it. Test mode is fine as it is. Change the plan before switching Stripe to live, or <displayName> may pause the site.
 
-If `plan` is `null`:
-> - 💳 **Check your Vercel plan before going live.** Vercel reserves its free Hobby plan for personal, non-commercial projects, and a site that collects payments needs the paid **Pro** plan (current price: https://vercel.com/pricing).
+If `commercialUse` is `null`:
+> - 💳 **Check your hosting plan at <displayName> before going live.** <freeTier.summary, in the user's language> (terms: <freeTier.url>). A site that collects payments needs a plan that allows commercial use.
 
-If `plan` is `pro` or `enterprise`: say nothing about the plan.
+If `commercialUse` is `true`: say nothing about the plan.
 
 ---
 
@@ -422,27 +420,28 @@ This section is invoked only when the user chooses "1. Switch from test mode to 
 
 The Hypervibe bootstrap uses `price_data` (no pitfall #3), but the others remain. This procedure covers them in order.
 
-A fifth pitfall is not technical: Vercel's free Hobby plan forbids commercial use, and a site that takes real payments is commercial. Sub-step 10.0 checks the plan before anything else.
+A fifth pitfall is not technical: the site's hosting plan may forbid commercial use, and a site that takes real payments is commercial. Sub-step 13.0 checks the plan before anything else.
 
-### 10.0 - Check the Vercel plan (commercial use)
+### 13.0 - Check the hosting plan (commercial use)
 
-Vercel reserves its free Hobby plan for personal, non-commercial use ("All commercial usage of the platform requires either a Pro or Enterprise plan", Vercel Fair Use Guidelines). Its definition of commercial use starts with "any method of requesting or processing payment from visitors of the site", and Vercel can pause an account in breach. Reported by a Hypervibe user (2026-09-15).
+A host can reserve a plan (often its free one) for personal, non-commercial use: collecting payments from the site's visitors is commercial use, and promoting an offer can be enough. A host can pause an account in breach. What the site's plan allows is read at the host, never assumed: `limits` answers `commercialUse` (with `plan` and `displayName`, as in Step 12), and `requirements` gives the host's own terms for its free plan (`freeTier`). Reported by a Hypervibe user (2026-09-15).
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vercel/plan.mjs"
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" limits --project-dir "<WEB_DIR>"
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements
 ```
 
-- **`plan` is `pro` or `enterprise`**: say nothing, continue with 10.1.
-- **`plan` is `hobby`**: explain, then ask with `AskUserQuestion`:
-  > Your Vercel project is on the free **Hobby** plan, which Vercel reserves for non-commercial projects. Collecting real payments requires the paid **Pro** plan (current price: https://vercel.com/pricing), otherwise Vercel may pause the site.
+- **`commercialUse` is `true`**: say nothing, continue with 13.1.
+- **`commercialUse` is `false`**: explain, then ask with `AskUserQuestion`:
+  > Your site is on the **`<plan>`** plan at <displayName>, which does not allow commercial use (<freeTier.summary, in the user's language>; terms: <freeTier.url>). Collecting real payments requires a plan that allows it, otherwise <displayName> may pause the site.
   >
-  > 1. **Upgrade to Pro first** (recommended): in the Vercel dashboard, open your Vercel team's billing settings and choose Pro. Tell me once it is done and I check again.
+  > 1. **Change the plan first** (recommended): the `#plan` section of the host's setup sheet says where (`host.mjs requirements` returns the sheet's path in `setup`, and the current prices in `freeTier.pricingUrl`). Tell me once it is done and I check again.
   > 2. **Continue anyway**: I switch Stripe to live now, and you handle the plan yourself.
 
-  Choice 1: wait for the user, re-run the script, and continue with 10.1 once it reads `pro`. Choice 2: continue with 10.1, and keep the warning line in the 10.9 recap.
-- **`plan` is `null`** (not linked, Vercel CLI too old for `vercel api`, not logged in): state the rule in one sentence, ask the user to check their plan in the Vercel dashboard, then continue with 10.1.
+  Choice 1: wait for the user, re-run `limits`, and continue with 13.1 once `commercialUse` reads `true`. Choice 2: continue with 13.1, and keep the warning line in the 13.9 recap.
+- **`commercialUse` is `null`** (the plan could not be read: no site recorded or linked for the project, not signed in to the host; `reason` says why): state the rule in one sentence (from `freeTier`), ask the user to check their plan in the <displayName> dashboard, then continue with 13.1.
 
-### 10.1 - Get the live keys
+### 13.1 - Get the live keys
 
 Show the user:
 
@@ -457,13 +456,13 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/env-value.mjs" --project-dir "<WEB_DIR>"
 
 The window keeps both keys in a file of their own in the project, `.env.stripe-live` (gitignored, not in `.env`, not online). The second command shows only the first 8 characters: expect `pk_live_` and `sk_live_`. If they read `pk_test_` / `sk_test_`, say explicitly *"these keys are TEST keys, not LIVE - re-check the toggle in the dashboard"* and open the window again. A non-zero exit code of the window means the user cancelled: stop there.
 
-Do **not** push the keys right away - first the KYC check (10.2) to avoid switching Vercel to live if the account cannot be activated.
+Do **not** push the keys right away - first the KYC check (13.2) to avoid switching the hosted site to live if the account cannot be activated.
 
-### 10.2 - Verify the account is activated for live (KYC)
+### 13.2 - Verify the account is activated for live (KYC)
 
 Stripe blocks all live charges until the KYC (identity, IBAN, supporting documents) is validated. Without it, the user will switch to live and see all payments declined without understanding why.
 
-The check below needs the live secret key collected in 10.1. **Never use the live key the Stripe CLI keeps for itself** (`live_mode_api_key`, an `rk_live_...`): it is a restricted key that cannot read the account, and three attempts were lost on it on a real project. When the user asks *"is my account activated?"* before the live keys were collected, there is nothing to call: open `https://dashboard.stripe.com/account/status` with them and read together what the page says of payments and of payouts, and whether Stripe still asks for something.
+The check below needs the live secret key collected in 13.1. **Never use the live key the Stripe CLI keeps for itself** (`live_mode_api_key`, an `rk_live_...`): it is a restricted key that cannot read the account, and three attempts were lost on it on a real project. When the user asks *"is my account activated?"* before the live keys were collected, there is nothing to call: open `https://dashboard.stripe.com/account/status` with them and read together what the page says of payments and of payouts, and whether Stripe still asks for something.
 
 ```bash
 # The live key is read from its file of its own into a shell variable, and handed to the Stripe
@@ -489,8 +488,8 @@ fi
 ```
 
 Depending on the output:
-- `KYC=ok` -> continue to 10.3 silently.
-- `KYC=auth_error` -> the live key is not valid, back to 10.1.
+- `KYC=ok` -> continue to 13.3 silently.
+- `KYC=auth_error` -> the live key is not valid, back to 13.1.
 - `KYC=incomplete` -> **block the migration**. Show:
 
 > ⚠️ **Your Stripe account is not yet activated to accept real payments** (identity verification incomplete).
@@ -518,9 +517,9 @@ Depending on the output:
 >
 > Stripe validates in a few minutes to 24 h depending on the country. Tell me **"it's validated"** when `charges_enabled` flips to `true` in dashboard.stripe.com/account -> Status tab, or simply when you get the Stripe confirmation email.
 
-After the user confirms -> re-run the bash block. As long as `KYC=ok` is not reached, **do not push the keys to Vercel** (otherwise the prod site accepts payments that will all be declined).
+After the user confirms -> re-run the bash block. As long as `KYC=ok` is not reached, **do not push the keys to the hosting** (otherwise the prod site accepts payments that will all be declined).
 
-### 10.3 - Detect hardcoded price IDs in the code
+### 13.3 - Detect hardcoded price IDs in the code
 
 ```bash
 HARDCODED=$(grep -rE "price[:[:space:]]+['\"]price_[a-zA-Z0-9]+['\"]" \
@@ -535,7 +534,7 @@ fi
 ```
 
 Depending on the output:
-- `HARDCODED_PRICES=none` -> continue to 10.4 silently (the default bootstrap case which uses `price_data`).
+- `HARDCODED_PRICES=none` -> continue to 13.4 silently (the default bootstrap case which uses `price_data`).
 - `HARDCODED_PRICES=found` -> **strong warning**:
 
 > ⚠️ **I found hardcoded price IDs in your code**:
@@ -558,14 +557,14 @@ Depending on the output:
 
 If the user chooses A -> do the code migration automatically (case by case depending on the code). If B -> guide, wait for `"it's done"` confirmation, then continue.
 
-### 10.3 bis - Before real money: the name the buyer sees, and the rows of the tests
+### 13.3 bis - Before real money: the name the buyer sees, and the rows of the tests
 
 Two things nobody thinks of until the first real customer points at them. Neither blocks the switch: say them, do what the user decides, then go on.
 
 - **The name shown to the buyer.** The payment page and the bank statement carry the name of the Stripe ACCOUNT, not the project's: on an account opened for another business, a customer pays "Another Company". It is set in the Stripe dashboard, in the settings of the account (its public details: the name shown to customers, and the wording on bank statements), not through the API with a test key. Ask the user to open the dashboard and check both before the first real payment.
 - **The rows the tests left.** The test payments wrote rows in the project's own database (orders, subscriptions, invoices: whatever the webhook writes). An order number that starts at 0003 tells the first real customer they were not the first. List them (the tables the webhook writes to, read with the project's SQL helper, counted table by table), show the count, and propose to remove them. Remove them only after an explicit confirmation that names what goes (*"delete the 2 test orders"*), with a `WHERE` that names them: never a table emptied whole.
 
-### 10.4 - Push the live keys to Vercel
+### 13.4 - Push the live keys to the hosting
 
 At this stage: KYC OK + no blocking hardcoded prices. We can push, from the file of their own, on the standard input, to the hosting ONLY (`--no-local`): the local `.env` keeps the test keys, so that development never charges real money.
 
@@ -579,9 +578,9 @@ printf 'STRIPE_SECRET_KEY=%s\nNEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=%s\n' "$SK" "$P
   | node "${CLAUDE_SKILL_DIR}/../../scripts/push-env-vars.mjs" --stdin --no-local --target=production,preview
 ```
 
-The two keys are read into variables and checked BEFORE anything is sent: in a single pipe, a missing `.env.stripe-live` still sent two empty lines, and both production keys were replaced with nothing (outside review, 3.3.2). `printf` is a shell builtin: the keys never sit in a process argument.
+The two keys are read into variables and checked BEFORE anything is sent: in a single pipe, a missing `.env.stripe-live` still sent two empty lines, and both production keys were replaced with nothing (3.3.2). `printf` is a shell builtin: the keys never sit in a process argument.
 
-### 10.5 - Duplicate the webhook test -> live (auto)
+### 13.5 - Duplicate the webhook test -> live (auto)
 
 Stripe has 2 separate webhook catalogs. We will list the test webhooks, identify the prod one (URL with the domain, not localhost), and create the live mirror with **the same list of events**.
 
@@ -593,10 +592,12 @@ SK_TEST=$(grep "^STRIPE_SECRET_KEY=" "<WEB_DIR>/.env.local" 2>/dev/null | head -
 # .env.local takes priority if present (dev), otherwise .env
 [ -z "$SK_TEST" ] && SK_TEST=$(grep "^STRIPE_SECRET_KEY=" "<WEB_DIR>/.env" | head -1 | cut -d= -f2- | tr -d '"')
 
-# Detect target domain from NEXT_PUBLIC_APP_URL
-DOMAIN=$(grep "^NEXT_PUBLIC_APP_URL=" "<WEB_DIR>/.env" | head -1 | cut -d= -f2- | tr -d '"' | sed 's|https\?://||;s|/$||')
+# The site's production address, read at the host: never composed, never taken from the local
+# .env (it holds the development address, http://localhost:3000).
+PROD_URL=$(node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address --project-dir "<WEB_DIR>" | node -e "try { const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.url || ''); } catch { console.log(''); }")
+[ -n "$PROD_URL" ] || { echo "LIVE_WH=no_production_address"; exit 0; }
 # Exported: the scripts below read it (it was not, and an existing live webhook was never found).
-export WEBHOOK_URL="https://$DOMAIN/api/webhooks/stripe"
+export WEBHOOK_URL="${PROD_URL%/}/api/webhooks/stripe"
 
 # 1. List test webhooks, find the one matching the domain (the "prod test" webhook)
 TEST_WH=$(STRIPE_API_KEY="$SK_TEST" stripe webhook_endpoints list --limit 50 2>/dev/null)
@@ -614,17 +615,22 @@ else
   echo "WH_EVENTS=copied_from_test"
 fi
 
-# 2. Check if a live webhook for this URL already exists
-LIVE_WH=$(STRIPE_API_KEY="$SK_LIVE" stripe webhook_endpoints list --limit 50 2>/dev/null)
+# 2. Check if a live webhook for this URL already exists. A list that could not be read (the
+#    network, the key's rights) stops here: creating on an unread list made a second live webhook
+#    on the same address.
+LIVE_WH=$(STRIPE_API_KEY="$SK_LIVE" stripe webhook_endpoints list --limit 50 2>/dev/null) || { echo "LIVE_WH=list_failed"; exit 0; }
 EXISTING_ID=$(echo "$LIVE_WH" | node -e "
-  const d = JSON.parse(require('fs').readFileSync(0,'utf8'));
-  const found = (d.data || []).find(w => w.url === process.env.WEBHOOK_URL);
+  let d;
+  try { d = JSON.parse(require('fs').readFileSync(0,'utf8')); } catch { console.log('LIST_UNREAD'); process.exit(0); }
+  if (!Array.isArray(d.data)) { console.log('LIST_UNREAD'); process.exit(0); }
+  const found = d.data.find(w => w.url === process.env.WEBHOOK_URL);
   if (found) console.log(found.id);
 ")
+[ "$EXISTING_ID" = "LIST_UNREAD" ] && { echo "LIVE_WH=list_failed"; exit 0; }
 
 if [ -n "$EXISTING_ID" ]; then
   echo "LIVE_WH=already_exists:$EXISTING_ID"
-  echo "Use this webhook's signing secret - already in Vercel? If not, surface manual step."
+  echo "Use this webhook's signing secret - already at the hosting? If not, surface manual step."
 else
   # 3. Create the live webhook
   CREATE=$(STRIPE_API_KEY="$SK_LIVE" stripe webhook_endpoints create \
@@ -634,7 +640,7 @@ else
   WH_SECRET=$(echo "$CREATE" | node -e "const d=JSON.parse(require('fs').readFileSync(0));console.log(d.secret||'');")
   if [ -n "$WH_ID" ] && [ -n "$WH_SECRET" ]; then
     echo "LIVE_WH=created:$WH_ID"
-    # Push the live signing secret to Vercel (production + preview ONLY, NOT local)
+    # Push the live signing secret to the hosting (production + preview ONLY, NOT local)
     # On the standard input, to the hosting only: the local .env keeps the CLI's secret.
     (cd "<WEB_DIR>" && printf 'STRIPE_WEBHOOK_SECRET=%s\n' "$WH_SECRET" | node "${CLAUDE_SKILL_DIR}/../../scripts/push-env-vars.mjs" --stdin --no-local --target=production,preview) \
       && echo "LIVE_WH_SECRET_PUSHED=yes" || echo "LIVE_WH_SECRET_PUSHED=no"
@@ -647,43 +653,56 @@ fi
 ⚠️ **Critical note on `STRIPE_WEBHOOK_SECRET`**: the live value goes to **production + preview only**, **not** to local (`.env`). The local `.env` must keep the `whsec_...` from `stripe listen` (CLI) so that `pnpm dev` keeps working. This is what `--target=production,preview` does - verify in review that the local `.env` was not overwritten.
 
 Depending on the output:
-- `LIVE_WH=already_exists:<id>` -> tell the user `ℹ️ A live webhook already existed for ${WEBHOOK_URL}. I'm not creating a new one. Check that ${STRIPE_WEBHOOK_SECRET} on Vercel matches this one (otherwise the signatures will not validate).` + auto-open the dashboard to get the secret if needed.
-- `LIVE_WH=created:<id>` + `LIVE_WH_SECRET_PUSHED=yes` -> ✅ `Live webhook created and its signing secret pushed to Vercel`.
+- `LIVE_WH=no_production_address` -> the production address could not be read: run `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address --project-dir "<WEB_DIR>"` alone to read why (exit code 4: the site was never put into production; 2 or 3: the vault is closed, open it and run 13.5 again; 7: the host is not set up on this machine, `/start-hypervibe-code`). The live webhook waits for the site's first production deployment: say so, and come back to 13.5 then. Nothing was created at Stripe.
+- `LIVE_WH=list_failed` -> Stripe's list of live webhooks could not be read (the network, or the live key's rights): nothing was created, and nothing is concluded about a webhook already there. Say so, and run 13.5 again once the list answers; never create on a list that was not read.
+- `LIVE_WH=already_exists:<id>` -> tell the user `ℹ️ A live webhook already existed for ${WEBHOOK_URL}. I'm not creating a new one. Check that ${STRIPE_WEBHOOK_SECRET} at the hosting matches this one (otherwise the signatures will not validate).` + auto-open the dashboard to get the secret if needed.
+- `LIVE_WH=created:<id>` + `LIVE_WH_SECRET_PUSHED=yes` -> ✅ `Live webhook created and its signing secret pushed to the hosting`.
 - `LIVE_WH=create_failed` -> surface the Stripe response, propose a manual fix via the dashboard.
 
-### 10.6 - Verify the webhook with a test event (best-effort)
+### 13.5 bis - Redeploy production, so the site runs with the live keys
+
+The hosting freezes its variables when a deployment is built: until a new deployment of production has landed, the site online still runs with the test keys and the test webhook secret, and a real card is refused. **How this project goes online is asked first, never assumed**: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/publish.mjs" --check --project-dir "<WEB_DIR>"`. `how: "repository"`: go on as written here. `how: "host"`: the site is built at its host from this machine, where a push publishes nothing and the project may have no repository at all: follow that answer's `do` in place of the push, the redeployment and the wait written here. Nothing is to push (the variables changed at the host only, and a pretext commit is never made when the host can deploy: the rule of `_push-env-vars`). With the user's explicit yes, first read what deploys the site and its production branch, the repository's default branch read at the forge, never assumed (`defaultBranch` in the answer):
 
 ```bash
-# Optional - useful but can pollute the DB if the app treats the test event as a real one
-echo "Test webhook delivery ?"
+node "${CLAUDE_SKILL_DIR}/../../scripts/setup-ci.mjs" status --project-dir "<WEB_DIR>"
 ```
 
-Ask the user:
+- **Not `ready`** (the site is linked to its repository at its host, or deployed from this machine): start a deployment of that branch through the host's facade (a direct deployment to production: the guardrail asks too), then wait for THAT deployment, by the id it returns. **Never hand-roll a polling loop** (`for i in $(seq 1 20); do ... ls; sleep 10; done`) - it dies on the harness's 2-minute `Bash` timeout without proving anything. The waiter waits inside a single process:
 
-> Do you want me to check that the live webhook does receive events? I can send a test `checkout.session.completed` to your live endpoint (synthetic - no real card, no real customer). Risk: if your webhook processes the event without verifying the source, it will create a fake order in your DB.
+  ```bash
+  node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" deploy --ref <defaultBranch> --project-dir "<WEB_DIR>"
+  node "${CLAUDE_SKILL_DIR}/../../scripts/host/wait-deploy.mjs" --project-dir "<WEB_DIR>" --id <the id it returned> --timeout 600
+  ```
 
-If **yes**:
+  A deployment of a branch builds the repository's REMOTE state, never this machine's: the facade compares the two first. Exit `1` with `reason: "unpushed"` → this machine holds commits that are not pushed (`unpushed` names them) and nothing was deployed: say it plainly, name them, and ask whether to push (a push needs the user's explicit yes). Deploy the remote state as it is (`--remote-state`) only when the user chooses it, knowing those commits will not be online. `reason: "not-on-remote"` → the branch was never pushed: the same question. After a deployment, `source.deployedSha` is the commit served and `source.localHead` this machine's: when `matchesLocal` is `false`, or a `warning` comes back (changes not committed, commits not fetched), relay it as it is, and never call the change online.
+
+  A site not linked to its repository (no `repo` in the answer, or the refusal of `deploy` says so) deploys its folder instead: `--folder <WEB_DIR>` in place of `--ref <defaultBranch>`.
+- **`ready`** (the repository's automation deploys the site, and is the only way to production): it starts on a push only, so push an empty commit on `<defaultBranch>`, with the same yes, then wait for THAT deployment, by its commit:
+
+  ```bash
+  git commit --allow-empty -m "chore: redeploy with the live Stripe keys" && git push
+  node "${CLAUDE_SKILL_DIR}/../../scripts/host/wait-deploy.mjs" --project-dir "<WEB_DIR>" --sha $(git rev-parse HEAD) --target production --timeout 600
+  ```
+
+Exit codes: `0` ready, `1` failed, canceled or not found, `2` timeout (wait again with the same command), `3` not configured. Use `run_in_background` for a long deploy. Never speak of a real payment before `0`. If the user declines, or the deployment fails, say it plainly: the site keeps the test keys until its next deployment, and no real payment works until then.
+
+### 13.6 - Verify the live webhook (read back, never a triggered event)
+
+**Never `stripe trigger` with the live key.** Its fixtures make real objects in the account they run against (for `checkout.session.completed`: a product, a price and a Checkout Session), then pay with a test card that live mode refuses: they would leave a product and a price in the live account, and the last event read after them is theirs, not a delivery. Read the endpoint back instead, with the live key from its file of its own:
 
 ```bash
-SK_LIVE=$(node "${CLAUDE_SKILL_DIR}/../../scripts/env-value.mjs" --project-dir "<WEB_DIR>" --file .env.stripe-live STRIPE_SECRET_KEY_LIVE) || { echo "TEST_TRIGGER=no_live_key"; exit 0; }
-STRIPE_API_KEY="$SK_LIVE" stripe trigger checkout.session.completed
-sleep 5
-# Check delivery status
-LATEST=$(STRIPE_API_KEY="$SK_LIVE" stripe events list --limit 1 2>/dev/null | \
-  node -e "
-    const d = JSON.parse(require('fs').readFileSync(0,'utf8'));
-    const e = (d.data || [])[0];
-    if (!e) console.log('no_events');
-    else console.log(e.type + '|' + (e.pending_webhooks === 0 ? 'delivered' : 'pending'));
-  ")
-echo "TEST_TRIGGER=$LATEST"
+SK_LIVE=$(node "${CLAUDE_SKILL_DIR}/../../scripts/env-value.mjs" --project-dir "<WEB_DIR>" --file .env.stripe-live STRIPE_SECRET_KEY_LIVE) || { echo "LIVE_WH_CHECK=no_live_key"; exit 0; }
+STRIPE_API_KEY="$SK_LIVE" stripe webhook_endpoints retrieve <wh_id> 2>/dev/null | node -e "
+  let d;
+  try { d = JSON.parse(require('fs').readFileSync(0,'utf8')); } catch { console.log('LIVE_WH_CHECK=unread'); process.exit(0); }
+  const ok = d.status === 'enabled' && Array.isArray(d.enabled_events) && (d.enabled_events.includes('checkout.session.completed') || d.enabled_events.includes('*'));
+  console.log('LIVE_WH_CHECK=' + (ok ? 'enabled' : 'check:' + d.status) + '|' + d.url);
+"
 ```
 
-If delivered OK -> ✅. If pending > 0 after 5s -> tell the user "Check dashboard.stripe.com/webhooks -> your endpoint -> Events tab to see the detail". If `no_events` -> something is wrong, surface the error.
+`<wh_id>`: the id of 13.5 (`created:` or `already_exists:`). `enabled` with the site's address -> ✅, the endpoint is in place. Anything else -> say what it reads, and open the endpoint in the dashboard (dashboard.stripe.com/webhooks). The end-to-end proof is the first real payment, once 13.5 bis has landed: a small amount with the user's own card, refunded at once; its delivery reads in the dashboard (Developers -> Webhooks -> the endpoint -> its events). Say so in the recap.
 
-If **no** -> skip, and remind the user to test with a real card (small amount) on their first real payment.
-
-### 10.7 - Disable the old test webhook (optional)
+### 13.7 - Disable the old test webhook (optional)
 
 ```
 Show:
@@ -699,13 +718,13 @@ STRIPE_API_KEY="$SK_TEST" stripe webhook_endpoints update <test-wh-id> --disable
 
 If **no / by default** -> skip.
 
-### 10.8 - Update CLAUDE.md
+### 13.8 - Update CLAUDE.md
 
 Update the CLAUDE.md stack line (which says "Currently in **TEST mode**") so it reflects the switch to live. Via `_update-claude-md`:
 - Replace `"Currently in **TEST mode**"` with `"Currently in **LIVE mode** (production)"`
 - Add a note `"Live webhook: wh_xxx pointing to https://<domain>/api/webhooks/stripe"` if it is not already there
 
-### 10.9 - Final recap
+### 13.9 - Final recap
 
 First remove the file that held the live keys: they are now at the hosting, and it has no reason to stay on the machine.
 
@@ -718,21 +737,21 @@ If the migration stopped before this point (KYC incomplete, hardcoded prices), t
 > ✅ **Stripe switched to LIVE mode**
 >
 > **Configured automatically:**
-> - ✅ Live keys pushed to Vercel (production + preview)
+> - ✅ Live keys pushed to your hosting (production + preview)
 > - ✅ Live webhook `<wh_id>` created on https://<domain>/api/webhooks/stripe (events: <list>)
-> - ✅ Live webhook signing secret pushed to Vercel
-> - [✅ Test webhook disabled - if choice 10.7]
+> - ✅ Live webhook signing secret pushed to your hosting
+> - ✅ Production redeployed with the live keys (13.5 bis) [or: ⚠️ not redeployed yet - the site still runs on the test keys until its next deployment, if the user declined or the deployment failed]
+> - [✅ Test webhook disabled - if choice 13.7]
 >
 > **Verified manually by you:**
 > - ✅ Stripe account KYC (charges_enabled = true)
 > - [✅ Price IDs migrated to price_data / lookup_key - if applicable]
-> - [✅ Vercel plan: Pro, checked in 10.0 - if it read `pro` or `enterprise`]
+> - [✅ Hosting plan allows commercial use, checked in 13.0 - if `commercialUse` read `true`]
 >
 > **Important**:
 > - Your local `.env` keeps the TEST webhook secret (for `stripe listen` in dev) - this is intentional.
-> - The Vercel redeploy is needed for the new keys to be active - tell me *"deploy"* if you have not pushed yet.
-> - First live payment = test with a small-amount card of your own (like 1 EUR) to validate the whole end-to-end flow.
-> - [⚠️ **Vercel plan still Hobby**: upgrade to Pro before promoting the site, or Vercel may pause it - if choice 2 in 10.0]
+> - First live payment = test with a small-amount card of your own (like 1 EUR), once the redeploy has landed, to validate the whole end-to-end flow: check the live webhook's delivery in the dashboard, then refund it.
+> - [⚠️ **Hosting plan still without commercial use**: change it before promoting the site, or <displayName> may pause it - if choice 2 in 13.0]
 
 
 ---

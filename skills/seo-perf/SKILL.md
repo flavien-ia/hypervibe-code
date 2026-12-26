@@ -2,7 +2,7 @@
 name: seo-perf
 description: "Measures the real performance of a deployed Next.js site via the PageSpeed Insights API (Google-side Lighthouse), on representative pages, then proposes fixes prioritized by measured impact. Confronts the SEO work with objective numbers (Core Web Vitals, performance/accessibility/SEO/best-practices scores). Auto-invoked at the end of /seo (flag --from-seo); also callable standalone when the user wants to re-measure their performance."
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # seo-perf: Measured performance audit (PageSpeed Insights / Lighthouse)
@@ -18,6 +18,11 @@ You measure the real performance of the **deployed** site with the PageSpeed Ins
 **What this audit brings that reading the code alone does not**: numbers measured on the deployed build (LCP, CLS, INP in milliseconds), the reality of the bundle after build, prioritization by real impact, and (when traffic exists) the Core Web Vitals experienced by real visitors. It is a layer of **measurement and ground-truth**, not a new detection engine: the purely structural checks (presence of `next/image`, `alt`, etc.) are already covered by the static audit of `/seo`.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -56,14 +61,20 @@ The user is neither a developer nor a performance expert. The report must be rea
 
 ### 0a: Is the site deployed?
 
-The audit is about the **live production URL**, not the local code. Get the project's prod URL (the `NEXT_PUBLIC_SITE_URL` or `NEXT_PUBLIC_APP_URL` variable in `.env`, or the known custom domain). Verify that it responds:
+The audit is about the **live production URL**, not the local code. That address is **read** at the site's host: never composed, and never taken from the local `.env` (locally, `NEXT_PUBLIC_APP_URL` is the development address, or is missing):
+
+```bash
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address
+```
+
+`url` in the answer is the production address (the site's own domain when it has one), `aliases` its other addresses. Verify that `url` responds:
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}" --max-time 20 "<URL_PROD>"
 ```
 
-- If the URL does not exist or returns an error, explain that `seo-perf` measures a site that is **online**, so it must first be deployed (ask me to deploy). Stop cleanly.
-- If the URL still points to a `.vercel.app` (no custom domain), continue anyway, but mention it (the numbers are still valid).
+- Exit code 4 (no site at the host for this project, or never put into production), or the URL returns an error: explain that `seo-perf` measures a site that is **online**, so it must first be deployed (ask me to deploy). Stop cleanly. Exit code 2 or 3: the vault is closed, follow **`_ensure-vault`** and read again. Exit code 7: the host is not set up on this machine (`/start-hypervibe-code`).
+- If the URL is still the site's default address at its host (its host name ends in the host's shared domain, the `sharedDomain` that `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements` returns: no custom domain), continue anyway, but mention it (the numbers are still valid).
 
 ### 0b: Is the PageSpeed Insights key in the vault?
 
@@ -76,7 +87,7 @@ KEY=$(node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" get PAGESPEED api
 ```
 
 - **exit 0**: key present, continue.
-- **exit 2 or 3** (vault locked / expired): warn the user ("the vault is locked, a window will open for your master password"), launch `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>` (blocking), then retry the read.
+- **exit 2 or 3** (vault closed): follow **`_ensure-vault`**, then retry the read.
 - **exit 4** (key absent): this is the first use of `seo-perf` on this machine. Guide the key creation by following the **"Create the PageSpeed Insights key" appendix** below (hardcoded how-to, follow it as-is). Once the user has the key, store it via the vault's masked window:
 
   ```bash
@@ -90,7 +101,7 @@ KEY=$(node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" get PAGESPEED api
   ```bash
   node "${CLAUDE_SKILL_DIR}/../../scripts/remember-global-key.mjs" \
     --name PAGESPEED \
-    --line "PAGESPEED (champ api_key) : clé Google PageSpeed Insights, gratuite et globale (réutilisable sur tous les projets). Lue par la skill seo-perf via scripts/psi-audit.mjs. Récupération : KEY=\$(bw-get PAGESPEED api_key)."
+    --line "PAGESPEED (field api_key): Google PageSpeed Insights key, free and global (reusable across projects). Read by the seo-perf skill through scripts/psi-audit.mjs, from the harness's vault: scripts/vault/vault.mjs get PAGESPEED api_key."
   ```
 
 **Never display the value of the key.** It is read into a shell variable and passed to the script via the `PSI_KEY` env variable.
@@ -139,7 +150,7 @@ Options:
 
 ## Step 3: Run the audit
 
-Run the bundled engine on the selected URLs. Pass it the key via the `PSI_KEY` env (never in plain text on the command line), and `--warmup` (a preliminary hit on each page to wake up the Vercel serverless function and **avoid measuring a cold start**, which would artificially inflate the LCP / TTFB).
+Run the bundled engine on the selected URLs. Pass it the key via the `PSI_KEY` env (never in plain text on the command line), and `--warmup` (a preliminary hit on each page to wake up the site's server functions at its host and **avoid measuring a cold start**, which would artificially inflate the LCP / TTFB).
 
 ```bash
 PSI_KEY=$(node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" get PAGESPEED api_key 2>/dev/null) \
@@ -202,7 +213,7 @@ From the `diagnostics` and `opportunities`, propose fixes. **Strictly distinguis
 |---|---|
 | `color-contrast` | Touches the **brand colors** (e.g. a signature yellow on a light background). It is a design decision, not a patch. Propose a lead, let them decide. |
 | High LCP/INP/TBT due to heavy client JS (`bootup-time`, `mainthread-work-breakdown`, `max-potential-fid`) | Requires **architecture** choices (reduce JS, server components), not a mechanical tweak. |
-| Server response time / TTFB (`server-response-time`) | Depends on the hosting (Vercel cold starts), not on the page code. |
+| Server response time / TTFB (`server-response-time`) | Depends on the hosting (cold starts at the site's host), not on the page code. |
 | Number identified as **measurement noise** in Step 3 | You do not fix an unstable number. |
 
 ### Rules of the improvement pass

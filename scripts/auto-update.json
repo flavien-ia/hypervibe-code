@@ -1,0 +1,7 @@
+{
+  "title": "Hypervibe Code",
+  "updater": "scripts/update/update-hypervibe.mjs",
+  "skill": "update-hypervibe-code",
+  "after": "scripts/update/after-update.mjs",
+  "guardsChanges": true
+}

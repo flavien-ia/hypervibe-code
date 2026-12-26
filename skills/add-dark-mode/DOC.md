@@ -8,9 +8,9 @@ Enables **dark mode** on your site (light / dark / system), with a ready-to-use 
 - You want your site to automatically respect visitors' system preference (macOS/Windows in dark = your site in dark)
 - You want to add a light / dark / system **selector** in your header or footer
 
-## How it goes
+## How it works
 
-1. **Check**: if dark mode is already in place, Hypervibe offers you a menu (change the default mode, reinstall the button, redo the color audit, place the button in the UI, or uninstall).
+1. **Check**: if dark mode is already in place, Hypervibe Code offers you a menu (change the default mode, reinstall the button, redo the color audit, place the button in the UI, or uninstall).
 
 2. **Project detection**: Hypervibe verifies that it really is a Next.js project with **Tailwind v4**. For Tailwind v3 projects, it explains how to migrate first.
 

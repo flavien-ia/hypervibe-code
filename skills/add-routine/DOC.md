@@ -11,9 +11,9 @@ Create a recurring mission for your own Claude: a morning brief, a Friday analys
 
 The criterion: the output is **for you** (or your organisation), not for your app or its users.
 
-## How it goes
+## How it works
 
-1. **You describe the mission and the pace.** If your sentence already says it all ("brief me every morning on my competitors"), Hypervibe asks nothing more.
+1. **You describe the mission and the pace.** If your sentence already says it all ("brief me every morning on my competitors"), Hypervibe Code asks nothing more.
 
 2. **The guard**: if what you describe actually serves your app (cleaning the database, emailing your customers...), Hypervibe stops you honestly and reroutes: an app must never depend on your personal Claude account.
 

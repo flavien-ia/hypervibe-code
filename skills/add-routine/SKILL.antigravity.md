@@ -12,7 +12,7 @@ description: "Create a recurring AI mission for YOURSELF, run on a schedule by t
 
 ## What this skill is
 
-A thin, user-invocable front for the routine engine (**`_create-routine`**), so that the two shapes a user can name for themselves have a clean direct entry: `/add-cron` (scheduled app task) and `/add-routine` (personal recurring AI mission). The other two, an event-triggered in-app pipeline and an autonomous product agent, are chosen by `/add-automation`, which remains the orchestrator.
+A thin, user-invocable front for the routine engine (**`_create-routine`**), so that the two shapes a user can name for themselves have a clean direct entry: `/add-cron` (scheduled app task) and `/add-routine` (personal recurring AI mission). What starts on an event, and any need whose shape is unclear, goes to `/add-automation`.
 
 ## Step 1 - Gather the mission (light discovery)
 
@@ -41,4 +41,4 @@ Relay the engine's result:
 > ✅ Your routine **<display name>** is ready: <mission in 1 sentence>, <schedule in plain words>. Switch it on in the **Automations** dashboard of Antigravity; its runs appear there.
 > To manage it, just tell me: *"pause my routine"*, *"change the schedule"*, *"show me its last run"*, *"delete it"*.
 
-If the routine touches a Hypervibe project (e.g. "analyze MY PROJECT's errors weekly"), also invoke `_update-claude-md` on that project with the `## Routines (opérateur)` section, same format as `/add-automation` Branch D.
+If the routine touches a Hypervibe project (e.g. "analyze MY PROJECT's errors weekly"), also invoke `_update-claude-md` on that project with the `## Routines (opérateur)` section, same format as in `/add-automation`.

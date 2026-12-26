@@ -21,8 +21,8 @@
 //
 // What it does NOT do (Claude handles):
 //   - pnpm add next-intl (run before invoking the script).
-//   - Middleware: merging with an existing src/middleware.ts (hostname routing etc).
-//     The script creates src/middleware.ts ONLY if absent.
+//   - Middleware: the script never writes src/middleware.ts. Claude creates it when absent, or
+//     merges the routing into the existing one (hostname routing etc), as its last message says.
 //   - Moving existing pages (src/app/page.tsx, etc.) under src/app/[locale]/.
 //   - Augmenting [locale]/layout.tsx with providers (TRPCReactProvider, fonts, etc.).
 //
@@ -33,8 +33,9 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { missingScript } from "./plugin-check.mjs";
 import { spawnSync } from "node:child_process";
-import { ensureSiteUrl } from "./_site-url.mjs";
+import { ensureSiteUrl, hostDeployment } from "./_site-url.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -124,8 +125,16 @@ writeFileSync(
   `import { createNavigation } from "next-intl/navigation";
 import { routing } from "./routing";
 
-export const { Link, redirect, usePathname, useRouter, getPathname } =
-  createNavigation(routing);
+const navigation = createNavigation(routing);
+
+export const { Link, usePathname, useRouter, getPathname } = navigation;
+
+// Declared with its return type: TypeScript then knows that nothing runs after a redirect, and a
+// value checked just before it (\`if (!session) redirect(...)\`) stays narrowed after it. Taken
+// straight from createNavigation, the function lost that, and \`session.user\` failed to compile.
+export function redirect(...args: Parameters<typeof navigation.redirect>): never {
+  return navigation.redirect(...args);
+}
 `,
 );
 actions.push(`✓ ${join(i18nDir, "navigation.ts")}`);
@@ -133,19 +142,22 @@ actions.push(`✓ ${join(i18nDir, "navigation.ts")}`);
 // ─── 2. src/i18n/request.ts ──────────────────────────────────────────
 writeFileSync(
   join(i18nDir, "request.ts"),
-  `import { getRequestConfig } from "next-intl/server";
+  `import { hasLocale, type AbstractIntlMessages } from "next-intl";
+import { getRequestConfig } from "next-intl/server";
 import { routing } from "./routing";
 
 export default getRequestConfig(async ({ requestLocale }) => {
-  let locale = await requestLocale;
+  // hasLocale narrows the locale without a cast: \`locale as ...\` is refused by the project's lint
+  // (no-unnecessary-type-assertion), which blocks next build while tsc says nothing.
+  const requested = await requestLocale;
+  const locale = hasLocale(routing.locales, requested) ? requested : routing.defaultLocale;
 
-  if (!locale || !routing.locales.includes(locale as (typeof routing.locales)[number])) {
-    locale = routing.defaultLocale;
-  }
-
+  // A JSON file imported by its name is \`any\` to TypeScript: typed here, or the lint refuses
+  // the assignment (no-unsafe-assignment, no-unsafe-member-access).
+  const file = (await import(\`../../messages/\${locale}.json\`)) as { default: AbstractIntlMessages };
   return {
     locale,
-    messages: (await import(\`../../messages/\${locale}.json\`)).default,
+    messages: file.default,
   };
 });
 `,
@@ -154,13 +166,13 @@ actions.push(`✓ ${join(i18nDir, "request.ts")}`);
 
 // The site's address, read by the metadata and the sitemap below (3.4.12: no localhost in
 // production when NEXT_PUBLIC_APP_URL is missing there).
-actions.push(`✓ ${join(webDir, "src/lib/site-url.ts")}: ${ensureSiteUrl(webDir) === "created" ? "created" : "already exists"}`);
+actions.push(`✓ ${join(webDir, "src/lib/site-url.ts")}: ${ensureSiteUrl(webDir, { deploymentEnv: await hostDeployment(webDir) }) === "created" ? "created" : "already exists"}`);
 
 // ─── 2bis. src/i18n/metadata.ts (per-page canonical + hreflang) ──────
 // canonical/hreflang MUST be set per page, never in a layout: Next.js
 // inherits layout metadata, so a layout-level `alternates` makes every
 // child page canonicalize to the same URL (Google then treats all pages
-// as duplicates of the home - bug shipped to two projects).
+// as duplicates of the home - bug shipped to atlas/orion).
 writeFileSync(
   join(i18nDir, "metadata.ts"),
   `import { siteUrl } from "~/lib/site-url";
@@ -219,7 +231,12 @@ for (const loc of locales) {
 // to maintain a hardcoded list here.
 {
   const upgradeScript = join(__dirname, "_i18n-upgrade.mjs");
-  if (existsSync(upgradeScript)) {
+  const damaged = missingScript(upgradeScript);
+  if (damaged) {
+    console.error(`❌ ${damaged}`);
+    process.exit(1);
+  }
+  {
     const res = spawnSync(
       "node",
       [upgradeScript, "--web-dir", webDir],
@@ -231,8 +248,6 @@ for (const loc of locales) {
     } else {
       warnings.push(`i18n retrofit had failures: ${(res.stderr || "").trim()}`);
     }
-  } else {
-    warnings.push("_i18n-upgrade.mjs missing - feature retrofit skipped");
   }
 }
 
@@ -240,7 +255,7 @@ for (const loc of locales) {
 mkdirSync(localeAppDir, { recursive: true });
 writeFileSync(
   join(localeAppDir, "layout.tsx"),
-  `import { NextIntlClientProvider } from "next-intl";
+  `import { NextIntlClientProvider, hasLocale } from "next-intl";
 import { getMessages, setRequestLocale } from "next-intl/server";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
@@ -272,7 +287,7 @@ export default async function LocaleLayout({
 }) {
   const { locale } = await params;
 
-  if (!routing.locales.includes(locale as (typeof routing.locales)[number])) {
+  if (!hasLocale(routing.locales, locale)) {
     notFound();
   }
 
@@ -298,7 +313,7 @@ actions.push(`✓ ${join(localeAppDir, "layout.tsx")}`);
 // ─── 4bis. 404 pattern: [locale]/[...rest] catch-all + not-found ─────
 // Without a catch-all under [locale], unknown URLs match NO route, so the
 // [locale]/not-found.tsx is never rendered and Next.js serves its default
-// bare 404 in production (bug seen on three projects).
+// bare 404 in production (bug seen on atlas/orion/vega).
 const restDir = join(localeAppDir, "[...rest]");
 mkdirSync(restDir, { recursive: true });
 writeFileSync(

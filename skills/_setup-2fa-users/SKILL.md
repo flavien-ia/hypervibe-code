@@ -2,7 +2,7 @@
 name: _setup-2fa-users
 description: Internal. Sets up optional per-user 2FA (TOTP) on a hypervibe user-accounts auth. Each user enables 2FA from their account page (scan a QR, confirm a code), with the secret + one-off backup codes stored per-user in the database. Login asks for the code after the password only for users who enabled it. Invoked by /add-2fa when the project is in users mode. Claude-piloted (no script) because the account page and signin flow are project-specific. Not meant to be invoked directly by users.
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Setup 2FA - Users mode (optional per user, in DB)
@@ -123,6 +123,8 @@ export async function consumeUserBackupCode(userId: string, code: string) {
 
 ## Step 4 - Enrollment server actions (`src/app/account/two-factor-actions.ts`)
 
+On a multilingual site, the `account/` and `signin/` folders named from here on are the ones under `src/app/[locale]/`: write each file beside the page it serves, wherever that page already is.
+
 Generate the secret on the server, return the **QR (SVG)** so it can be displayed in the browser (never the chat). Replace `<ISSUER>` with the project name.
 
 ```ts
@@ -186,14 +188,14 @@ Style: reuse the project's shadcn/ui components (Card, Button, Input, toast). Im
 
 ## Step 6 - 2FA step at login (the sensitive point)
 
-The users flow logs in via `signIn("credentials", …)`. Add a 2FA step **only for accounts that enabled it**. Recommended approach (mirror of admin mode):
+The users flow logs in via `signIn("credentials", …)`. If the project has no `src/lib/client-ip.ts` (a sign-in made by an earlier version), write it first: `node "${CLAUDE_SKILL_DIR}/../../scripts/_client-ip.mjs" --write --project-dir "<WEB_DIR>"`; no `src/server/account-email.ts`: `node "${CLAUDE_SKILL_DIR}/../../scripts/_account-email.mjs" --web-dir "<WEB_DIR>"`. Add a 2FA step **only for accounts that enabled it**. Recommended approach (mirror of admin mode):
 
 1. Create a **server action** `loginAction({ email, password, code? })` in `src/app/signin/actions.ts`:
-   - rate-limit with the key `login:<ip>` (see `~/lib/rate-limit`), the key `authorize()` counts on too,
-   - check email + password (DB lookup + `verifyPassword`) → if KO `bad_credentials`,
-   - if `isTwoFactorEnabled(userId)`: require `code` (`2fa_required` if absent), check `verifyTotp(secret, code) || consumeUserBackupCode(userId, code)` → `invalid_code` otherwise,
-   - emit a **signed proof** (HMAC `AUTH_SECRET`, like admin mode: create a reduced `src/lib/auth-2fa.ts` with `createLoginProof`/`verifyLoginProof`) and call `signIn("credentials", { email, proof, redirect: false })`.
-2. Adapt the **Credentials provider** in `src/server/auth.ts`: a `proof` field in addition to `password`. **A password alone must never open an account that enabled 2FA**: the sign-in route (`/api/auth/callback/credentials`) can be called directly, without the action, so `authorize()` accepts the password ONLY for an account that has NOT enabled 2FA (`isTwoFactorEnabled(user.id)` false); for an account that enabled it, only a valid signed proof (`verifyLoginProof`) opens the session, and the password alone gives `null`. Never "the password OR the proof" for everyone: that lets anyone who knows the password skip the second factor. Keep the user DB lookup (id, email…). Keep the limit (`TooManyAttempts`), with one change, as `${CLAUDE_SKILL_DIR}/../../templates/2fa/auth.ts` does: a request that carries a valid proof is not counted (the action has already counted it, under the same key), any other request is. A forged proof then never buys more attempts, and a sign-in in two steps never counts twice. The shape to write (with the imports of the users template, `verifyLoginProof` from `~/lib/auth-2fa` and `isTwoFactorEnabled` from `~/lib/user-2fa`):
+   - rate-limit with the key `login:<ip>` (see `~/lib/rate-limit`), the key `authorize()` counts on too: `const ip = clientIp(await headers())` from `~/lib/client-ip`, counted only when it is not null (never `x-forwarded-for` read by hand, never a count shared by the requests without an address); then the account's own count, whatever address asks, `accountKey(await headers(), "login:account:", email)`, the key `authorize()` counts on too,
+   - check email + password (`findAccountByEmail(email)` from `~/server/account-email`, which finds the account however its address is typed, + `verifyPassword`) → if KO `bad_credentials`,
+   - if `isTwoFactorEnabled(userId)`: require `code` (`2fa_required` if absent), count the attempt on the code's own key before checking it (``checkRateLimit(`login:code:${userId}`)``: five tries in 15 minutes for the account, which only someone who already has the password can reach), check `verifyTotp(secret, code) || consumeUserBackupCode(userId, code)` → `invalid_code` otherwise,
+   - emit a **signed proof** (HMAC `AUTH_SECRET`, like admin mode: create a reduced `src/lib/auth-2fa.ts` with `createLoginProof`/`verifyLoginProof`) and call `signIn("credentials", { email: user.email, proof: createLoginProof(user.email), redirect: false })`: the address the account bears, never the one typed.
+2. Adapt the **Credentials provider** in `src/server/auth.ts`: a `proof` field in addition to `password`. **A password alone must never open an account that enabled 2FA**: the sign-in route (`/api/auth/callback/credentials`) can be called directly, without the action, so `authorize()` accepts the password ONLY for an account that has NOT enabled 2FA (`isTwoFactorEnabled(user.id)` false); for an account that enabled it, only a valid signed proof (`verifyLoginProof`) opens the session, and the password alone gives `null`. Never "the password OR the proof" for everyone: that lets anyone who knows the password skip the second factor. Keep the user DB lookup (id, email…). Keep the limit (`TooManyAttempts`), with one change, as `${CLAUDE_SKILL_DIR}/../../templates/2fa/auth.ts` does: a request that carries a valid proof is not counted (the action has already counted it, under the same key), any other request is. A forged proof then never buys more attempts, and a sign-in in two steps never counts twice. The shape to write (with the imports of the users template, `import { accountKey, clientIp } from "~/lib/client-ip";` and `import { findAccountByEmail } from "~/server/account-email";` among them, `verifyLoginProof` from `~/lib/auth-2fa` and `isTwoFactorEnabled` from `~/lib/user-2fa`):
 
    ```ts
    async authorize(credentials, request) {
@@ -203,14 +205,16 @@ The users flow logs in via `signIn("credentials", …)`. Add a 2FA step **only f
      // A proof signed by loginAction: the password and the second factor were checked there,
      // and the attempt counted. It alone opens an account that enabled 2FA.
      if (email && proof && verifyLoginProof(email, proof)) {
-       const user = await db.query.users.findFirst({ columns: { id: true, email: true, name: true, image: true, passwordHash: true }, where: eq(users.email, email) });
+       const user = await findAccountByEmail(email);
        return user ? { id: user.id, email: user.email, name: user.name, image: user.image } : null;
      }
-     // Anything else counts: a forged proof, a password.
-     const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
-     if (!checkRateLimit(`login:${ip}`).allowed) throw new TooManyAttempts();
+     // Anything else counts: a forged proof, a password. By the visitor's address, read where the
+     // project's host gives it, then by the account, whatever address asks.
+     const ip = clientIp(request.headers);
+     if (ip && !checkRateLimit(`login:${ip}`).allowed) throw new TooManyAttempts();
      if (!email || !password || proof) return null;
-     const user = await db.query.users.findFirst({ columns: { id: true, email: true, name: true, image: true, passwordHash: true }, where: eq(users.email, email) });
+     if (!checkRateLimit(accountKey(request.headers, "login:account:", email)).allowed) throw new TooManyAttempts();
+     const user = await findAccountByEmail(email);
      if (!user?.passwordHash) return null;
      const ok = await verifyPassword(password, user.passwordHash);
      // A password alone never opens an account that enabled 2FA, whoever calls the route.

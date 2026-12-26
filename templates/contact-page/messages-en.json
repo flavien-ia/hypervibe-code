@@ -12,6 +12,7 @@
       "emailInvalid": "Invalid email",
       "messageRequired": "Message is required",
       "rateLimit": "Too many attempts, try again in a few minutes.",
+      "humanCheck": "The anti-robot check did not pass, please try again.",
       "generic": "An error occurred, try again in a moment."
     }
   }

@@ -1,60 +1,41 @@
 #!/usr/bin/env node
 // quotas-fetch.mjs - Deterministic core for /quotas.
 //
-// Fetches free-tier usage in parallel from 6 services, outputs a single
+// Fetches free-tier usage in parallel from the services below, outputs a single
 // JSON document on stdout. Claude (in skills/quotas/SKILL.md) renders the
 // human-friendly table + verdicts.
 //
 // Services covered:
-//   - Neon (Postgres)            via REST + NEON_API_KEY
-//   - Cloudflare R2              via REST + GraphQL + CLOUDFLARE_API_TOKEN
-//   - Cloudflare Workers         via GraphQL Analytics + same token
-//   - Brevo                      via REST + BREVO_API_KEY
-//   - Resend                     via REST with RESEND_FULL_ACCESS_KEY
-//                                (self-healed: creates the key once via CLI
-//                                if absent, persists at User scope)
-//   - Vercel (Hobby)             via REST - partial (deployment count only,
-//                                bandwidth & function-time are gated on Pro)
+//   - the project's database      via the database facade (scripts/db/db.mjs)
+//   - the file storage           via the storage facade (scripts/storage/storage.mjs)
+//   - the clock of the scheduled jobs  via the clock facade (scripts/clock/clock.mjs)
+//   - the forge's automation minutes  via the forge facade (scripts/forge/forge.mjs), where its
+//                                key may read the month's usage report
+//   - the email senders         via the email facade (scripts/email/email.mjs): every sender
+//                                this harness ships whose account key is in the vault, its
+//                                module's quotas() (sent today and this month, the plan's
+//                                allowance dated in the module)
+//   - the site's host            via the host facade (scripts/host/host.mjs) - partial
+//                                (deployments and sites; traffic and compute are not
+//                                given by the host's API: its usage page is linked)
 //
-// Each fetcher runs under a 10s timeout. One service down doesn't kill the
-// run - Promise.allSettled ensures every result is collected.
+// Each service runs against a budget (BUDGET_MS, and LONG_BUDGET_MS for the database, which reads
+// each database's counters): past it, it is reported « délai dépassé » and the report goes out
+// with the others, never held up by one service (revue finale, 2.17). Each request of a provider
+// is bounded in its own module too. One service down doesn't kill the run - Promise.allSettled
+// ensures every result is collected.
 //
 // Usage:
-//   node quotas-fetch.mjs [--cf-account <id>]
+//   node quotas-fetch.mjs
 //
-// Output (stdout): JSON. Last line is `{"_quotas":...}` for easy parsing.
+// Output (stdout): one JSON document, {fetchedAt, billingCycle, services}.
 // Exit code: always 0 unless a fatal setup error occurs (then 1 with a JSON
 // {"_error": "..."} on stderr).
 
-import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { readUserEnv } from "./_read-user-env.mjs";
-import { writeUserEnv } from "./_write-user-env.mjs";
-import { getSecret } from "./vault/vault.mjs";
-import { resolveNeonOrg, withOrg } from "./neon-org.mjs";
-import { loadAuthToken } from "./_vercel-auth.mjs";
-
-/** Optional vault field: absent is a normal answer here, never a reason to give up. */
-function vaultGetOptional(item, field) {
-  try { return getSecret(item, field) || ""; } catch { return ""; }
-}
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
-// Free-tier limits live in a sidecar JSON (scripts/quotas-limits.json).
-// This is the single source of truth for "free plan caps". The script reads it
-// at runtime - no fallback embedded in code, no auto-update from the web. To
-// reflect provider changes, edit the JSON and ship a new plugin version.
-const LIMITS = JSON.parse(readFileSync(join(__dirname, "quotas-limits.json"), "utf8"));
-
-// ─── Args ─────────────────────────────────────────────────────────────
-const args = process.argv.slice(2);
-let cfAccountOverride = null;
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--cf-account" && args[i + 1]) cfAccountOverride = args[++i];
-}
+import { openDb } from "./db/db.mjs";
+import { openHost } from "./host/host.mjs";
+import { openClock } from "./clock/clock.mjs";
+import { openForge } from "./forge/forge.mjs";
 
 // ─── Time helpers ─────────────────────────────────────────────────────
 const NOW = new Date();
@@ -70,106 +51,6 @@ const billingCycle = {
   daysRemainingInMonth: Math.ceil((MONTH_END - NOW) / 86400000),
 };
 
-// ─── Fetch helper with timeout ───────────────────────────────────────
-//
-// The 10s default fits endpoints that return a fixed-size payload. Listing
-// endpoints that enumerate every project/bucket of an account grow with the
-// account and need an explicit, longer budget at the call site (see fetchNeon):
-// on a loaded account the listing alone exceeds 10s, the AbortController fires,
-// and the WHOLE service is reported as unavailable ("This operation was
-// aborted") even though the key and the API are perfectly fine.
-async function fetchJson(url, options = {}, timeoutMs = 10000) {
-  const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...options, signal: ac.signal });
-    const text = await res.text();
-    let json;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new Error(`Non-JSON response (HTTP ${res.status}): ${text.slice(0, 100)}`);
-    }
-    return { ok: res.ok, status: res.status, json };
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-// ─── The month's cost (3.4.16 / 2.4.15) ──────────────────────────────
-// Only what is read or computed for sure: Vercel's own billing on a paid plan, R2's storage
-// beyond its free 10 GB at its published price, Neon's free plan. Nothing is guessed, and what is
-// not counted is said (cost.notCounted). The skill shows it only when the person asks about cost.
-const R2_STANDARD_USD_PER_GB_MONTH = 0.015; // developers.cloudflare.com/r2/pricing, read on 23/10/2026
-const MONTH_FRACTION = (NOW - MONTH_START) / (MONTH_END - MONTH_START);
-
-/** A JSONL answer, one JSON object per line (Vercel's FOCUS billing charges). */
-async function fetchJsonLines(url, options = {}, timeoutMs = 20000) {
-  const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...options, signal: ac.signal });
-    const text = await res.text();
-    if (!res.ok) return { ok: false, status: res.status, lines: [] };
-    const lines = [];
-    for (const line of text.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        lines.push(JSON.parse(line));
-      } catch {
-        return { ok: false, status: res.status, lines: [], unreadable: true };
-      }
-    }
-    return { ok: true, status: res.status, lines };
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-/** The month's Vercel charges (GET /v1/billing/charges, FOCUS 1.3, from the 1st of the month to
- *  now): what is billed so far, and the month at this pace. Usage charges are projected over the
- *  month; the rest (the plan's seats, taxes, credits) counts once, never multiplied. */
-async function vercelMonthCost(token, teamId) {
-  const url = `https://api.vercel.com/v1/billing/charges?from=${encodeURIComponent(MONTH_START.toISOString())}&to=${encodeURIComponent(NOW.toISOString())}${teamId ? `&teamId=${encodeURIComponent(teamId)}` : ""}`;
-  const r = await fetchJsonLines(url, { headers: { Authorization: `Bearer ${token}` } }).catch(() => ({ ok: false, status: 0, lines: [] }));
-  if (!r.ok) {
-    return {
-      service: "vercel",
-      label: "Vercel",
-      status: "unavailable",
-      note: r.status === 403
-        ? "Vercel refuse de lire la facturation avec cette clé (il faut un rôle qui voit la facturation de l'équipe)."
-        : `Facturation Vercel illisible (${r.unreadable ? "réponse illisible" : `HTTP ${r.status || "sans réponse"}`}).`,
-    };
-  }
-  let usage = 0;
-  let other = 0;
-  const currencies = new Set();
-  for (const c of r.lines) {
-    const billed = Number(c?.BilledCost);
-    if (!Number.isFinite(billed)) continue;
-    if (c.BillingCurrency) currencies.add(String(c.BillingCurrency));
-    if (c.ChargeCategory === "Usage") usage += billed;
-    else other += billed;
-  }
-  const currency = currencies.size === 1 ? [...currencies][0] : currencies.size === 0 ? "USD" : null;
-  const round = (n) => Math.round(n * 100) / 100;
-  const early = MONTH_FRACTION < 1 / 31;
-  return {
-    service: "vercel",
-    label: "Vercel",
-    status: currency ? "measured" : "unavailable",
-    currency,
-    monthToDate: round(usage + other),
-    projected: currency && !early ? round(other + usage / MONTH_FRACTION) : null,
-    note: !currency
-      ? "Facturation Vercel en plusieurs devises : non additionnée."
-      : early
-        ? "Mois commencé depuis moins d'un jour : pas encore de projection."
-        : "Facturé depuis le 1er du mois ; l'usage est projeté au rythme actuel, le forfait compté une fois.",
-  };
-}
-
 function asMetric(name, used, limit, unit, scope = "account-month") {
   return {
     name,
@@ -181,761 +62,351 @@ function asMetric(name, used, limit, unit, scope = "account-month") {
   };
 }
 
-// ─── Self-healing Resend full-access key ─────────────────────────────
-function ensureResendFullAccessKey() {
-  // The Resend key lives in the vault (item RESEND, field api_key) - full-access by design.
-  // No more CLI minting. Falls back to a legacy env var during the migration period.
-  try {
-    const key = getSecret("RESEND", "api_key");
-    return { key, justCreated: false };
-  } catch (e) {
-    if (e.code === 2 || e.code === 3) {
-      return { key: null, justCreated: false, reason: "Coffre-fort verrouillé - déverrouille-le (bw unlock) puis réessaie." };
-    }
-    // code 4 (absente du coffre) → fallback env legacy ci-dessous.
-  }
-  const legacy = readUserEnv("RESEND_API_KEY") || readUserEnv("RESEND_FULL_ACCESS_KEY");
-  if (legacy) return { key: legacy, justCreated: false };
-  return {
-    key: null,
-    justCreated: false,
-    reason: 'Clé Resend absente du coffre. Range-la : `node scripts/vault/launch.mjs add --name RESEND --service Resend --fields "api_key:secret"`.',
-  };
-}
-
-// ─── Service: Neon ────────────────────────────────────────────────────
+// ─── Keys: every one read BEFORE the first request leaves ────────────────────
 //
-// Limits in scripts/quotas-limits.json under LIMITS.neon.free.
+// Reading the vault is synchronous and slow (about four seconds a field, measured on
+// 20/09/2026), and a synchronous read stops the whole process: the timers of the requests
+// already in flight keep running, and expire during it. A service then comes out "too slow"
+// when its answer had arrived. So main() reads every key first (readEveryKey), each one ONCE,
+// and a service takes its key from KEYS or from an opened facade: NOTHING in a service reads
+// the vault, the registry or a file by itself. The recette holds this (test-db-contract.mjs):
+// outside this block, no reader is called.
+
+// A key is named after what it serves in the report (the clock of the scheduled jobs, the
+// email, the hosting), like the capabilities of the stack: never after who provides it.
+
+/** The four facades, opened with their credential read (`eager`), or the error that says why.
+ *  The host's credential is the one its facade finds (a token in the environment, the sign-in of
+ *  the host's own tool on this machine, then the vault), read like every other script. */
+const settle = (p) => p.then((value) => ({ value }), (error) => ({ error }));
+let databaseOpened = null;
+let storageOpened = null;
+let hostOpened = null;
+let clockOpened = null;
+let forgeOpened = null;
+
+/** The email senders: each shipped one, its account key read here (a closed vault said, never
+ *  "not configured", S32), its module opened with that key; or the error that says why. */
+let emailOpened = [];
+
+async function readEveryKey() {
+  const email = await import("./email/email.mjs");
+  const { managementCredential } = await import("./email/credentials.mjs");
+  emailOpened = [];
+  for (const { provider, meta } of await email.shippedProviders()) {
+    let key;
+    try {
+      key = managementCredential(meta.secret)();
+    } catch (error) {
+      emailOpened.push({ provider, meta, error });
+      continue;
+    }
+    emailOpened.push({ provider, meta, ...(await settle(email.openEmail({ provider, projectDir: process.cwd(), credential: () => key }))) });
+  }
+  const { openStorage } = await import("./storage/storage.mjs");
+  databaseOpened = await settle(openDb({ projectDir: process.cwd(), eager: true }));
+  storageOpened = await settle(openStorage({ projectDir: process.cwd(), eager: true }));
+  hostOpened = await settle(openHost({ projectDir: process.cwd(), eager: true }));
+  clockOpened = await settle(openClock({ projectDir: process.cwd(), eager: true }));
+  forgeOpened = await settle(openForge({ projectDir: process.cwd() }));
+}
+// ─── End of the keys ─────────────────────────────────────────────────
+
+// ─── Service: the database ────────────────────────────────────────────────────
+//
+// Limits: the database module's limits(), in ONE dated place (scripts/db/contract.mjs, rule 6).
 //
 // IMPORTANT: BOTH storage and compute are per-project on Free Plan (not
 // account-wide!). Summing across projects and comparing to a single budget
 // is doubly wrong. We surface the heaviest project for each metric (the one
 // closest to its own per-project cap), plus list any project that's already
 // over its limit.
-async function fetchNeon() {
-  let apiKey;
-  let coffreFerme = false;
+export async function fetchDatabase(opened = databaseOpened) {
+  // The database side comes from the project's database module, through the facade
+  // (scripts/db/db.mjs): its consumption per database, and its ceilings from limits(), in
+  // ONE dated place. No provider is named here, and no number is typed here.
+  // Opened by readEveryKey(), its key already read: nothing blocks from here on.
+  if (opened.error) {
+    const e = opened.error;
+    if (e?.code === 2 || e?.code === 3) return svc("db", "Base de données", false, [], "Coffre-fort verrouillé : la clé de la base n'a pas pu être lue. Déverrouille-le puis réessaie (rien n'est à reconfigurer).");
+    if (e?.code === 7) return svc("db", "Base de données", false, [], `Clé de la base non configurée (coffre-fort). \`/start-hypervibe-code\` la met en place. ${String(e.message || "").slice(0, 160)}`);
+    return svc("db", "Base de données", false, [], e?.message || String(e));
+  }
+  const db = opened.value;
+  const label = `${db.displayName} (Postgres)`;
+  let q;
   try {
-    apiKey = getSecret("NEON", "api_key");
+    // The module reads each database's counters, eight at a time: the whole block has the
+    // long budget of safeRun, not the default one.
+    q = await db.module.quotas();
   } catch (e) {
     // Un coffre verrouillé (2) ou une session expirée (3) n'est pas une clé absente : le dire,
     // sinon la personne part créer une seconde clé pour un service déjà configuré.
-    coffreFerme = e?.code === 2 || e?.code === 3;
-    apiKey = readUserEnv("NEON_API_KEY");
-  }
-  if (!apiKey && coffreFerme) return svc("neon", "Neon (Postgres)", false, [], "Coffre-fort verrouillé : la clé Neon n'a pas pu être lue. Déverrouille-le puis réessaie (rien n'est à reconfigurer).");
-  if (!apiKey) return svc("neon", "Neon (Postgres)", false, [], "Clé API Neon non configurée (coffre-fort `NEON` ou env). `/start` la met en place.");
-
-  // Try to read the actual plan from the org endpoint so we can be honest
-  // about whether the displayed limits even apply.
-  // 45s like the list call below, and for the same non-obvious reason: the
-  // sibling service fetchers each run a SYNCHRONOUS vault read (spawnSync,
-  // seconds each) that blocks the event loop while this request is in flight.
-  // With the default 10s budget the timer expires DURING those blocks and
-  // aborts a request the API answered in <1s (seen 2026-08-02).
-  // Which organisation, though? This endpoint lists every organisation the key is a
-  // MEMBER of, other people's included, so reading [0] reported a stranger's plan
-  // whenever the account belonged to more than one. Resolve it properly, and only
-  // claim a plan when we know whose it is.
-  const org = await resolveNeonOrg(apiKey, vaultGetOptional);
-  const orgs = await fetchJson("https://console.neon.tech/api/v2/users/me/organizations", {
-    headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-  }, 45000);
-  const liste = orgs.ok ? orgs.json.organizations || [] : [];
-
-  // 45s (not the 10s default): this endpoint enumerates EVERY project of the
-  // account with its storage/compute counters, so it gets slower as the account
-  // fills up. The free tier allows 100 projects; at that scale the listing
-  // routinely takes >10s and the default budget would abort the whole Neon
-  // block, reporting "indisponible" on a perfectly healthy account.
-  const r = await fetchJson(withOrg("https://console.neon.tech/api/v2/projects?limit=400", org.orgId), {
-    headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-  }, 45000);
-  if (!r.ok) return svc("neon", "Neon (Postgres)", false, [], `API Neon: HTTP ${r.status}`);
-
-  const projects = r.json.projects || [];
-
-  // De quelle organisation ces projets viennent-ils ? Ils le disent eux-memes. C'est plus
-  // sur que de deviner : sans org_id resolu, Neon a repondu pour l'organisation par defaut
-  // du compte, et c'est SON plan qui s'applique aux chiffres ci-dessous. Annoncer
-  // "unknown" ferait conclure a tort qu'il n'y a pas de plafond.
-  const orgEffectif = org.orgId || projects[0]?.org_id || null;
-  const plan = orgEffectif
-    ? liste.find((o) => o.id === orgEffectif)?.plan || "free"
-    : liste.length === 1 ? liste[0].plan || "free" : "unknown";
-
-  // ⚠️ The LIST endpoint does NOT carry the consumption counters
-  // (compute_time_seconds / data_transfer_bytes are absent from its items;
-  // only synthetic_storage_size is there). The old code read `cpu_used_sec`
-  // from the list and therefore always reported 0 h of compute - the exact
-  // blind spot that let a compute leak go unnoticed in July 2026. The
-  // authoritative counters live on the per-project GET, so fan out one GET
-  // per project (bounded concurrency, the whole block has a 45s budget).
-  const details = [];
-  const CHUNK = 8;
-  for (let i = 0; i < projects.length; i += CHUNK) {
-    const chunk = await Promise.all(
-      projects.slice(i, i + CHUNK).map(async (p) => {
-        const d = await fetchJson(`https://console.neon.tech/api/v2/projects/${p.id}`, {
-          headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-        }, 15000).catch(() => null);
-        return d?.ok ? d.json.project : p; // fall back to the list item (storage only)
-      }),
-    );
-    details.push(...chunk);
+    if (e?.code === 2 || e?.code === 3) return svc(db.provider, label, false, [], "Coffre-fort verrouillé : la clé de la base n'a pas pu être lue. Déverrouille-le puis réessaie (rien n'est à reconfigurer).");
+    if (e?.code === 7) return svc(db.provider, label, false, [], `Clé de ${db.displayName} non configurée (coffre-fort). \`/start-hypervibe-code\` la met en place.`);
+    return svc(db.provider, label, false, [], e?.message || String(e));
   }
 
-  // The size of each project, read where Neon computes the free plan's cap: the sum of the
-  // logical_size of its branches ("The Free plan caps storage per project based on logical_size
-  // across branches", "Sum across branches to get total project storage": Neon's usage and cost
-  // calculations, read on 23/10/2026). The project's own figure (synthetic_storage_size) is a
-  // legacy counter: 0 on a usage-based plan (312 MB of a Launch account shown as 0 GB, a user's
-  // report, 22/10/2026), and 0 on the 17 projects of a free account on 16/10/2026, full databases
-  // included, behind a green 0 %. It is only a fallback now, when the branches do not answer.
-  // A size read nowhere is said, never shown as 0 GB.
-  const sizes = [];
-  for (let i = 0; i < details.length; i += CHUNK) {
-    const chunk = await Promise.all(
-      details.slice(i, i + CHUNK).map(async (p) => {
-        const b = await fetchJson(`https://console.neon.tech/api/v2/projects/${p.id}/branches`, {
-          headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-        }, 15000).catch(() => null);
-        if (b?.ok && Array.isArray(b.json?.branches)) {
-          return { bytes: b.json.branches.reduce((n, br) => n + (Number(br.logical_size) || 0), 0), from: "branches" };
-        }
-        const own = Number(p.synthetic_storage_size) || 0;
-        return own > 0 ? { bytes: own, from: "project" } : { bytes: 0, from: "unread" };
-      }),
-    );
-    sizes.push(...chunk);
-  }
-  const sizeUnread = details.filter((_, i) => sizes[i].from === "unread").map((p) => p.name);
-  const sizeFromProject = details.filter((_, i) => sizes[i].from === "project").map((p) => p.name);
+  const L = q.ceilings;
+  // Only what the provider gave: a counter it does not return is not a zero.
+  const said = (v) => typeof v === "number" && Number.isFinite(v);
+  const view = q.databases.filter((d) => !d.unread).map((d) => ({ name: d.name, storageGB: d.storageGB, storageFrom: d.storageFrom ?? null, computeH: d.computeHours, egressGB: d.egressGB }));
+  // Sorted on a counter, those the provider did not give last: a null is never a zero.
+  const by = (k) => [...view].sort((a, b) => (said(b[k]) ? b[k] : -1) - (said(a[k]) ? a[k] : -1));
+  const heaviestStorage = by("storageGB")[0] || { name: "-", storageGB: 0 };
+  const heaviestCompute = by("computeH")[0] || { name: "-", computeH: 0 };
+  const heaviestEgress = by("egressGB")[0] || { name: "-", egressGB: 0 };
+  const overStorageLimit = view.filter((p) => said(p.storageGB) && p.storageGB > L.storageGB);
+  const overComputeLimit = view.filter((p) => p.computeH > L.computeHours);
+  const overEgressLimit = view.filter((p) => p.egressGB > L.egressGB);
 
-  // Build per-project view. On Free, storage, compute AND egress are all capped
-  // per project. Egress was long treated here as pooled across the account;
-  // Neon's plans page states otherwise ("5 GB per project per month", "the
-  // network transfer allowance is per project", checked 2026-09-18), so a sum
-  // of small projects no longer reads as an alarm: only the heaviest one counts.
-  const projectsView = details.map((p, i) => ({
-    name: p.name,
-    sizeFrom: sizes[i].from,
-    storageGB: sizes[i].bytes / 1073741824,
-    computeH: (p.compute_time_seconds || 0) / 3600,
-    egressGB: (p.data_transfer_bytes || 0) / 1073741824,
-  }));
-
-  const projectsByStorage = [...projectsView].sort((a, b) => b.storageGB - a.storageGB);
-  const projectsByCompute = [...projectsView].sort((a, b) => b.computeH - a.computeH);
-  const projectsByEgress = [...projectsView].sort((a, b) => b.egressGB - a.egressGB);
-
-  const heaviestStorage = projectsByStorage[0] || { name: "-", storageGB: 0 };
-  const heaviestCompute = projectsByCompute[0] || { name: "-", computeH: 0 };
-  const heaviestEgress = projectsByEgress[0] || { name: "-", egressGB: 0 };
-
-  const L = LIMITS.neon.free;
-  const overStorageLimit = projectsView.filter((p) => p.storageGB > L.storageGBPerProject);
-  const overComputeLimit = projectsView.filter((p) => p.computeH > L.computeHoursPerProject);
-  const overEgressLimit = projectsView.filter((p) => p.egressGB > L.egressGBPerProjectPerMonth);
-
-  // Limits depend on the plan. Free = the per-project values from JSON.
-  // Launch/Scale = pay-as-you-go (no hard cap). We only show Free limits for
-  // free orgs; paid orgs see consumption without a limit bar.
-  const isFree = plan === "free";
-
-  // Never a green 0 % on a size nobody read: no project's size could be read, or every project
-  // weighs 0 while some of them compute or send data (an empty project still weighs a few
-  // megabytes). The storage is then "unavailable", with its reason.
-  const storageBlind =
-    projectsView.length > 0 &&
-    (sizeUnread.length === projectsView.length ||
-      (projectsView.every((p) => p.storageGB === 0) && projectsView.some((p) => p.computeH > 0 || p.egressGB > 0)));
+  // The ceilings only bind the free plan: a paid plan sees its consumption without a bar.
+  const isFree = q.ceilingsApply === true;
+  // Never a green 0 % on a size nobody read (the corrective 3.4.16 / 2.4.15, reported in R5c): no
+  // database's size could be read, or every one weighs 0 while some of them compute or send data
+  // (an empty database still weighs a few megabytes). The storage is then "unavailable", with why,
+  // and no figure. A size read on the database's own counter, or not at all, is said in the note.
+  const sizeUnread = view.filter((p) => !said(p.storageGB)).map((p) => p.name);
+  const sizeFromCounter = view.filter((p) => p.storageFrom === "project").map((p) => p.name);
+  const storageBlind = view.length > 0 && (sizeUnread.length === view.length || (view.every((p) => !said(p.storageGB) || p.storageGB === 0) && view.some((p) => (p.computeH ?? 0) > 0 || (p.egressGB ?? 0) > 0)));
   const storageBlindReason = !storageBlind
     ? null
-    : sizeUnread.length === projectsView.length
-      ? "Neon n'a donné la taille d'aucun projet (ni par ses branches, ni par le projet lui-même)."
-      : "Neon donne 0 octet pour chaque projet alors que du calcul ou du trafic sortant est compté : la taille n'est pas lisible ici.";
-  const totalStorageGB = projectsView.reduce((n, p) => n + p.storageGB, 0);
-
+    : sizeUnread.length === view.length
+      ? `${db.displayName} n'a donné la taille d'aucune base.`
+      : `${db.displayName} donne 0 octet pour chaque base alors que du calcul ou du trafic sortant est compté : la taille n'est pas lisible ici.`;
+  const totalStorageGB = view.reduce((n, p) => n + (said(p.storageGB) ? p.storageGB : 0), 0);
   const metrics = [
     storageBlind
-      ? {
-          name: "Storage projet le + gros",
-          used: null,
-          limit: isFree ? L.storageGBPerProject : null,
-          unit: "GB",
-          pctUsed: null,
-          scope: "per-project-month",
-          unavailable: `${storageBlindReason} À vérifier dans la console Neon (onglet Storage de chaque projet).`,
-        }
-      : asMetric(
-          `Storage projet le + gros (${heaviestStorage.name})`,
-          heaviestStorage.storageGB,
-          isFree ? L.storageGBPerProject : null,
-          "GB",
-          "per-project-month",
-        ),
-    // The free plan caps the total too, independently of the per-project cap (Neon's plans page,
-    // read on 23/10/2026: 1 GB per project, 20 GB across all projects).
-    ...(isFree && L.storageGBTotal && !storageBlind
-      ? [asMetric(`Storage total (${projectsView.length} projets)`, totalStorageGB, L.storageGBTotal, "GB", "account")]
-      : []),
-    asMetric(
-      `Compute projet le + actif (${heaviestCompute.name})`,
-      heaviestCompute.computeH,
-      isFree ? L.computeHoursPerProject : null,
-      "h",
-      "per-project-month",
-    ),
-    asMetric(
-      `Egress projet le + gourmand (${heaviestEgress.name})`,
-      heaviestEgress.egressGB,
-      isFree ? L.egressGBPerProjectPerMonth : null,
-      "GB",
-      "per-project-month",
-    ),
-    asMetric("Projets actifs", projects.length, isFree ? L.projectsMax : null, "projets", "account"),
-  ];
+      ? { name: "Storage projet le + gros", used: null, limit: isFree && said(L.storageGB) ? L.storageGB : null, unit: "GB", pctUsed: null, scope: "per-project-month", unavailable: `${storageBlindReason} À vérifier dans la console de ${db.displayName}.` }
+      : said(heaviestStorage.storageGB) ? asMetric(`Storage projet le + gros (${heaviestStorage.name})`, heaviestStorage.storageGB, isFree ? L.storageGB : null, "GB", "per-project-month") : null,
+    // The free plan may cap the storage of all the databases together too, apart from the cap of
+    // each one (the module says it in account.storageGBMax).
+    isFree && said(q.account?.storageGBMax) && !storageBlind ? asMetric(`Storage total (${view.length} projets)`, totalStorageGB, q.account.storageGBMax, "GB", "account") : null,
+    said(heaviestCompute.computeH) ? asMetric(`Compute projet le + actif (${heaviestCompute.name})`, heaviestCompute.computeH, isFree ? L.computeHours : null, "h", "per-project-month") : null,
+    said(heaviestEgress.egressGB) ? asMetric(`Egress projet le + gourmand (${heaviestEgress.name})`, heaviestEgress.egressGB, isFree ? L.egressGB : null, "GB", "per-project-month") : null,
+    asMetric("Projets actifs", q.account.databases, isFree ? q.account.databasesMax : null, "projets", "account"),
+  ].filter(Boolean);
+  const unsaid = view.length > 0 && [heaviestStorage.storageGB, heaviestCompute.computeH, heaviestEgress.egressGB].some((v) => !said(v));
 
   const overParts = [];
-  if (overStorageLimit.length) overParts.push(`storage > ${L.storageGBPerProject} GB sur ${overStorageLimit.length} projet(s) : ${overStorageLimit.map(p => p.name).join(", ")}`);
-  if (overComputeLimit.length) overParts.push(`compute > ${L.computeHoursPerProject} h sur ${overComputeLimit.length} projet(s) : ${overComputeLimit.map(p => p.name).join(", ")}`);
-  if (overEgressLimit.length) overParts.push(`egress > ${L.egressGBPerProjectPerMonth} GB sur ${overEgressLimit.length} projet(s) : ${overEgressLimit.map(p => p.name).join(", ")}`);
-
+  if (overStorageLimit.length) overParts.push(`storage > ${L.storageGB} GB sur ${overStorageLimit.length} projet(s) : ${overStorageLimit.map((p) => p.name).join(", ")}`);
+  if (overComputeLimit.length) overParts.push(`compute > ${L.computeHours} h sur ${overComputeLimit.length} projet(s) : ${overComputeLimit.map((p) => p.name).join(", ")}`);
+  if (overEgressLimit.length) overParts.push(`egress > ${L.egressGB} GB sur ${overEgressLimit.length} projet(s) : ${overEgressLimit.map((p) => p.name).join(", ")}`);
+  const unread = q.databases.filter((d) => d.unread).map((d) => d.name);
   const sizeNote = storageBlind
     ? ` ⚠️ Stockage indisponible : ${storageBlindReason}`
-    : (sizeFromProject.length ? ` Taille de ${sizeFromProject.length} projet(s) (${sizeFromProject.join(", ")}) lue sur le chiffre du projet : ses branches n'ont pas répondu.` : "") +
-      (sizeUnread.length ? ` ⚠️ Taille illisible pour ${sizeUnread.length} projet(s) (${sizeUnread.join(", ")}) : comptée 0, à vérifier dans la console Neon.` : "");
-  const note = (isFree
-    ? `Plan Free détecté. Limites par projet : ${L.storageGBPerProject} GB storage${L.storageGBTotal ? ` (${L.storageGBTotal} GB au total sur tous les projets)` : ""} · ${L.computeHoursPerProject} h compute · ${L.egressGBPerProjectPerMonth} GB egress par mois. Account : ${L.projectsMax} projets max. Vérifié le ${LIMITS.neon.lastChecked}.${overParts.length ? ` ⚠️ ${overParts.join(" · ")}` : ""}`
-    : `Plan ${plan} détecté. Pas de plafond dur (facturation à l'usage). Les chiffres ci-dessus reflètent ta consommation ce mois.`) + sizeNote;
+    : (sizeFromCounter.length ? ` Taille de ${sizeFromCounter.length} base(s) (${sizeFromCounter.join(", ")}) lue sur le compteur de la base : le détail n'a pas répondu.` : "") +
+      (sizeUnread.length ? ` ⚠️ Taille illisible pour ${sizeUnread.length} base(s) (${sizeUnread.join(", ")}) : laissée de côté, à vérifier dans la console de ${db.displayName}.` : "");
 
-  const breakdown = projects.length > 1 ? projectsByStorage.map((p) => ({
+  const note = (isFree
+    ? `${q.plan === "unknown" ? "Plan non déterminé : plafonds du plan gratuit affichés par prudence" : "Plan Free détecté"} (plafonds relus le ${q.checkedOn}). Limites par projet : ${ceilingsSaid(L) || "aucune donnée par le fournisseur"}.${said(q.account.storageGBMax) ? ` Stockage de toutes les bases ensemble : ${q.account.storageGBMax} GB au plus.` : ""}${said(q.account.databasesMax) ? ` Account : ${q.account.databasesMax} projets max.` : ""}${overParts.length ? " ⚠️ " + overParts.join(" ; ") : ""}`
+    : `Plan ${q.planName ?? q.plan} détecté. Pas de plafond dur (facturation à l'usage). Les chiffres ci-dessus reflètent ta consommation ce mois.${unsaid ? " Le fournisseur ne rend pas tous les compteurs : seuls ceux qu'il donne sont montrés." : ""}${q.price ? ` Une heure d'éveil coûte au moins ${Number(q.price.perAwakeHour).toFixed(2).replace(".", ",")} ${q.price.currency === "EUR" ? "€" : q.price.currency} : une base sollicitée plus souvent que son délai de veille reste éveillée en continu.` : ""}`)
+    + sizeNote
+    + (unread.length ? ` Non lus : ${unread.join(", ")}.` : "")
+    // What the module says of its own plan (a pause, a plan read or not), relayed (revue finale, 2.12).
+    + (q.note ? ` ${q.note}` : "")
+    + (q.organisation ? ` ${q.organisation}` : "");
+
+  const breakdown = view.length > 1 ? by("storageGB").map((p) => ({
     label: p.name,
-    storageGB: Math.round(p.storageGB * 1000) / 1000,
-    ...(p.sizeFrom === "unread" || storageBlind ? { storageUnread: true } : {}),
-    computeH: Math.round(p.computeH * 100) / 100,
-    egressGB: Math.round(p.egressGB * 1000) / 1000,
-    overStorage: p.storageGB > L.storageGBPerProject,
-    overCompute: p.computeH > L.computeHoursPerProject,
-    overEgress: p.egressGB > L.egressGBPerProjectPerMonth,
+    // A size nobody read stays absent, never a zero (the corrective 3.4.16, reported in R5c).
+    storageGB: said(p.storageGB) && !storageBlind ? Math.round(p.storageGB * 1000) / 1000 : null,
+    ...(!said(p.storageGB) || storageBlind ? { storageUnread: true } : {}),
+    // A counter the provider does not give stays absent, never a zero (revue finale, 2.12).
+    computeH: said(p.computeH) ? Math.round(p.computeH * 100) / 100 : null,
+    egressGB: said(p.egressGB) ? Math.round(p.egressGB * 1000) / 1000 : null,
+    overStorage: said(p.storageGB) && p.storageGB > L.storageGB,
+    overCompute: p.computeH > L.computeHours,
+    overEgress: p.egressGB > L.egressGB,
   })) : null;
 
-  const cost = isFree
-    ? { service: "neon", label: "Neon", status: "free", currency: "USD", monthToDate: 0, projected: 0, note: "Plan gratuit : 0 $." }
-    : { service: "neon", label: "Neon", status: "not-estimated", note: `Plan ${plan} : facturé à l'usage, la facture se lit dans la console Neon (Billing) ; elle n'est pas estimée ici.` };
-
-  return svc("neon", "Neon (Postgres)", true, metrics, note, breakdown, { cost });
+  // The month's cost as the module says it (free, or not estimated), gathered by main().
+  return svc(db.provider, label, true, metrics, note, breakdown, q.cost ? { cost: { service: db.provider, label: db.displayName, ...q.cost } } : null);
 }
 
-// ─── Service: Cloudflare (R2 + Workers) ──────────────────────────────
-async function fetchCloudflare() {
-  const token = readUserEnv("CLOUDFLARE_API_TOKEN");
-  if (!token) return [
-    svc("cloudflareR2", "Cloudflare R2 (stockage)", false, [], "CLOUDFLARE_API_TOKEN non configuré. `/start` le met en place."),
-    svc("cloudflareWorkers", "Cloudflare Workers", false, [], "CLOUDFLARE_API_TOKEN non configuré."),
-  ];
-
-  // Resolve account ID
-  let accountId = cfAccountOverride;
-  if (!accountId) {
-    const acc = await fetchJson("https://api.cloudflare.com/client/v4/accounts", {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    });
-    if (!acc.ok || !acc.json.success) {
-      return [
-        svc("cloudflareR2", "Cloudflare R2 (stockage)", false, [], "Échec récupération compte CF"),
-        svc("cloudflareWorkers", "Cloudflare Workers", false, [], "Échec récupération compte CF"),
-      ];
-    }
-    accountId = acc.json.result?.[0]?.id;
-    if (!accountId) {
-      return [
-        svc("cloudflareR2", "Cloudflare R2 (stockage)", false, [], "Aucun compte CF accessible"),
-        svc("cloudflareWorkers", "Cloudflare Workers", false, [], "Aucun compte CF accessible"),
-      ];
-    }
-  }
-
-  const r2 = await fetchR2(token, accountId);
-  const workers = await fetchWorkers(token, accountId);
-  return [r2, workers];
+/** The ceilings a database's plan gives, only those it gives: a ceiling the provider does not have
+ *  (no compute hours, say) is left out, never written "null" (revue finale, 2.12). */
+function ceilingsSaid(L) {
+  const n = (v) => typeof v === "number" && Number.isFinite(v);
+  return [n(L.storageGB) ? `${L.storageGB} GB storage` : null, n(L.computeHours) ? `${L.computeHours} h compute` : null, n(L.egressGB) ? `${L.egressGB} GB egress par mois` : null].filter(Boolean).join(" · ");
 }
 
-async function fetchR2(token, accountId) {
-  // Bucket list across BOTH jurisdictions (default + EU). R2 EU-jurisdiction
-  // buckets are invisible to the default endpoint and require the
-  // `cf-r2-jurisdiction: eu` header. We fetch both and merge, tagging each
-  // bucket with its jurisdiction so the breakdown shows it.
-  const bucketsDefault = await fetchJson(`https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-  });
-  if (!bucketsDefault.ok || !bucketsDefault.json.success) {
-    const msg = bucketsDefault.json?.errors?.[0]?.message || `HTTP ${bucketsDefault.status}`;
-    if (/not enabled|subscription|10000/i.test(msg)) {
-      return svc("cloudflareR2", "Cloudflare R2 (stockage)", false, [], "R2 non activé sur le compte (lance `/add-storage` pour l'activer)");
-    }
-    return svc("cloudflareR2", "Cloudflare R2 (stockage)", false, [], `API R2: ${msg}`);
+// ─── Service: the clock of the scheduled jobs, through the clock facade ─────
+// Its consumption and its ceilings come from the clock module chosen for this machine
+// (scripts/clock/): this file does not know which provider makes the clock tick.
+async function fetchClock() {
+  // Opened by readEveryKey(), its key already read: nothing blocks from here on.
+  const said = (e) =>
+    e?.code === 2 || e?.code === 3
+      ? "Coffre fermé : ouvre-le, puis relance /quotas."
+      : e?.code === 7
+        ? `Horloge des tâches planifiées pas encore en place sur ce compte (\`/start-hypervibe-code\` la met en place) : ${String(e.message || "").slice(0, 160)}`
+        : `Horloge : ${String(e?.message || e).slice(0, 200)}`;
+  if (clockOpened.error) return svc("clock", "Tâches planifiées", false, [], said(clockOpened.error));
+  const st = clockOpened.value;
+  const label = `${st.displayName} (tâches planifiées)`;
+  try {
+    const q = await st.module.quotas({ now: NOW });
+    const metrics = (q.metrics || []).map((m) => asMetric(m.name, m.used, m.limit, m.unit, m.scope));
+    return svc("clock", label, Boolean(q.available) && metrics.length > 0, metrics, q.note || null);
+  } catch (e) {
+    return svc("clock", label, false, [], said(e));
   }
-  const bucketsEu = await fetchJson(`https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "cf-r2-jurisdiction": "eu" },
-  });
-  // EU jurisdiction list failure is non-fatal - fall back to default-only list.
-  const bucketListDefault = (bucketsDefault.json.result?.buckets || []).map((b) => ({ ...b, jurisdiction: "default" }));
-  const bucketListEu = (bucketsEu.ok && bucketsEu.json?.success ? bucketsEu.json.result?.buckets || [] : []).map((b) => ({ ...b, jurisdiction: "eu" }));
-  const bucketList = [...bucketListDefault, ...bucketListEu];
-
-  // Storage: the latest sample of every bucket over the last 6 hours, summed by
-  // sumLatestBucketStorage (below). Operations: summed over the current month.
-  const gqlBody = {
-    query: `query R2Usage($accountTag: String!, $storageStart: String!, $start: String!, $end: String!) {
-      viewer {
-        accounts(filter: { accountTag: $accountTag }) {
-          r2StorageAdaptiveGroups(
-            limit: 10000
-            filter: { datetime_geq: $storageStart, datetime_leq: $end }
-            orderBy: [datetime_DESC]
-          ) {
-            max { payloadSize metadataSize objectCount }
-            dimensions { bucketName datetime }
-          }
-          r2OperationsAdaptiveGroups(
-            limit: 100
-            filter: { datetime_geq: $start, datetime_leq: $end }
-          ) {
-            sum { requests }
-            dimensions { actionType }
-          }
-        }
-      }
-    }`,
-    variables: {
-      accountTag: accountId,
-      storageStart: new Date(NOW.getTime() - 6 * 3600 * 1000).toISOString(),
-      start: MONTH_START.toISOString(),
-      end: NOW.toISOString(),
-    },
-  };
-  const gql = await fetchJson("https://api.cloudflare.com/client/v4/graphql", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(gqlBody),
-  });
-
-  let storageBytes = null;
-  let perBucket = [];
-  let classAOps = null;
-  let classBOps = null;
-  if (gql.ok && gql.json?.data?.viewer?.accounts?.[0]) {
-    const acc = gql.json.data.viewer.accounts[0];
-    const storageRows = acc.r2StorageAdaptiveGroups || [];
-    if (storageRows.length > 0) {
-      const latest = sumLatestBucketStorage(storageRows);
-      storageBytes = latest.bytes;
-      perBucket = latest.perBucket;
-    }
-    const opsBuckets = acc.r2OperationsAdaptiveGroups || [];
-    classAOps = 0;
-    classBOps = 0;
-    // Official R2 pricing (developers.cloudflare.com/r2/pricing). Anything that is
-    // neither class A nor free counts as class B (e.g. "ReportUsageSummary").
-    const CLASS_A = new Set(["ListBuckets", "PutBucket", "ListObjects", "PutObject", "CopyObject", "CompleteMultipartUpload", "CreateMultipartUpload", "LifecycleStorageTierTransition", "ListMultipartUploads", "UploadPart", "UploadPartCopy", "ListParts", "PutBucketEncryption", "PutBucketCors", "PutBucketLifecycleConfiguration"]);
-    const FREE = new Set(["DeleteObject", "DeleteBucket", "AbortMultipartUpload"]);
-    for (const b of opsBuckets) {
-      const action = b.dimensions?.actionType;
-      const reqs = b.sum?.requests || 0;
-      if (CLASS_A.has(action)) classAOps += reqs;
-      else if (!FREE.has(action)) classBOps += reqs;
-    }
-  }
-
-  // Free tier limits from quotas-limits.json
-  const R2 = LIMITS.cloudflareR2.free;
-  const metrics = [];
-  if (storageBytes !== null) metrics.push(asMetric("Storage", storageBytes / 1073741824, R2.storageGBPerMonth, "GB", "account-month"));
-  if (classAOps !== null) metrics.push(asMetric("Opérations classe A (writes)", classAOps, R2.classAOpsPerMonth, "ops", "account-month"));
-  if (classBOps !== null) metrics.push(asMetric("Opérations classe B (reads)", classBOps, R2.classBOpsPerMonth, "ops", "account-month"));
-  metrics.push(asMetric("Buckets", bucketList.length, null, "buckets", "account"));
-
-  // Each bucket with its size and its number of objects, the largest first, like Neon's projects
-  // (3.4.16): the account's sum said that storage was filling up, never which bucket. The size
-  // comes from the analytics, which name a bucket without its jurisdiction: a name that exists
-  // in both jurisdictions gets the size the analytics give that name. A bucket the analytics do
-  // not measure yet (created in the last hours) has no size, rather than 0. Read only: nothing
-  // here deletes anything.
-  const sizeOf = new Map(perBucket.map((b) => [b.name, b]));
-  const listed = new Set(bucketList.map((b) => b.name));
-  const rows = [
-    ...bucketList.map((b) => ({ name: b.name, jurisdiction: b.jurisdiction, creationDate: b.creation_date ?? null, measured: sizeOf.get(b.name) ?? null })),
-    // Measured but not listed: the EU list failed, or the bucket went in the last three hours.
-    ...perBucket.filter((b) => !listed.has(b.name)).map((b) => ({ name: b.name, jurisdiction: null, creationDate: null, measured: b })),
-  ];
-  const breakdown = rows.length > 0
-    ? rows
-        .map((b) => ({
-          label: `${b.name}${b.jurisdiction === "eu" ? " (EU)" : ""}`,
-          bucket: b.name,
-          jurisdiction: b.jurisdiction,
-          storageGB: b.measured ? Math.round((b.measured.bytes / 1073741824) * 1000) / 1000 : null,
-          objects: b.measured ? b.measured.objects : null,
-          creationDate: b.creationDate,
-        }))
-        .sort((a, b) => (b.storageGB ?? -1) - (a.storageGB ?? -1))
-    : null;
-
-  // The storage beyond the free 10 GB, at Standard storage's published price, if the size stays
-  // the same all month (R2 bills GB-months). Operations are not counted here.
-  const overGB = storageBytes === null ? null : Math.max(0, storageBytes / 1073741824 - R2.storageGBPerMonth);
-  const cost = overGB === null
-    ? { service: "cloudflareR2", label: "Cloudflare R2", status: "unavailable", note: "Taille R2 non mesurée : pas d'estimation." }
-    : {
-        service: "cloudflareR2",
-        label: "Cloudflare R2",
-        status: "estimated",
-        currency: "USD",
-        projected: Math.round(overGB * R2_STANDARD_USD_PER_GB_MONTH * 100) / 100,
-        note: overGB > 0
-          ? `${(Math.round(overGB * 100) / 100).toLocaleString("fr-FR")} GB au-delà des ${R2.storageGBPerMonth} GB gratuits, à ${R2_STANDARD_USD_PER_GB_MONTH} $ le GB-mois, si la taille reste la même tout le mois (opérations non comptées).`
-          : `Sous les ${R2.storageGBPerMonth} GB gratuits : 0 $ pour le stockage (opérations non comptées).`,
-      };
-
-  return svc(
-    "cloudflareR2",
-    "Cloudflare R2 (stockage)",
-    metrics.length > 1 || storageBytes !== null,
-    metrics,
-    storageBytes === null ? "Analytics R2 non disponibles (compte trop récent ou trop peu d'usage)" : null,
-    breakdown,
-    { cost },
-  );
 }
 
-// R2 storage for the whole account = the LATEST sample of each bucket, summed.
-// Cloudflare samples every bucket roughly every 30 minutes. Without grouping by
-// bucket, `max` returned the size of the single largest bucket, not the account:
-// 8.5 GB reported for 10.2 GB actually stored (2026-09-13). A bucket whose latest
-// sample lags the account's newest sample by more than 3 hours has been deleted:
-// it no longer counts.
-// perBucket: each bucket counted, {name, bytes, objects}, the largest first (3.4.16).
-function sumLatestBucketStorage(rows) {
-  const latest = new Map();
-  for (const r of rows || []) {
-    const bucket = r?.dimensions?.bucketName;
-    const at = Date.parse(r?.dimensions?.datetime ?? "");
-    if (!bucket || Number.isNaN(at)) continue;
-    const prev = latest.get(bucket);
-    if (!prev || at > prev.at) {
-      latest.set(bucket, {
-        at,
-        bytes: (r.max?.payloadSize || 0) + (r.max?.metadataSize || 0),
-        objects: r.max?.objectCount || 0,
-      });
-    }
+// ─── Service: the forge's automation minutes, through the forge facade ─────
+// The deployments, the previews and the scheduled tasks of the repositories all run on the
+// account's monthly automation minutes, and once they are spent the deployments stop too (lot 7,
+// defect 20). What was used comes from the forge's module (scripts/forge/): this file does not know
+// which forge keeps the code. A report the key may not read is said, with where to read it.
+async function fetchForge() {
+  const said = (e) => `Forge : ${String(e?.message || e).slice(0, 200)}`;
+  if (forgeOpened.error) return svc("forge", "Automatismes du dépôt", false, [], said(forgeOpened.error));
+  const st = forgeOpened.value;
+  const label = `${st.displayName} (minutes d'automatismes)`;
+  try {
+    const q = await st.module.quotas();
+    const metrics = (q.metrics || []).filter((m) => Number.isFinite(Number(m.used))).map((m) => asMetric("Minutes d'automatismes ce mois", Number(m.used), Number.isFinite(Number(m.included)) ? Number(m.included) : null, "min", "account-month"));
+    const billed = (q.metrics || []).reduce((n, m) => n + (Number.isFinite(Number(m.billed)) ? Number(m.billed) : 0), 0);
+    const note = [q.note || null, billed > 0 ? `${billed} minute(s) facturée(s) au-delà de ce que la formule inclut.` : null].filter(Boolean).join(" ") || null;
+    return svc("forge", label, Boolean(q.available) && metrics.length > 0, metrics, note);
+  } catch (e) {
+    return svc("forge", label, false, [], said(e));
   }
-  const newest = Math.max(0, ...[...latest.values()].map((v) => v.at));
-  let bytes = 0;
-  let objects = 0;
-  let buckets = 0;
-  const perBucket = [];
-  for (const [name, v] of latest) {
-    if (newest - v.at > 3 * 3600 * 1000) continue;
-    bytes += v.bytes;
-    objects += v.objects;
-    buckets++;
-    perBucket.push({ name, bytes: v.bytes, objects: v.objects });
-  }
-  perBucket.sort((a, b) => b.bytes - a.bytes);
-  return { bytes, objects, buckets, perBucket };
 }
 
-async function fetchWorkers(token, accountId) {
-  // Workers requests per day (free tier: 100k/day)
-  const gqlBody = {
-    query: `query WorkersUsage($accountTag: String!, $start: String!, $end: String!) {
-      viewer {
-        accounts(filter: { accountTag: $accountTag }) {
-          workersInvocationsAdaptive(
-            limit: 1
-            filter: { datetime_geq: $start, datetime_leq: $end }
-          ) {
-            sum { requests errors }
-          }
-        }
-      }
-    }`,
-    variables: {
-      accountTag: accountId,
-      start: DAY_START.toISOString(),
-      end: NOW.toISOString(),
-    },
-  };
-  const gql = await fetchJson("https://api.cloudflare.com/client/v4/graphql", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(gqlBody),
-  });
-
-  if (!gql.ok || !gql.json?.data?.viewer?.accounts?.[0]) {
-    return svc("cloudflareWorkers", "Cloudflare Workers", false, [], "Analytics Workers non disponibles (probablement aucun Worker déployé)");
+// ─── Service: file storage, through the storage facade ──────────────
+// The usage and the free-tier ceilings come from the storage module chosen for this
+// machine (scripts/storage/): this file does not know which provider keeps the files.
+export async function fetchStorage(opened = storageOpened) {
+  // Opened by readEveryKey(), its key already read: nothing blocks from here on. (`opened`:
+  // recettes only, a facade opened on a stand-in.)
+  if (opened.error) {
+    const e = opened.error;
+    const why = e?.code === 2 || e?.code === 3
+      ? "Coffre fermé : ouvre-le, puis relance /quotas."
+      : e?.code === 7
+        ? `Stockage pas encore en place sur ce compte (lance \`/add-storage\`) : ${String(e.message || "").slice(0, 160)}`
+        : `Stockage : ${String(e?.message || e).slice(0, 200)}`;
+    return svc("storage", "Stockage de fichiers", false, [], why);
   }
-  const data = gql.json.data.viewer.accounts[0].workersInvocationsAdaptive?.[0]?.sum;
-  const W = LIMITS.cloudflareWorkers.free;
-  if (!data) {
-    return svc(
-      "cloudflareWorkers",
-      "Cloudflare Workers",
-      true,
-      [asMetric("Requêtes aujourd'hui", 0, W.requestsPerDay, "requêtes", "account-day")],
-      "Aucune requête Worker aujourd'hui",
-    );
+  const st = opened.value;
+  const label = `${st.displayName} (stockage)`;
+  try {
+    const q = await st.module.quotas({ now: NOW });
+    const metrics = (q.metrics || []).map((m) => asMetric(m.name, m.used, m.limit, m.unit, m.scope));
+    // Each bucket with its size where the module measures it (the corrective 3.4.16, reported in
+    // R5c), and the month's cost of the storage where the module estimates it, gathered by main().
+    return svc("storage", label, Boolean(q.available) && metrics.length > 0, metrics, q.note || null, q.breakdown?.length ? q.breakdown : null, q.cost ? { cost: { service: "storage", label: st.displayName, ...q.cost } } : null);
+  } catch (e) {
+    const note = e.code === 2 || e.code === 3
+      ? "Coffre fermé : ouvre-le, puis relance /quotas."
+      : e.code === 7
+        ? `Stockage pas encore en place sur ce compte (lance \`/add-storage\`) : ${String(e.message || "").slice(0, 160)}`
+        : `Stockage : ${String(e.message || e).slice(0, 200)}`;
+    return svc("storage", label, false, [], note);
   }
-
-  return svc(
-    "cloudflareWorkers",
-    "Cloudflare Workers",
-    true,
-    [
-      asMetric("Requêtes aujourd'hui", data.requests || 0, W.requestsPerDay, "requêtes", "account-day"),
-      asMetric("Erreurs aujourd'hui", data.errors || 0, null, "erreurs", "account-day"),
-    ],
-  );
 }
 
-// ─── Service: Brevo ──────────────────────────────────────────────────
-async function fetchBrevo() {
-  const apiKey = readUserEnv("BREVO_API_KEY");
-  if (!apiKey) return svc("brevo", "Brevo (email)", false, [], "BREVO_API_KEY non configurée");
-
-  const r = await fetchJson("https://api.brevo.com/v3/account", {
-    headers: { "api-key": apiKey, Accept: "application/json" },
-  });
-  if (!r.ok) return svc("brevo", "Brevo (email)", false, [], `API Brevo: HTTP ${r.status}`);
-
-  // plan[] contains entries like:
-  //   { type: "free", creditsType: "sendLimit", credits: 300 }      → daily send limit
-  //   { type: "subscription", creditsType: "userLimit", credits: 1 }
-  // For free tier: "sendLimit" = daily quota of 300/day.
-  // We prefer the API-supplied limit (handles paid plans correctly), and fall
-  // back to LIMITS.brevo.free.emailsPerDay only if the API doesn't expose one.
-  const plans = r.json.plan || [];
-  const sendLimitEntry = plans.find((p) => p.creditsType === "sendLimit");
-  const dailyLimit = sendLimitEntry?.credits || LIMITS.brevo.free.emailsPerDay;
-  const planType = plans.map((p) => p.type).join("/") || "free";
-
-  // Brevo's /account doesn't expose "emails sent today". Best-effort: count
-  // recent transactional emails via /smtp/statistics/aggregatedReport for today.
-  const today = NOW.toISOString().slice(0, 10);
-  const stats = await fetchJson(`https://api.brevo.com/v3/smtp/statistics/aggregatedReport?startDate=${today}&endDate=${today}`, {
-    headers: { "api-key": apiKey, Accept: "application/json" },
-  });
-  let sentToday = null;
-  if (stats.ok) sentToday = stats.json.requests || 0;
-
-  const metrics = [];
-  if (sentToday !== null) {
-    metrics.push(asMetric("Emails envoyés aujourd'hui", sentToday, dailyLimit, "emails", "account-day"));
-  } else {
-    metrics.push(asMetric("Limite journalière du plan", dailyLimit, null, "emails/jour", "account"));
-  }
-
-  const planNote = `Plan détecté : ${planType}${sendLimitEntry ? ` (${dailyLimit} emails/jour)` : ""}`;
-  return svc(
-    "brevo",
-    "Brevo (email)",
-    true,
-    metrics,
-    sentToday === null ? `${planNote}. Statistiques d'envoi du jour non disponibles.` : planNote,
-  );
-}
-
-// ─── Service: Resend (with self-heal) ────────────────────────────────
-async function fetchResend() {
-  const heal = ensureResendFullAccessKey();
-  if (!heal.key) return svc("resend", "Resend (email)", false, [], heal.reason || "Pas de clé Resend full-access");
-
-  const justCreated = heal.justCreated;
-
-  // Paginate /emails until we exit the current month
-  // Free tier: 100/day, 3000/month (as of 2026)
-  let sentToday = 0;
-  let sentThisMonth = 0;
-  let cursor = null;
-  let pages = 0;
-  const MAX_PAGES = 50; // safety cap
-
-  while (pages < MAX_PAGES) {
-    const url = new URL("https://api.resend.com/emails");
-    url.searchParams.set("limit", "100");
-    if (cursor) url.searchParams.set("after", cursor);
-
-    const r = await fetchJson(url.toString(), {
-      headers: { Authorization: `Bearer ${heal.key}`, Accept: "application/json" },
-    });
-    if (!r.ok) {
-      return svc(
-        "resend",
-        "Resend (email)",
-        false,
-        [],
-        `API Resend: HTTP ${r.status} - ${r.json?.message || ""}`,
-        null,
-        { resendKeyJustCreated: justCreated },
-      );
-    }
-
-    const emails = r.json.data || [];
-    if (emails.length === 0) break;
-
-    let exitedMonth = false;
-    for (const e of emails) {
-      // Resend's created_at is "YYYY-MM-DD HH:MM:SS.uuuuuu+00" (Postgres-ish);
-      // normalize to ISO.
-      const ts = new Date((e.created_at || "").replace(" ", "T").replace(/\.\d+\+00$/, ".000Z").replace("+00", "Z"));
-      if (Number.isNaN(ts.getTime())) continue;
-      if (ts < MONTH_START) {
-        exitedMonth = true;
-        break;
-      }
-      sentThisMonth++;
-      if (ts >= DAY_START) sentToday++;
-    }
-
-    if (exitedMonth || !r.json.has_more) break;
-    cursor = emails[emails.length - 1]?.id;
-    if (!cursor) break;
-    pages++;
-  }
-
-  const RS = LIMITS.resend.free;
-  return svc(
-    "resend",
-    "Resend (email)",
-    true,
-    [
-      asMetric("Emails aujourd'hui", sentToday, RS.emailsPerDay, "emails", "account-day"),
-      asMetric("Emails ce mois", sentThisMonth, RS.emailsPerMonth, "emails", "account-month"),
-    ],
-    pages >= MAX_PAGES ? "Pagination atteinte (résultats peut-être incomplets - usage très élevé ?)" : null,
-    null,
-    { resendKeyJustCreated: justCreated },
-  );
-}
-
-// ─── Service: Vercel (plan-aware - partial) ──────────────────────────
+// ─── Service: the email senders, through their facade (lot 8, step 5d) ────────
 //
-// Plan detection: `/v2/user` returns `user.billing.plan` for the personal
-// account, but most projects live on a Vercel team. We resolve the user's default
-// Vercel team and read its `billing.plan` - that's the plan that actually applies
-// to deployments. Falls back to user plan if no default Vercel team.
+// Each shipped sender, its key read in the keys block: its module's quotas() says what was sent
+// today and this month, and its plan's allowance, dated where the module read it (a sender that does
+// not tell its plan through its API gives its free plan's figures; one that does, its own).
+async function fetchEmailSenders() {
+  return Promise.all(
+    emailOpened.map(async ({ provider, meta, value, error }) => {
+      const label = `${meta.displayName ?? provider} (email)`;
+      if (error) {
+        const locked = error.code === 2 || error.code === 3;
+        const absent = error.code === 4 || error.code === 5 || error.code === 7;
+        return svc(provider, label, false, [], locked ? "Coffre-fort verrouillé - déverrouille-le puis réessaie." : absent ? `Pas de clé ${meta.displayName ?? provider} au coffre (item ${meta.secret?.item ?? "?"}).` : `Clé non lue : ${String(error.message || error).slice(0, 200)}`);
+      }
+      // One sender that fails never hides the others: its own line, with its reason. A single
+      // Promise.all let one refusal (a key disabled after 90 days, a 429) take every sender's
+      // figures with it, under a line named "email" (final review, 20/10/2026).
+      let q;
+      try {
+        q = await value.module.quotas();
+      } catch (e) {
+        const aborted = e?.name === "AbortError" || /aborted/i.test(e?.message || "");
+        const note = e?.code === 2 || e?.code === 3
+          ? "Coffre-fort verrouillé - déverrouille-le puis réessaie."
+          : aborted
+            ? "Service trop lent à répondre (délai dépassé) : relance /quotas."
+            : `${meta.displayName ?? provider} : ${String(e?.message || e).slice(0, 200)}`;
+        return svc(provider, label, false, [], note);
+      }
+      const a = q.allowance ?? {};
+      const metrics = [];
+      if (q.sent?.today !== null && q.sent?.today !== undefined) metrics.push(asMetric("Emails aujourd'hui", q.sent.today, a.emailsPerDay ?? null, "emails", "account-day"));
+      if (q.sent?.month !== null && q.sent?.month !== undefined) metrics.push(asMetric("Emails ce mois", q.sent.month, a.emailsPerMonth ?? null, "emails", "account-month"));
+      const note = [q.planSaid ?? null, q.sent?.complete === false ? "Envois du mois lus en partie (usage très élevé ?)" : null, q.checked ? `plafonds relevés le ${q.checked}` : null].filter(Boolean).join(" ; ") || null;
+      return svc(provider, label, true, metrics, note);
+    }),
+  );
+}
+
+// ─── Service: the site's host (plan-aware - partial) ─────────────────
 //
-// What we surface: plan label, deployment count this month, project count.
-// Bandwidth / function-time aren't exposed via API on any plan (the
-// `/v1/usage` endpoint rejects every reasonable date range with
-// `invalid_time_range`), so we always link to the dashboard for those.
-async function fetchVercel() {
-  // The CLI login, read like every other script (_vercel-auth.mjs: the freshest
-  // auth file, xdg.data of CLI v59 included). A private reader here took the
-  // first file found, the pre-v59 one frozen with a dead token, and reported the
-  // login as expired (seen on 2026-09-17). VERCEL_TOKEN stays an override
-  // (a Personal Access Token, useful without the CLI).
-  const token = readUserEnv("VERCEL_TOKEN") || loadAuthToken();
-  if (!token) return svc("vercel", "Vercel (hébergement)", false, [], "Vercel CLI non connectée (lance `vercel login` ou définis VERCEL_TOKEN)");
-
-  // Resolve user + default Vercel team + plan in one shot
-  const userRes = await fetchJson("https://api.vercel.com/v2/user", {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!userRes.ok) {
-    return svc("vercel", "Vercel (hébergement)", false, [], `API Vercel: HTTP ${userRes.status} - token Vercel invalide ou expiré (lance \`vercel login\`)`);
+// Through the host's facade: its module reads the plan of the space the account creates its sites
+// in, the deployments of the month and the number of sites (every page), and says where the usage
+// page is. Traffic and compute are not given by the host's API: that page is linked, and no figure
+// is written here (rule 8 of the host contract: what a plan allows is dated, in the module).
+export async function fetchHost(opened = hostOpened) {
+  // (`opened`: recettes only, a facade opened on a stand-in.)
+  if (opened?.error) {
+    const e = opened.error;
+    // A closed vault is an answer of its own, never a host out of reach (final review, 3.19).
+    if (e?.code === 2 || e?.code === 3) return svc("host", "Hébergement", false, [], "Coffre-fort verrouillé : la clé de l'hébergement n'a pas pu être lue. Déverrouille-le puis réessaie.");
+    return svc("host", "Hébergement", false, [], `Hébergeur non joignable : ${String(e?.message || e).slice(0, 200)}`);
   }
-  const user = userRes.json.user || {};
-  const teamId = user.defaultTeamId || null;
-  let plan = user.billing?.plan || null;
-  let teamSlug = null;
-  if (teamId) {
-    const teamRes = await fetchJson(`https://api.vercel.com/v2/teams/${teamId}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (teamRes.ok) {
-      plan = teamRes.json.billing?.plan || plan;
-      teamSlug = teamRes.json.slug || null;
-    }
-  }
-  plan = plan || "hobby";
-
-  const teamSuffix = teamId ? `&teamId=${teamId}` : "";
-
-  // Count deployments this month
-  const since = MONTH_START.getTime();
-  let depCount = 0;
-  let depCursor = null;
-  let pages = 0;
-  while (pages < 50) {
-    const url = `https://api.vercel.com/v6/deployments?since=${since}&limit=100${teamSuffix}${depCursor ? `&until=${depCursor}` : ""}`;
-    const r = await fetchJson(url, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    });
-    if (!r.ok) break;
-    const deps = r.json.deployments || [];
-    depCount += deps.length;
-    if (!r.json.pagination?.next || deps.length < 100) break;
-    depCursor = r.json.pagination.next;
-    pages++;
-  }
-
-  // Count projects, every page (the first one stops at 100)
-  let projectCount = 0;
-  let projCursor = null;
-  for (let page = 0; page < 30; page++) {
-    const r = await fetchJson(`https://api.vercel.com/v9/projects?limit=100${teamSuffix}${projCursor ? `&until=${projCursor}` : ""}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    });
-    if (!r.ok) {
-      if (page === 0) projectCount = null;
-      break;
-    }
-    projectCount += (r.json.projects || []).length;
-    const next = r.json.pagination?.next;
-    if (!next || next === projCursor) break;
-    projCursor = next;
-  }
-
-  const dashboardUrl = teamSlug
-    ? `https://vercel.com/${teamSlug}/~/usage`
-    : "https://vercel.com/dashboard/usage";
-
-  // Plan-aware French label
-  const planFr = plan === "hobby" ? "Hobby (gratuit)"
-    : plan === "pro" ? "Pro"
-    : plan === "enterprise" ? "Enterprise"
-    : plan;
-
-  const planNote = plan === "hobby"
-    ? `Plan ${planFr} détecté. Limites : 100 GB bandwidth / 100 h function-time / 6000 min build par mois. Ces métriques ne sont pas exposées en API - voir ${dashboardUrl}.`
-    : plan === "pro"
-      ? `Plan ${planFr} détecté. Inclus : 1 TB bandwidth + 1000 GB-h function-time + 24k min build par mois (dépassement facturé à l'usage). Les chiffres détaillés ne sont pas exposés en API - voir ${dashboardUrl}.`
-      : `Plan ${planFr} détecté. Quotas définis par contrat. Voir ${dashboardUrl}.`;
-
-  // The month's cost, from Vercel's own billing on a paid plan (3.4.16).
-  const cost = plan === "hobby"
-    ? { service: "vercel", label: "Vercel", status: "free", currency: "USD", monthToDate: 0, projected: 0, note: "Plan Hobby : gratuit." }
-    : await vercelMonthCost(token, teamId);
-
+  const st = opened.value;
+  const label = `${st.displayName} (hébergement)`;
+  const q = await st.module.quotas();
+  // The plan as the module names it: this script knows no host's plans (final review, 3.19).
+  const plan = q.planName ?? q.plan;
+  // The month's cost where the module reads it (the corrective 3.4.16, reported in R5c), gathered
+  // by main().
+  const cost = q.cost ? { cost: { service: "host", label: st.displayName, ...q.cost } } : null;
+  if (!q.measured) return svc(st.provider, label, false, [], `Plan ${plan}. Consommation non lue : ${q.reason ?? "raison inconnue"}.`, null, cost);
+  const usage = q.dashboard ?? q.ceilings?.url;
   return svc(
-    "vercel",
-    "Vercel (hébergement)",
+    st.provider,
+    label,
     "partial",
     [
-      asMetric("Déploiements ce mois", depCount, null, "deploys", "account-month"),
-      ...(projectCount !== null ? [asMetric("Projets", projectCount, null, "projets", "account")] : []),
+      asMetric("Déploiements ce mois", q.measured.deploymentsThisMonth, null, "deploys", "account-month"),
+      ...(Number.isInteger(q.measured.sites) ? [asMetric("Projets", q.measured.sites, null, "projets", "account")] : []),
     ],
-    planNote,
+    `Plan ${plan} détecté. Le trafic et le calcul ne sont pas donnés par l'API de l'hébergeur : voir ${usage}${q.ceilings?.url && q.ceilings.url !== usage ? ` (plafonds du plan : ${q.ceilings.url})` : ""}.`,
     null,
-    { cost },
+    cost,
   );
+}
+
+// ─── The month's cost (the corrective 3.4.16 / 2.4.15, reported in R5c) ──────
+// Only what a module reads or computes for sure: the host's own billing on a paid plan, the
+// storage beyond its free tier at its published price, a database on its free plan. Nothing is
+// guessed: what a module could not read is "unavailable", never $0, and a service that says
+// nothing of its cost is named in `notCounted`. The skill shows it only when the person asks about
+// cost. Each service carries its item as `cost`; it leaves the service for the report's `cost`.
+export function gatherCost(services) {
+  const items = [];
+  const notCounted = [];
+  for (const s of services) {
+    if (s.cost) items.push(s.cost);
+    else if (s.available !== false) notCounted.push(s.label);
+    delete s.cost;
+  }
+  const counted = items.filter((c) => typeof c.projected === "number" && c.currency === "USD");
+  return {
+    currency: "USD",
+    items,
+    projectedTotal: Math.round(counted.reduce((n, c) => n + c.projected, 0) * 100) / 100,
+    complete: items.length > 0 && items.every((c) => counted.includes(c)) && notCounted.length === 0,
+    notCounted,
+  };
 }
 
 // ─── Service struct helper ───────────────────────────────────────────
@@ -945,79 +416,117 @@ function svc(service, label, available, metrics, note = null, breakdown = null, 
 
 // ─── Main ────────────────────────────────────────────────────────────
 async function main() {
-  // Run all fetchers in parallel, isolate errors
+  // Every synchronous read first (see KEYS), THEN the services in parallel, errors isolated.
+  await readEveryKey();
   const fetcherPromises = [
-    safeRun("neon", fetchNeon),
-    safeRun("cloudflare", fetchCloudflare), // returns array of 2
-    safeRun("brevo", fetchBrevo),
-    safeRun("resend", fetchResend),
-    safeRun("vercel", fetchVercel),
+    safeRun("db", fetchDatabase, LONG_BUDGET_MS),
+    safeRun("clock", fetchClock),
+    safeRun("forge", fetchForge),
+    safeRun("storage", fetchStorage),
+    safeRun("email", fetchEmailSenders),
+    safeRun("host", fetchHost),
   ];
 
   const settled = await Promise.allSettled(fetcherPromises);
 
   const services = [];
-  let resendKeyJustCreated = false;
   for (const res of settled) {
     if (res.status !== "fulfilled") continue;
     const v = res.value;
-    if (Array.isArray(v)) {
-      for (const s of v) {
-        if (s.resendKeyJustCreated) resendKeyJustCreated = true;
-        services.push(s);
-      }
-    } else {
-      if (v.resendKeyJustCreated) resendKeyJustCreated = true;
-      services.push(v);
-    }
+    if (Array.isArray(v)) services.push(...v);
+    else services.push(v);
   }
-
-  // The month's cost, gathered from the services that could say it (they carry it as `cost`).
-  const items = [];
-  for (const s of services) {
-    if (s.cost) items.push(s.cost);
-    delete s.cost;
-  }
-  const counted = items.filter((c) => typeof c.projected === "number" && c.currency === "USD");
-  const cost = {
-    currency: "USD",
-    items,
-    projectedTotal: Math.round(counted.reduce((n, c) => n + c.projected, 0) * 100) / 100,
-    complete: items.length > 0 && items.every((c) => counted.includes(c)),
-    notCounted: [
-      "Cloudflare : l'abonnement (Workers payant, autres produits) n'est pas lu, la clé Cloudflare du harnais n'a pas le droit de lire la facturation.",
-      "Brevo, Resend : leur forfait n'est pas compté ici.",
-    ],
-  };
 
   const out = {
     fetchedAt: NOW.toISOString(),
     billingCycle,
     services,
-    cost,
-    selfHealing: { resendKeyJustCreated },
+    cost: gatherCost(services),
   };
 
-  process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  // A service past its budget may still have a request in flight, bounded by its module: the
+  // report is out, nothing waits for it (revue finale, 2.17).
+  process.stdout.write(JSON.stringify(out, null, 2) + "\n", () => {
+    if (overBudget.size) setTimeout(() => process.exit(0), 1000).unref();
+  });
 }
 
-async function safeRun(name, fn) {
+// ─── Budgets: no service holds the report up (revue finale, 2.17) ───────────
+// Every service races a timer. Both budgets keep the whole run under the two minutes a command
+// is given before it is cut off, the keys read first (a few seconds each) included: the report is
+// written in one go at the end, and a run cut off says nothing at all.
+export const BUDGET_MS = 30_000;
+export const LONG_BUDGET_MS = 60_000;
+const overBudget = new Set();
+
+// The budget counts the time the process was free to receive an answer, never the time a
+// synchronous read held the whole process: a key that a module reads on its first use (the vault
+// answers in seven to twelve seconds the first time, a tool of a provider asked synchronously) stops
+// every timer's world while their clocks keep running. Counted on the wall clock, those seconds were
+// charged to every service at once: on the first run of a machine, five services out of six came out
+// « délai dépassé » when their answers had arrived (16/11/2026). So the
+// budget advances by small ticks, and a tick that comes late (the loop was held) counts as two ticks
+// at most.
+export function budgetTick(budgetMs) {
+  return Math.max(10, Math.min(250, Math.floor(budgetMs / 10)));
+}
+
+export async function safeRun(name, fn, budgetMs = BUDGET_MS) {
+  let timer = null;
+  const tick = budgetTick(budgetMs);
+  const late = new Promise((_, reject) => {
+    let spent = 0;
+    let last = Date.now();
+    timer = setInterval(() => {
+      const now = Date.now();
+      spent += Math.min(now - last, tick * 2);
+      last = now;
+      if (spent < budgetMs) return;
+      clearInterval(timer);
+      overBudget.add(name);
+      reject(Object.assign(new Error(`no answer within ${Math.round(budgetMs / 1000)} s`), { name: "TimeoutError", budget: true }));
+    }, tick);
+  });
   try {
-    return await fn();
+    return await Promise.race([Promise.resolve().then(fn), late]);
   } catch (e) {
-    // An aborted fetch is a timeout, not an outage. The raw message ("This
-    // operation was aborted") reads like the service is down and sends the
-    // reader chasing a non-existent API problem, so name the real cause.
-    const aborted = e?.name === "AbortError" || /aborted/i.test(e?.message || "");
+    // A delay, the budget's or a request's, is not an outage. The raw message ("This operation
+    // was aborted") reads like the service is down and sends the reader chasing a non-existent
+    // API problem, so name the real cause.
+    const timedOut = e?.name === "AbortError" || e?.name === "TimeoutError" || /aborted/i.test(e?.message || "");
     if (process.env.QUOTAS_DEBUG) console.error("[debug " + name + "]", e?.name, e?.message, e?.stack?.slice(0, 900));
-    const note = aborted
-      ? "Service trop lent a repondre (delai depasse). Le compte et la cle sont probablement bons : relance /quotas, et si ca persiste c'est que le service met trop longtemps a lister tes ressources."
+    const note = timedOut
+      ? `Délai dépassé : ${e?.budget ? `pas de réponse complète en ${Math.round(budgetMs / 1000)} s` : "le service n'a pas répondu à temps"}. Le compte et la clé sont probablement bons : relance /quotas, et si ça persiste, le service met trop longtemps à lister tes ressources.`
       : `Erreur: ${e.message?.slice(0, 200)}`;
     return svc(name, name, false, [], note);
+  } finally {
+    clearInterval(timer);
   }
 }
 
-main().catch((e) => {
-  process.stderr.write(JSON.stringify({ _error: e.message }) + "\n");
-  process.exit(1);
-});
+// ─── Launched as a script, or imported ────────────────────────────────────────
+// Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
+// they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
+// temporary folder, a ~/.claude kept by a configuration repository): the script then did
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
+// Both are read to their real path. The same block in every script, held by
+// tests/test-entry-point.mjs.
+import { realpathSync as realPathOf } from "node:fs";
+import { fileURLToPath as pathOfUrl } from "node:url";
+function launchedDirectly() {
+  try {
+    if (!process.argv[1]) return false;
+    const self = realPathOf(pathOfUrl(import.meta.url));
+    const launched = realPathOf(process.argv[1]);
+    return process.platform === "win32" ? self.toLowerCase() === launched.toLowerCase() : self === launched;
+  } catch {
+    return false;
+  }
+}
+
+if (launchedDirectly()) {
+  main().catch((e) => {
+    process.stderr.write(JSON.stringify({ _error: e.message }) + "\n");
+    process.exit(1);
+  });
+}

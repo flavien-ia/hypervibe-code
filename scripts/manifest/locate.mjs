@@ -6,8 +6,8 @@
 //   - A MONOREPO (one repository, several apps under `apps/`) has a SINGLE
 //     manifest at the repo root, listing every app's resources: the repo is
 //     the unit of ownership - one git history, one backup bundle, one
-//     decommissioning. Two Vercel projects deployed from the same repo are
-//     simply two `vercel-project` entries in the same file.
+//     decommissioning. Two sites deployed from the same repo are simply two
+//     `host-app` entries in the same file.
 //   - An UMBRELLA folder (a parent directory holding several repositories)
 //     has NO manifest of its own: each sub-repository anchors its own.
 //

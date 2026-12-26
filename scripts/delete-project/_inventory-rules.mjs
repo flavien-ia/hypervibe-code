@@ -1,33 +1,34 @@
 // _inventory-rules.mjs - Small rules of the inventory, kept apart so a recette can hold them
-// without running a whole discovery (scripts/tests/test-delete-vault.mjs).
+// without running a whole discovery (tests/test-delete-vault.mjs).
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-/** A variable the host or the build tooling injects by itself (`vercel env pull` writes them into
- *  the file it produces: VERCEL_GIT_*, VERCEL_OIDC_TOKEN, TURBO_*, NX_DAEMON...) is never a
- *  service the project is connected to. NX_CLOUD_* stays: that one is an account. */
-export const isSystemVar = (name) =>
-  name.startsWith("VERCEL_") || name.startsWith("TURBO_") || (name.startsWith("NX_") && !name.startsWith("NX_CLOUD_"));
+/** A variable the build tooling sets by itself (the monorepo runners write theirs into the file
+ *  a host's own tool pulls: TURBO_*, NX_DAEMON...) is never a service the project is connected
+ *  to. NX_CLOUD_* stays: that one is an account. The variables the HOST sets itself are not
+ *  judged here: its module declares them (`meta.injectedEnv`), and the inventory reads them there. */
+export const isSystemVar = (name) => name.startsWith("TURBO_") || (name.startsWith("NX_") && !name.startsWith("NX_CLOUD_"));
 
 /** A variable whose name says the project uses Stripe. */
 export const isStripeVar = (name) => /^(NEXT_PUBLIC_)?STRIPE_/.test(name);
 
 /**
- * Where the code of a project's folder stands in git (3.4.16): is it a repository, what is not
- * committed, what exists nowhere else. A folder without any cloud infrastructure (an old project,
- * a mock-up) is deleted by hand, and its code is lost with it unless it lives elsewhere: the same
- * check had been improvised twice, once where the code would have been lost (hypervibe-learn,
- * 23/10/2026). A figure git could not give is null, never 0. `run` is spawnSync (a recette may pass
- * its own).
+ * Where the code of a project's folder stands in git (the corrective 3.4.16, reported in R5c): is
+ * it a repository, what is not committed, what exists nowhere else. A folder without any cloud
+ * infrastructure (an old project, a mock-up) is deleted by hand, and its code is lost with it unless
+ * it lives elsewhere: the same check had been improvised twice, once where the code would have been
+ * lost (hypervibe-learn, 23/10/2026). A figure git could not give is null, never 0. `run` is
+ * spawnSync (a recette may pass its own).
  *
- * "Elsewhere" is asked of the remotes themselves (3.4.17, a user's report of 25/10/2026):
- * counted against this copy's own idea of its remotes, a deleted remote repository (the usual case
- * of a folder whose cloud is gone), work put aside by `git stash`, or a commit that only a tag
- * carries, all read 0, and the verdict was "deletable without loss" for code that existed nowhere
- * else. Each remote is asked with `git ls-remote` (ten seconds at most, never a prompt); one that
- * does not answer proves nothing, and with no remote answering, `unpushed` is null.
+ * "Elsewhere" is asked of the remotes themselves (the corrective 3.4.17, report of
+ * 25/10/2026, reported in R7c): counted against this copy's own idea of its remotes, a deleted
+ * remote repository (the usual case of a folder whose cloud is gone), work put aside by `git stash`,
+ * or a commit that only a tag carries, all read 0, and the verdict was "deletable without loss" for
+ * code that existed nowhere else. Each remote is asked with `git ls-remote` (ten seconds at most,
+ * never a prompt); one that does not answer proves nothing, and with no remote answering,
+ * `unpushed` is null.
  *
  * No git command here runs a program that the repository's configuration names: the folder may
  * have been copied from anywhere, and its configuration may name any program. `status` runs with
@@ -177,21 +178,42 @@ export function localGitState(dir, run, { lsRemoteTimeout = 10000 } = {}) {
   }
 }
 
+/** The key of each forge the harness ships, as entries of the third-party services: the names
+ *  and the page where a person revokes it come from the forge's module (forge.mjs forgeKeys), the
+ *  words from the catalogue's template (`forgeKey`, {forge} standing for the forge's name). No
+ *  forge's key is written into the catalogue by hand: a forge the harness gains is found with the
+ *  others (lot 7, step 7c). No template, no entry: the variable is then listed as unclassified,
+ *  never dropped. */
+export function forgeKeyEntries(keys, template) {
+  if (typeof template?.label !== "string" || typeof template?.instructions !== "string") return [];
+  const fill = (text, name) => text.replaceAll("{forge}", name);
+  return (keys ?? []).map((k) => ({
+    pattern: `^(?:${k.names.join("|")})$`,
+    service: k.displayName,
+    label: fill(template.label, k.displayName),
+    actionUrl: k.keysPage,
+    instructions: fill(template.instructions, k.displayName),
+  }));
+}
+
 /**
- * The Stripe section of an inventory, when no Stripe key could be read.
+ * The Stripe section of an inventory, when it carries an error: no key, or one Stripe refuses.
  *
  * A project that has no Stripe is not a scan that failed. Without a key, the section used to
  * carry `error: "STRIPE_SECRET_KEY missing"` for EVERY project, and the skill reads an `error` as
  * "this scan could not run, tell the user": the two contradicted each other, and the reader
  * learned to pass over an `error`. The error stays only when the project references Stripe (one
  * of its variables, the package, or a webhook it declares): there, its webhooks could not be
- * listed, and the person must know.
+ * listed, and the person must know. What was found is never erased: a webhook aimed at the project
+ * is a reference to Stripe too.
  *
  * Changes `stripe` in place. Returns true when the section was turned into a "skipped" one.
  */
 export function settleStripeWithoutKey(stripe, { hasStripeVar, dependencies, manifestKinds } = {}) {
   const usesStripe =
     hasStripeVar === true ||
+    stripe.webhooksFound === true ||
+    stripe.productsFound === true ||
     (Array.isArray(dependencies) && dependencies.includes("stripe")) ||
     (Array.isArray(manifestKinds) && manifestKinds.includes("stripe-webhook"));
   if (usesStripe) return false;
@@ -202,84 +224,78 @@ export function settleStripeWithoutKey(stripe, { hasStripeVar, dependencies, man
   return true;
 }
 
-// ─── A service this machine has no account at (3.4.17) ──────────────────────────────────────────
-//
-// Section 1.1 of /delete-project (a folder with nothing in the cloud) needs an inventory where no
-// section carries an `error`. Until 3.4.17 a section carried one as soon as its service had no
-// account on this machine: Upstash ("~/.upstash.json missing") on every machine without an Upstash
-// account, Render on every machine without a Render key, the database, the site, the storage and
-// the other Cloudflare sections when their key was not there, the backups when no backup worker was
-// set up here. Most people never reached 1.1, and the normal path said "could not check" for
-// services they never used. Such a section is now `skipped`, with its reason, when this machine has
-// no account there AND nothing of the project points to the service. As soon as something does,
-// the error stays: what the project holds there could not be listed, and the person must know.
-// Only "no account here" is settled this way: a vault that is locked or expired, a key the service
-// refused, a read or a request that failed stay errors.
-
-/**
- * A provider key the inventory reads: from the vault first, else from this machine's environment,
- * with what its absence means. `absent` is true only when the vault ANSWERED that it holds no such
- * key (no such item or field, codes 4 and 5 of vault.mjs, or the field left empty) and no variable
- * holds one either: this machine has no account at that service. A vault that is locked or expired
- * (2, 3), or whose read failed (1, or anything else), never makes a key absent: the key may well
- * be in it. `getSecret` is vault.mjs's, `readEnv` reads a variable of this machine (a recette
- * passes its own).
- * @returns {{value: string, absent: boolean}}
- */
-export function readProviderKey({ item, field, envNames = [] }, { getSecret, readEnv }) {
-  let vaultHasNone = false;
-  try {
-    const value = getSecret(item, field);
-    if (value) return { value, absent: false };
-    vaultHasNone = true;
-  } catch (e) {
-    vaultHasNone = e?.code === 4 || e?.code === 5;
-  }
-  for (const name of envNames) {
-    const value = readEnv(name);
-    if (value) return { value, absent: false };
-  }
-  return { value: "", absent: vaultHasNone };
+/** The Stripe section, from what its API answered for the webhooks and the products (`__error` when it
+ *  refused): a list that could not be read is said, never taken for an empty one. A key that Stripe
+ *  refuses read as "no webhook" until 22/12/2026, and the webhooks stayed without a word.
+ *  @param {(text: string) => boolean} matches  whether a webhook's address or a product's name is the project's */
+export function stripeSection(webhooksData, productsData, matches) {
+  const unread = [["webhooks", webhooksData], ["products", productsData]].filter(([, d]) => !Array.isArray(d?.data));
+  const webhooks = (webhooksData?.data ?? []).filter((w) => matches(w.url || ""));
+  const products = (productsData?.data ?? []).filter((p) => matches(p.name || ""));
+  return {
+    webhooksFound: webhooks.length > 0,
+    webhooks: webhooks.map((w) => ({ id: w.id, url: w.url, status: w.status })),
+    productsFound: products.length > 0,
+    products: products.map((p) => ({ id: p.id, name: p.name, active: p.active })),
+    ...(unread.length ? { error: `Stripe did not give its ${unread.map(([what, d]) => `${what} (${d?.__error ?? "no list in its answer"})`).join(" nor its ")}` } : {}),
+  };
 }
 
-/**
- * What points to each service, in a project. Wider on purpose than the signs the privacy audit
- * reads (scripts/privacy/services.mjs): there, a false sign adds a line to a policy; here, a missing
- * one would hide a service the project uses behind "nothing to check". `backup` is the shared
- * backup worker, which the manifest records as `db-backup`.
- */
-const POINTERS = {
-  upstash: { vars: [/^UPSTASH_/, /^KV_REST_API_/, /^KV_URL$/], packages: [/^@upstash\//, /^@vercel\/kv$/], kinds: ["upstash-db"], files: [] },
-  render: { vars: [/^RENDER_/], packages: [], kinds: ["render-service"], files: ["render.yaml", "render.yml"] },
-  neon: { vars: [/^NEON_/], packages: [/^@neondatabase\//], kinds: ["neon-project", "db-backup"], files: [], databases: true },
-  vercel: { vars: [/^VERCEL_/, /^NEXT_PUBLIC_VERCEL_/], packages: [/^@vercel\//, /^vercel$/], kinds: ["vercel-project"], files: [".vercel/project.json", "vercel.json"] },
-  cloudflare: {
-    vars: [/^CLOUDFLARE_/, /^CF_/, /^R2_/],
-    packages: [/^wrangler$/, /^@cloudflare\//],
-    kinds: ["r2-bucket", "cf-worker", "dns-zone", "dns-record", "email-route"],
-    files: ["wrangler.toml", "wrangler.json", "wrangler.jsonc"],
-  },
-  backup: { vars: [], packages: [], kinds: ["db-backup"], files: [] },
-};
+/** A variable whose name says the project uses Upstash (Redis over REST, or the store a host sells
+ *  on top of it). */
+export const isUpstashVar = (name) => /^(UPSTASH_|KV_REST_API_)/.test(name);
 
-/** The files of a service, looked for in the project's folder and its workspaces. */
-export const POINTER_FILES = [...new Set(Object.values(POINTERS).flatMap((p) => p.files))];
+/** Whether the project references Upstash: one of its variables, a package of Upstash's own, or a
+ *  database its manifest records. */
+export function referencesUpstash({ hasUpstashVar = false, dependencies = [], manifestKinds = [] } = {}) {
+  return hasUpstashVar === true || (Array.isArray(dependencies) && dependencies.some((d) => String(d).startsWith("@upstash/"))) || (Array.isArray(manifestKinds) && manifestKinds.includes("upstash-db"));
+}
+
+/** A connection that names a database in the cloud, never a local one nor a placeholder (the same
+ *  patterns as the database check of check-deps.mjs): a scaffold's `postgres://postgres:...@localhost`
+ *  does not tie a project to a provider. */
+export function cloudConnection(url) {
+  const u = String(url ?? "").trim();
+  if (!u) return false;
+  return ![/@localhost[:/]/i, /@127\.0\.0\.1[:/]/i, /placeholder/i, /\/\/postgres:postgres@/i, /YOUR_DB/i, /^file:/i].some((re) => re.test(u));
+}
+
+/** The error of a facade said "nothing of this key on this machine" (the harness's key readers mark
+ *  it `absent`), never a key that is here and refused, a closed vault, or a failed request. */
+export const noAccountHere = (e) => e?.code === 7 && e?.absent === true;
+
+/**
+ * A section whose service has no account on this machine, and that the project references in no way
+ * (D5 of the pass before lot 9): nothing of the project can be there, and its error said the
+ * opposite. Upstash first: its section answered "~/.upstash.json missing" on every machine without
+ * an Upstash account, and section 1.1 of /delete-project (a folder with nothing in the cloud) asks
+ * that no section carries an error, so most people never reached it. The same for the database, the
+ * site and the storage when this machine holds none of their keys. The error stays whenever the
+ * project references the service (a variable, a dependency, an entry of its manifest, a folder linked
+ * to a site): there, what it holds could not be listed, and the person must know. Only "no account
+ * here" is settled this way (`noAccount`, set by the section): a closed vault, a refused key or a
+ * failed request stay errors.
+ *
+ * Changes `section` in place. Returns true when the section was turned into a "skipped" one.
+ */
+export function settleWithoutAccount(section, { references, skipped } = {}) {
+  if (!section || section.noAccount !== true) return false;
+  delete section.noAccount;
+  if (references) return false;
+  delete section.error;
+  section.found = false;
+  section.skipped = skipped;
+  return true;
+}
+
+// ─── What of the project points to a service, in its folder and its workspaces ──────────────────
 
 /** The variables that hold the connection to a database. */
 const DATABASE_VARS = /^(DATABASE_URL|DATABASE_URL_UNPOOLED|DIRECT_URL|POSTGRES_URL|POSTGRES_PRISMA_URL|POSTGRES_URL_NON_POOLING|POSTGRES_URL_NO_SSL|PGHOST|PGHOST_UNPOOLED)$/;
 
-/** A connection that names this machine or a placeholder, never a database in the cloud: the
- *  scaffold's `postgresql://postgres:password@localhost:5432/app`, an empty value, a template. Any
- *  other value counts as a database in the cloud. */
-export function localConnection(value) {
-  const v = String(value ?? "").trim();
-  if (!v || /^(localhost|127\.0\.0\.1|::1)$/i.test(v)) return true;
-  return [/@localhost(?:[:/?]|$)/i, /@127\.0\.0\.1(?:[:/?]|$)/, /@\[::1\](?:[:/?]|$)/, /^file:/i, /placeholder/i, /YOUR_[A-Z]/, /<[^>]*>/, /\bchangeme\b/i].some((re) => re.test(v));
-}
-
 /** The folder and its workspaces one level down (apps/*, packages/*: a monorepo keeps a site's
- *  variables, packages and link there), as {rel, abs}. */
-function projectRoots(dir) {
+ *  variables, packages and link there), as {rel, abs}, at most 50 per group. */
+export function projectRoots(dir) {
   const roots = [{ rel: "", abs: dir }];
   for (const group of ["apps", "packages"]) {
     let names = [];
@@ -302,20 +318,22 @@ function projectRoots(dir) {
 const unquote = (s) => String(s ?? "").trim().replace(/^(['"])(.*)\1$/, "$2");
 
 /**
- * The facts projectPointers reads, from the project's folder and its workspaces: the names of the
- * variables of `.env` and `.env.local` (and those the host's production gave, `pulledVarNames`,
- * whose values the inventory never keeps), whether each database connection names this machine
- * or the cloud (only that word is kept, never the value), the packages, the files of a service,
- * the kinds of the manifest's entries. A file that is there but cannot be read is listed in
- * `unreadable`: what it says is unknown, so it counts as pointing everywhere.
+ * What the project holds that may point to a service (the corrective 3.4.17, reported in R7c), read
+ * in its folder AND its workspaces (projectRoots): the names of the variables of `.env` and
+ * `.env.local` (never their values), whether one of its database connections names a database in
+ * the cloud (that word only: cloudConnection, or a bare host name), the packages of each
+ * package.json, and the files asked for (`files`, looked for in every root). Until then the
+ * inventory read the folder's `.env` and its own package.json alone: a monorepo whose payments or
+ * Upstash package lives in apps/web, or a variable kept in `.env.local`, made a section that had to
+ * keep its error look like one with nothing to check. A file that is there but cannot be read is
+ * listed in `unreadable`: what it says is unknown, so it counts as pointing everywhere.
  */
-export function readProjectFacts(dir, { pulledVarNames = [], manifestKinds = [] } = {}) {
-  const varNames = new Set(pulledVarNames);
+export function readProjectFacts(dir, { files = [] } = {}) {
+  const varNames = new Set();
   const dependencies = new Set();
-  const files = [];
+  const found = [];
   const unreadable = [];
-  const connections = [];
-  for (const name of pulledVarNames) if (DATABASE_VARS.test(name)) connections.push({ name, where: "unknown" });
+  let cloudDatabase = false;
   const read = (abs, rel) => {
     if (!existsSync(abs)) return null;
     try {
@@ -325,7 +343,8 @@ export function readProjectFacts(dir, { pulledVarNames = [], manifestKinds = [] 
       return null;
     }
   };
-  for (const { rel, abs } of projectRoots(dir)) {
+  const roots = projectRoots(dir);
+  for (const { rel, abs } of roots) {
     const at = (f) => (rel ? `${rel}/${f}` : f);
     for (const envFile of [".env", ".env.local"]) {
       const text = read(join(abs, envFile), at(envFile));
@@ -334,7 +353,9 @@ export function readProjectFacts(dir, { pulledVarNames = [], manifestKinds = [] 
         const m = /^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=(.*)$/.exec(line);
         if (!m) continue;
         varNames.add(m[1]);
-        if (DATABASE_VARS.test(m[1])) connections.push({ name: m[1], where: localConnection(unquote(m[2])) ? "local" : "cloud" });
+        if (!DATABASE_VARS.test(m[1])) continue;
+        const value = unquote(m[2]);
+        if (/:\/\//.test(value) ? cloudConnection(value) : value !== "" && !/^(localhost|127\.0\.0\.1|::1)$/i.test(value)) cloudDatabase = true;
       }
     }
     const pkg = read(join(abs, "package.json"), at("package.json"));
@@ -346,64 +367,7 @@ export function readProjectFacts(dir, { pulledVarNames = [], manifestKinds = [] 
         unreadable.push(at("package.json"));
       }
     }
-    for (const f of POINTER_FILES) if (existsSync(join(abs, f))) files.push(at(f));
+    for (const f of files) if (existsSync(join(abs, f))) found.push(at(f));
   }
-  return { varNames: [...varNames], dependencies: [...dependencies], manifestKinds: [...new Set(manifestKinds)], files, connections, unreadable };
-}
-
-/**
- * For each service of POINTERS, what of the project points to it (empty: nothing does): a
- * variable, a package, an entry of the manifest, a file of the service, a connection to a database
- * outside this machine, or a file that could not be read.
- * @returns {Record<string, string[]>}
- */
-export function projectPointers({ varNames = [], dependencies = [], manifestKinds = [], files = [], connections = [], unreadable = [] } = {}) {
-  const out = {};
-  for (const [service, p] of Object.entries(POINTERS)) {
-    const why = [];
-    for (const v of varNames) if (p.vars.some((re) => re.test(v))) why.push(`variable ${v}`);
-    for (const d of dependencies) if (p.packages.some((re) => re.test(d))) why.push(`package ${d}`);
-    for (const k of manifestKinds) if (p.kinds.includes(k)) why.push(`manifest entry ${k}`);
-    for (const f of files) if (p.files.some((m) => f === m || f.endsWith(`/${m}`))) why.push(`file ${f}`);
-    if (p.databases) for (const c of connections) if (c.where !== "local") why.push(`database connection ${c.name}`);
-    for (const u of unreadable) why.push(`unreadable ${u}`);
-    out[service] = why;
-  }
-  return out;
-}
-
-/** The sections that can have no account on this machine: [section, service, what `skipped` says]. */
-export const WITHOUT_ACCOUNT = [
-  ["upstash", "upstash", "no Upstash account on this machine (~/.upstash.json), and nothing in the project points to Upstash"],
-  ["render", "render", "no Render key on this machine, and nothing in the project points to Render"],
-  ["neon", "neon", "no Neon key on this machine, and nothing in the project points to a database in the cloud"],
-  ["vercel", "vercel", "no Vercel sign-in on this machine, and nothing in the project points to Vercel"],
-  ["workers", "cloudflare", "no Cloudflare key on this machine, and nothing in the project points to Cloudflare"],
-  ["r2", "cloudflare", "no Cloudflare key on this machine, and nothing in the project points to Cloudflare"],
-  ["dns", "cloudflare", "no Cloudflare key on this machine, and nothing in the project points to Cloudflare"],
-  ["emailRouting", "cloudflare", "no Cloudflare key on this machine, and nothing in the project points to Cloudflare"],
-  ["dbBackup", "backup", "no backup worker set up on this machine, and the project's manifest records no backup"],
-];
-
-/**
- * Settles the sections whose service has no account on this machine. Each scan says it by
- * `noAccount: true`, and only for that cause (a file or a key that is not there). Such a section
- * becomes `skipped` when nothing of the project points to its service (`pointers`, from
- * projectPointers); it keeps its error otherwise. The marker never reaches the inventory.
- * Changes the sections in place, and returns the names of those it turned into skipped ones.
- */
-export function settleWithoutAccount(sections, pointers) {
-  const settled = [];
-  for (const [name, service, skipped] of WITHOUT_ACCOUNT) {
-    const section = sections?.[name];
-    if (!section || typeof section !== "object" || section.noAccount !== true) continue;
-    delete section.noAccount;
-    if ((pointers?.[service] ?? []).length > 0) continue;
-    delete section.error;
-    if (name === "dbBackup") section.isTarget = false;
-    else section.found = false;
-    section.skipped = skipped;
-    settled.push(name);
-  }
-  return settled;
+  return { varNames: [...varNames], dependencies: [...dependencies], files: found, cloudDatabase, unreadable, roots: roots.map((r) => r.abs) };
 }

@@ -13,10 +13,11 @@ import { join } from "node:path";
 import { GLOBAL_MAX_BYTES, buildRuleSets, CATALOG } from "./rules.mjs";
 import { syncManagedBlock } from "./managed-block.mjs";
 import { GLOBAL_BLOCK } from "./blocks.mjs";
+import { vaultRules } from "../vault/vault-rules.mjs";
 
 // Worst case: every capability rule enabled.
 const flags = new Set(CATALOG.map((r) => r.enabledBy).filter(Boolean));
-const sets = buildRuleSets("global", flags);
+const sets = buildRuleSets("global", flags, await vaultRules());
 
 const report = syncManagedBlock({
   file: join(tmpdir(), "hypervibe-measure-does-not-exist.md"),

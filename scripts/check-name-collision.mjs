@@ -9,12 +9,14 @@
 // alternatives when the name can be auto-disambiguated.
 //
 // Existing names come from the same four sources as the /delete-project
-// ownership pass, so the two skills agree on what "collides" means:
-//   1. the shared-worker registry (~/.hypervibe-jobs/jobs.js): ping `project`
-//      fields + snapshot target names,
+// ownership pass, so the two skills agree on what "collides" means, and a fifth:
+//   1. the projects the account's clock carries jobs for (scheduled routes, backups,
+//      reminders), through the clock facade, whichever provider wakes them,
 //   2. sibling folders of the parent dir (where the project will be created),
-//   3. the Neon project list (REST),
-//   4. the Vercel project list, every team (REST, CLI fallback).
+//   3. the databases of the account (the database facade, whichever provider keeps them),
+//   4. the sites of the account at its host, every space, every page (the host facade),
+//   5. the repositories of the account signed in to the forge, every page (the forge facade):
+//      the creation of the repository would otherwise fail after the whole scaffold.
 // Every source is fault-tolerant: a missing key or an absent CLI just drops
 // that source (reported in `sources`), it never aborts the guard.
 //
@@ -32,7 +34,7 @@
 //     "collisions": [ { "name": "bistro-chic", "relation": "proposed-is-subset-of" } ],
 //     "suggestions": ["bistro-app", "bistro-web"],
 //     "existingCount": 42,
-//     "sources": { "registry": true, "siblings": true, "neon": true, "vercel": false },
+//     "sources": { "clock": true, "siblings": true, "db": true, "host": false, "forge": true },
 //     "notes": [ ... ]
 //   }
 //
@@ -45,17 +47,13 @@
 //                             token (cannot be auto-disambiguated by affixing;
 //                             suggestions may be empty -> the caller warns).
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { readUserEnv } from "./_read-user-env.mjs";
+import { readdirSync } from "node:fs";
 import { tokenMatches, normalizeName } from "./_match.mjs";
-import { getSecret } from "./vault/vault.mjs";
-import { resolveNeonOrg, withOrg } from "./neon-org.mjs";
-import { vercelContext, listAllProjects } from "./_vercel-projects.mjs";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
+import { EXIT } from "./stack/contract.mjs";
+import { openClock } from "./clock/clock.mjs";
+import { openDb } from "./db/db.mjs";
+import { openHost } from "./host/host.mjs";
+import { openForge } from "./forge/forge.mjs";
 
 // ─── args ──────────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -78,22 +76,21 @@ if (!/^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$/.test(NAME)) {
 const P = normalizeName(NAME);
 
 // ─── sources ─────────────────────────────────────────────────────────────
-function fromRegistry() {
-  const jobsPath = join(homedir(), ".hypervibe-jobs", "jobs.js");
-  if (!existsSync(jobsPath)) return { names: [], ok: false };
+// The projects the account's clock carries jobs for, through the clock facade
+// (scripts/clock/clock.mjs): whichever provider wakes them, and never the clock's own files read
+// by hand. A machine with no clock set up has nothing to clash with there: the source is simply
+// off, as before. A clock that is there but could not be read says so: a guard that cannot see
+// is worse than no guard.
+async function fromClock(opened) {
+  const closed = (e) => e?.code === EXIT.LOCKED || e?.code === EXIT.EXPIRED;
+  const why = (e) => (closed(e) ? "vault closed" : String(e?.message || e).slice(0, 200));
+  if (opened.error) return { names: [], ok: false, why: why(opened.error) };
   try {
-    const raw = readFileSync(jobsPath, "utf8");
-    const m = raw.match(/export default\s*([\s\S]*?);?\s*$/);
-    if (!m) return { names: [], ok: false };
-    const reg = JSON.parse(m[1]);
-    const names = [];
-    for (const j of reg.jobs || []) {
-      if (j.kind === "ping" && j.project) names.push(j.project);
-      if (j.kind === "snapshot") for (const t of j.targets || []) if (t.name) names.push(t.name);
-    }
-    return { names, ok: true };
-  } catch {
-    return { names: [], ok: false };
+    const jobs = await opened.value.module.jobs({});
+    return { names: [...new Set(jobs.map((j) => j.project).filter(Boolean))], ok: true };
+  } catch (e) {
+    if (e?.code === EXIT.NOT_CONFIGURED) return { names: [], ok: false };
+    return { names: [], ok: false, why: why(e) };
   }
 }
 
@@ -110,52 +107,51 @@ function fromSiblings() {
   }
 }
 
-// Neon scopes /projects to ONE organisation. Reading it without saying which does not
-// fail, it answers for the account's DEFAULT organisation - so an account whose projects
-// live in an organisation it created got an empty list here, and this guard then
-// announced "no collision" with full confidence. A guard that cannot see is worse than
-// no guard, hence the note when the organisation cannot be decided.
-async function fromNeon() {
-  // The vault is the source of truth since the key migration; the legacy env var stays
-  // as a fallback. Reading only the env var made this source silently unavailable on
-  // any machine set up after that migration.
-  const lireCoffre = (item, field) => {
-    try { return getSecret(item, field) || ""; } catch { return ""; }
-  };
-  const key = lireCoffre("NEON", "api_key") || readUserEnv("NEON_API_KEY") || "";
-  if (!key) return { names: [], ok: false };
+// The databases of the account, through the database facade (scripts/db/db.mjs): whichever
+// provider keeps them. A provider's key can see several parts of an account (organisations):
+// when the one that was read could not be decided, the list says `partial`, and this guard
+// then says that a clash elsewhere cannot be seen. A guard that cannot see is worse than no
+// guard. The database is OPENED before anything runs in parallel (see the orchestration):
+// reading the vault stops the whole process, and must not land in the middle of requests.
+async function fromDatabases(opened) {
+  if (opened.error) return { names: [], ok: false, why: opened.error.code === 2 || opened.error.code === 3 ? "vault closed" : "key absent" };
   try {
-    const org = await resolveNeonOrg(key, lireCoffre);
-    const url = withOrg("https://console.neon.tech/api/v2/projects?limit=400", org.orgId);
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${key}` } });
-    if (!res.ok) return { names: [], ok: false };
-    const data = await res.json();
-    const note = org.source === "ambigu"
-      ? `This Neon account belongs to several organisations (${org.orgs.map((o) => o.name).join(", ")}): only the default one was read, so a clash in another cannot be seen. Store the right organisation id in the vault (item NEON, field org_id) or re-run /start.`
+    const listed = await opened.value.module.listDatabases();
+    const note = listed.partial
+      ? `The databases were read without knowing which part of the account holds the projects, so a clash elsewhere cannot be seen. ${listed.organisation ?? ""} Settle it once: node scripts/db/db.mjs scope, then scope --set <id> (or run /start-hypervibe-code again).`
       : null;
-    return { names: (data.projects || []).map((p) => p.name).filter(Boolean), ok: true, note };
+    return { names: listed.databases.map((d) => d.name).filter(Boolean), ok: true, note };
   } catch {
-    return { names: [], ok: false };
+    return { names: [], ok: false, why: "list failed" };
   }
 }
 
-// Every project of every Vercel team, all pages: the same listing as /delete-project
-// (_vercel-projects.mjs), so that both skills see the same names. Reading
-// `vercel projects ls` here saw the CLI's current team only, and its first
-// page only (20 projects).
-async function fromVercel() {
+// Every site of every space, all pages: the same listing as /delete-project (the host facade), so
+// that both skills see the same names. Reading the host tool's own list here saw its current space
+// only, and its first page only (20 sites). A listing that fails says so, never "no site".
+async function fromHost(opened) {
+  if (opened.error) return { names: [], ok: false, why: String(opened.error?.message || opened.error).slice(0, 200) };
   try {
-    const listing = await listAllProjects(vercelContext());
-    if (!listing.ok) return { names: [], ok: false };
-    return {
-      names: listing.projects.map((p) => p.name),
-      ok: true,
-      note: listing.partial
-        ? `Some Vercel teams could not be read (${listing.partialReason || listing.errors.join(", ")}): a clash there cannot be seen.`
-        : null,
-    };
-  } catch {
-    return { names: [], ok: false };
+    const sites = await opened.value.module.listApps();
+    return { names: sites.map((s) => s.name), ok: true, label: opened.value.displayName };
+  } catch (e) {
+    return { names: [], ok: false, why: String(e?.message || e).slice(0, 200), label: opened.value.displayName };
+  }
+}
+
+// The repositories of the account signed in to the forge, every page (the forge facade): the
+// account /bootstrap creates the repository in. A repository of that name made the creation fail
+// after the whole scaffold, in a script that does not start over (lot 7, defect 19).
+async function fromForge(opened) {
+  if (opened.error) return { names: [], ok: false, why: String(opened.error?.message || opened.error).slice(0, 200) };
+  const label = opened.value.displayName;
+  try {
+    const me = (await opened.value.module.signedInAccount()).login;
+    if (!me) return { names: [], ok: false, why: "this machine is not signed in", label };
+    const repos = await opened.value.module.listRepositories(me);
+    return { names: repos.map((r) => r.repo.split("/").pop()), ok: true, label };
+  } catch (e) {
+    return { names: [], ok: false, why: String(e?.message || e).slice(0, 200), label };
   }
 }
 
@@ -200,20 +196,27 @@ function buildSuggestions(existing) {
 }
 
 // ─── orchestration ─────────────────────────────────────────────────────────
-const registry = fromRegistry();
 const siblings = fromSiblings();
-const [vercel, neon] = await Promise.all([fromVercel(), fromNeon()]);
+// Every synchronous read FIRST (the vault, for the keys of the three facades), then the requests.
+const opened = await openDb({ projectDir: PARENT_DIR, eager: true }).then((value) => ({ value }), (error) => ({ error }));
+const openedHost = await openHost({ projectDir: PARENT_DIR, eager: true }).then((value) => ({ value }), (error) => ({ error }));
+// The clock the project about to be created will take (the one that goes with its site when
+// nobody chose one), not the one this folder would read today.
+const openedClock = await openClock({ projectDir: PARENT_DIR, eager: true, ofNewProject: true }).then((value) => ({ value }), (error) => ({ error }));
+const openedForge = await openForge({ projectDir: PARENT_DIR }).then((value) => ({ value }), (error) => ({ error }));
+const [hostSites, databases, registry, repositories] = await Promise.all([fromHost(openedHost), fromDatabases(opened), fromClock(openedClock), fromForge(openedForge)]);
 
-const sources = { registry: registry.ok, siblings: siblings.ok, neon: neon.ok, vercel: vercel.ok };
+const sources = { clock: registry.ok, siblings: siblings.ok, db: databases.ok, host: hostSites.ok, forge: repositories.ok };
 const notes = [];
-if (!neon.ok) notes.push("Neon project list unavailable (key locked/absent): a Neon-only name clash cannot be seen.");
-if (neon.note) notes.push(neon.note);
-if (!vercel.ok) notes.push("Vercel project list unavailable (CLI not logged in?): a Vercel-only name clash cannot be seen.");
-if (vercel.note) notes.push(vercel.note);
+if (!registry.ok && registry.why) notes.push(`The scheduled tasks of the account's clock could not be read (${registry.why}): a clash that only exists among them cannot be seen.`);
+if (!databases.ok) notes.push(`Database list unavailable (${databases.why}): a name clash that only exists among the databases cannot be seen.`);
+if (databases.note) notes.push(databases.note);
+if (!hostSites.ok) notes.push(`The site list of the host${hostSites.label ? ` (${hostSites.label})` : ""} is unavailable (${hostSites.why}): a clash that only exists among the sites cannot be seen.`);
+if (!repositories.ok) notes.push(`The repositories at the forge${repositories.label ? ` (${repositories.label})` : ""} could not be read (${repositories.why}): a repository of the same name would stop the creation after the scaffold.`);
 
 // Dedup the existing names (normalized).
 const existing = [...new Set(
-  [...registry.names, ...siblings.names, ...neon.names, ...vercel.names].map(normalizeName).filter(Boolean),
+  [...registry.names, ...siblings.names, ...databases.names, ...hostSites.names, ...repositories.names].map(normalizeName).filter(Boolean),
 )];
 
 // Classify every collision from the proposed name's point of view.

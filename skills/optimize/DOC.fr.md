@@ -11,7 +11,7 @@ Trouve ce qui coûte cher dans votre application, côté serveur, et le corrige.
 
 ## Comment ça se passe
 
-1. **Mesure d'abord, code ensuite** : Hypervibe commence par regarder ce que vos services consomment réellement, et à quel rythme. Sans ce chiffre, un défaut trouvé dans le code ne veut rien dire. C'est aussi ce qui permet de classer les trouvailles par coût plutôt que par ordre d'apparition.
+1. **Mesure d'abord, code ensuite** : Hypervibe Code commence par regarder ce que vos services consomment réellement, et à quel rythme. Sans ce chiffre, un défaut trouvé dans le code ne veut rien dire. C'est aussi ce qui permet de classer les trouvailles par coût plutôt que par ordre d'apparition.
 
 2. **Recherche des causes connues** : sept familles de problèmes sont passées en revue.
   - **Requêtes trop larges** (on demande tout à la base alors que l'écran n'affiche que quelques colonnes)

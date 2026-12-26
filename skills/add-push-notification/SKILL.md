@@ -2,7 +2,7 @@
 name: add-push-notification
 description: "Adds push notifications (Web Push) to a Next.js app. Generates the VAPID keys, creates the subscriptions table, extends the PWA service worker with the push handlers, and adds an 'Enable notifications' button on the user side plus a server-side send helper. DEPENDS on /add-pwa (web push needs the service worker installed by the PWA): if the app is not a PWA, the skill explains this and offers to turn it into a PWA first. Also depends on /add-db and /add-auth (users mode)."
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Push Notification: Web Push (PWA)
@@ -16,6 +16,11 @@ You add **push notifications** to the current project's app: the user can enable
 - Show progress as a short natural-language checklist (in-progress and done states).
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0: Re-run? (idempotence)
 
@@ -31,7 +36,7 @@ test -f "<WEB_DIR>/src/server/push.ts" && grep -q "hypervibe:push" "<WEB_DIR>/sr
   node -e "const v=require('<WEB_DIR>/node_modules/web-push/package.json').version;console.log(v.split('.')[0]==='3'?'ok':'v'+v)" 2>/dev/null || echo missing
   ```
 
-  Anything but `ok`: run `cd <WEB_DIR> && pnpm add "web-push@^3.6.7" && pnpm add -D "@types/web-push@^3.6.4"` and tell the user in one sentence that the push library goes back to version 3, the one the app's code is written for. Then the menu: (1) reinstall the enable button, (2) regenerate the VAPID keys (warning: invalidates existing subscriptions), (3) resend a test notification. Handle it, then skip to the summary.
+  Anything but `ok`: run `cd <WEB_DIR> && pnpm add "web-push@^3.6.7" && pnpm add -D "@types/web-push@^3.6.4"` and tell the user in one sentence that the push library goes back to version 3, the one the app's code is written for. Then the menu: (1) reinstall the enable button (Step 7, with its router: copy `templates/push/push-router.ts` over `src/server/api/routers/push.ts` in the same pass, what the project added to it kept, since the button now asks for its own device; the subscriptions already recorded stay valid, nothing to migrate. To offer first when `src/components/enable-notifications.tsx` has no `deviceEndpoint`: that button disappears from every device of a person as soon as one is subscribed), (2) regenerate the VAPID keys (warning: invalidates existing subscriptions), (3) resend a test notification. Handle it, then skip to the summary.
 - **absent** → Step 1.
 
 ---
@@ -87,10 +92,10 @@ cd "<WEB_DIR>" && node "${CLAUDE_SKILL_DIR}/../../scripts/generate-vapid-keys.mj
   | node "${CLAUDE_SKILL_DIR}/../../scripts/push-env-vars.mjs" --stdin
 ```
 
-The two keys go from the generator to the local `.env` and Vercel on a pipe: the private key never appears in the conversation, nor in a process argument. Then push the subject, which is not a secret, via `_push-env-vars`:
-- `VAPID_SUBJECT=mailto:<project contact email>` (read `BREVO_SENDER_EMAIL` / `ADMIN_EMAIL` / the project domain; default `mailto:contact@<domain>`).
+The two keys go from the generator to the local `.env` and the site's hosting on a pipe: the private key never appears in the conversation, nor in a process argument. Then push the subject, which is not a secret, via `_push-env-vars`:
+- `VAPID_SUBJECT=mailto:<project contact email>`: an address of the project's that someone reads. The project's sender address when it is a real inbox (its sender is `provider` in `node "${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs" which --project-dir "<WEB_DIR>"`, its variable `senderVariable` in `email.mjs providers`, read in `<WEB_DIR>/.env`; never the sender's test address, `testSender`), else `ADMIN_EMAIL`, else ask the person. Never an address composed from the domain.
 
-These are **project-specific** secrets (like `AUTH_SECRET`): they go in `.env` + Vercel, **never** in the global vault.
+These are **project-specific** secrets (like `AUTH_SECRET`): they go in `.env` + the site's hosting, **never** in the global vault.
 
 ---
 
@@ -108,7 +113,7 @@ These are **project-specific** secrets (like `AUTH_SECRET`): they go in `.env` +
 
 Insert the push handlers into the service worker created by `/add-pwa`. Read `templates/push/sw-push-handlers.ts`, replace `__APP_NAME__`, and insert its contents into `<WEB_DIR>/src/app/sw.ts` **right after** the `// hypervibe:push-handlers` marker line.
 
-**Idempotence**: if `src/app/sw.ts` already contains an `addEventListener("push"`, do not reinsert. **Exception**: if the existing push handler does NOT contain the `postMessage({ type: "hv:new-notification" })` broadcast (older installs), add that broadcast block to the existing handler — it is what lets the notification-center bell update in real time without aggressive polling (which keeps the Neon database awake: it only autosuspends after 5 min without a query).
+**Idempotence**: if `src/app/sw.ts` already contains an `addEventListener("push"`, do not reinsert. **Exception**: if the existing push handler does NOT contain the `postMessage({ type: "hv:new-notification" })` broadcast (older installs), add that broadcast block to the existing handler: it is what lets the notification-center bell update in real time without aggressive polling (which keeps the database awake: it only goes to sleep after a while without a query, `limits.idleAfterSeconds` in `db.mjs limits`).
 
 (The `public/sw.js` is regenerated at the next build: in dev the SW is disabled, so push can only be observed after deployment.)
 
@@ -175,7 +180,7 @@ cannot read it. Only the destination device can.
 
 ## Step 9: Summary + iOS caveat
 
-- Users can enable notifications from the button, and the server can send them notifications via `sendPushToUser`.
+- Users can enable notifications from the button, on each of their devices (every subscribed one receives them), and the server can send them notifications via `sendPushToUser`.
 - **iOS caveat (important, tell the user)**: on iPhone/iPad, web push only works **if the app has been installed to the home screen** (PWA, iOS 16.4+), and the activation must be triggered by a user gesture (the button). This is an Apple constraint, not a bug.
 - **To test after deployment**: install the app on mobile, click "Enable notifications", then trigger a test send.
 - Without deployment there is nothing to observe: the service worker is disabled in dev.

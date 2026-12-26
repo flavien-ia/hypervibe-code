@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Tells the participant's Hypervibe training space that /start succeeded,
+// Tells the participant's Hypervibe training space that /start-hypervibe-code succeeded,
 // so the installation checklist ticks itself. Only runs with the personal
 // code shown in the training module: without it, nothing is sent.
 // Exit codes: 0 reported, 2 code refused, 1 network or server error.

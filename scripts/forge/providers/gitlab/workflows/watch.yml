@@ -1,0 +1,41 @@
+# Clock watch.
+#
+# Reads, on a schedule, when the account's clock last ran at its provider, with a key that can only
+# read, and fails when the clock is silent, cannot be read, or carries a task that is late or
+# failed. GitLab then tells of the failure by itself, to the owner of this automation's schedule:
+# that is the alert.
+#
+# Its schedule is not run from this file: GitLab keeps it apart (Build, Pipeline schedules), made by
+# the harness in the name of the account it acts with, from this line:
+#   schedule: "{{SCHEDULE}}"
+#
+# Written and updated by the harness (its clock facade: watch-setup). The script is the clock
+# module's own ({{SCRIPTS}}/clock-watch.mjs): changing clock changes that file, never this one.
+#
+# The project's CI/CD variable (set by the harness, never by hand in this file):
+#   CLOCK_TOKEN   a key that can only READ the clock at its provider, masked and hidden
+# What it watches is written below, and is not secret.
+
+hv-clock-watch:
+  image: {{IMAGE}}
+  rules:
+    - if: ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "api") && ${{AUTOMATION}} == "{{FILE}}"
+  # One watch at a time; a watch never cancels the one before.
+  resource_group: clock-watch
+  timeout: 10 minutes
+  variables:
+    CLOCK_PROVIDER: "{{PROVIDER}}"
+    CLOCK_SPACE: "{{SPACE}}"
+    CLOCK_ID: "{{ID}}"
+    CLOCK_WATCH_EVERY: "{{EVERY}}"
+    CLOCK_WATCH_NOTIFIES: "{{NOTIFIES}}"
+    # A run's own key cannot list the runs before it at GitLab: the script then looks back over one
+    # interval, and nothing that failed between two watches is missed.
+    CLOCK_WATCH_SINCE: ""
+    # The run's key is not left in the copy, and the log's lines carry no time before them.
+    FF_GIT_URLS_WITHOUT_TOKENS: "true"
+    FF_TIMESTAMPS: "false"
+  script:
+    # Nothing is installed: the image carries Node, and the script asks for nothing else. A watch
+    # that depends on less fails for fewer reasons that are not the clock's.
+    - node {{SCRIPTS}}/clock-watch.mjs

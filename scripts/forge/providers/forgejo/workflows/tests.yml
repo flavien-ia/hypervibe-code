@@ -1,0 +1,45 @@
+name: Tests et recette
+
+# Installé par /add-test (Hypervibe). À chaque push et à chaque pull request :
+# les tests passent, puis chaque fonctionnalité a sa vérification dans le cahier
+# de recette (scripts/check-recette.mjs). Une croix rouge sur la forge = quelque
+# chose n'est pas recetté. Le hook pre-push du dépôt fait la même chose sur le
+# poste, avant l'envoi ; ici c'est la trace que tout le monde voit.
+#
+# La clé du passage ne reste pas dans la copie : un script d'installation de
+# dépendance n'a rien à pousser. Et la liste des paquets autorisés à en
+# exécuter un est celle du projet (pnpm.onlyBuiltDependencies dans package.json,
+# ou allowBuilds dans pnpm-workspace.yaml), jamais « tous ».
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  recette:
+    # L'étiquette d'un exécuteur inscrit sur l'instance (celle de forgejo-runner).
+    runs-on: {{RUNS_ON}}
+    # Une recette bloquée s'arrête ici, pas des heures plus tard sur l'exécuteur de l'instance.
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: {{WEB_DIR}}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # La clé du passage ne reste pas dans la copie : rien ici ne pousse.
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          # No automatic cache: with a package manager declared in package.json, setup-node looks
+          # for it before anything installed it, and the run stops here.
+          package-manager-cache: false
+      - name: Installer les dépendances
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      - name: Tests
+        run: pnpm test
+      - name: Cahier de recette complet
+        run: node scripts/check-recette.mjs

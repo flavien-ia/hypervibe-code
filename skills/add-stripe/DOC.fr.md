@@ -10,7 +10,7 @@ Ajoute les **paiements en ligne** à votre app via Stripe Checkout. Pour vendre 
 
 ## Comment ça se passe
 
-1. **Vérification** : si Stripe est déjà en place, Hypervibe vous propose un menu pour passer du mode test au mode live, régénérer les clés, mettre à jour le webhook secret, etc.
+1. **Vérification** : si Stripe est déjà en place, Hypervibe Code vous propose un menu pour passer du mode test au mode live, régénérer les clés, mettre à jour le webhook secret, etc.
 
 2. **Question produit** : Hypervibe vous demande **ce que vous voulez faire payer** :
   - Achat unique (formation, livre, prestation à l'unité…)
@@ -63,5 +63,5 @@ Quand vous voulez essayer un paiement sur votre ordinateur, dites-le simplement 
 {{/callout}}
 
 {{callout:info|Pour passer en live}}
-Quand vous êtes prêt à encaisser de vrais paiements, dites simplement à Hypervibe : *"passe Stripe en live"*. Elle vous guide étape par étape (récupération des clés `pk_live_...` / `sk_live_...`, création du webhook production, push des clés sur Vercel, test avec un vrai paiement de 1€ que vous remboursez derrière). Avant la bascule, elle vous rappelle de vérifier le nom que verra l'acheteur et vous propose de retirer les commandes laissées par vos essais. La procédure complète est aussi dans le `CLAUDE.md` de votre projet.
+Quand vous êtes prêt à encaisser de vrais paiements, dites simplement à Hypervibe : *"passe Stripe en live"*. Elle vous guide étape par étape (récupération des clés `pk_live_...` / `sk_live_...`, création du webhook production, push des clés sur Vercel, redéploiement du site pour qu'il tourne avec elles, puis test avec un vrai paiement de 1€ que vous remboursez derrière). Avant la bascule, elle vous rappelle de vérifier le nom que verra l'acheteur et vous propose de retirer les commandes laissées par vos essais. La procédure complète est aussi dans le `CLAUDE.md` de votre projet.
 {{/callout}}

@@ -1,6 +1,6 @@
 # /seo
 
-Audits and improves your site's Google ranking. Hypervibe scans everything that matters to Google (content, technical, performance, accessibility), explains each issue in plain language, and fixes what it can.
+Audits and improves your site's Google ranking. Hypervibe Code scans everything that matters to Google (content, technical, performance, accessibility), explains each issue in plain language, and fixes what it can.
 
 ## When to use it
 

@@ -2,7 +2,7 @@
 name: _spec
 description: "Internal - the full guided specification (cahier des charges) of a web application, bloc by bloc, written to cahier-des-charges.md with the infrastructure it implies. Called only by /bootstrap's full-spec option (its second option, after the core). Not meant to be invoked directly by users."
 user-invocable: false
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Spec - Guided Project Specification Builder
@@ -27,10 +27,10 @@ This skill is called only by `/bootstrap`'s full-spec option, where the user alr
 
 ⚠️ **No explicit questions about infrastructure** (DB, auth, email, stripe, etc.). You **silently infer** these decisions from what the user describes in blocs 1-2 (pages, actions, admin area, mentioned payments, etc.), exactly as `/bootstrap` does for the core. No "confirm the infra" recap either in the spec: the final confirmation happens **only once**, in bootstrap Step 4b after you hand control back.
 
-⚠️ **No questions about the domain, GitHub collaborators, or legal notices** in the spec:
+⚠️ **No questions about the domain, the repository's collaborators, or legal notices** in the spec:
 - Domain → `/add-domain` post-bootstrap, out of scope of "what are we building"
 - Collaborators → `/add-collab` post-bootstrap, same
-- Legal notices → bootstrap generates them systematically (French law), no need to ask
+- Legal notices → bootstrap generates them for a public site (French law), no need to ask
 
 **Before starting the questions**, display this tip:
 
@@ -123,8 +123,8 @@ Summarize, confirm, then proceed to the silent inference + file generation.
 - Payments, checkout, pricing, subscription (bloc 1-2) → `add-stripe`
 - Multiple languages, translation (bloc 1-3) → `add-i18n`
 - File, image, document upload (bloc 2) → `add-storage`
-- Automatic background tasks (non-AI) (scheduled newsletters, data processing, API sync) → `add-automation`
-- **Autonomous AI agent** (LLM that decides on actions, uses tools, optionally with memory - "agent that watches X", "agent that summarizes Y", "agent that reacts to Z") → `add-agent`
+- Automatic background tasks (scheduled newsletters, data processing, API sync) → `add-automation`
+- **AI inside the app** (an assistant that answers, content to sort, summarize or write, "an agent that reacts to Z") → `add-ai`
 - **Analytics, tracking, statistics** → `add-analytics`. ⚠️ **STRICT OPT-IN**: propose `add-analytics` ONLY if the user has explicitly written/said words like "analytics", "tracking", "statistics", "Google Analytics", "GA4", "audience", "audience measurement". **Never as a "useful" default**, a site that talks about marketing or SaaS does NOT trigger analytics on its own. When in doubt → no.
 - Any app that implicitly stores data needs `add-db` (e.g. "booking app" → DB mandatory).
 
@@ -184,8 +184,8 @@ Pour chaque page :
 - Paiements : oui/non (add-stripe)
 - Multilingue : oui/non - langues (add-i18n)
 - Stockage fichiers : oui/non (add-storage)
-- Traitement automatique en arrière-plan (non-IA) : oui/non - type (add-automation)
-- Agent IA autonome : oui/non - but de l'agent (add-agent)
+- Traitement automatique en arrière-plan : oui/non - type (add-automation)
+- IA dans l'app : oui/non - ce qu'elle fait (add-ai)
 - Analytics : oui/non (add-analytics) - uniquement si demandé explicitement
 ```
 
@@ -234,7 +234,7 @@ Once the user validates the spec content, return control to `/bootstrap` with:
    - add-i18n: yes/no (+ languages)
    - add-storage: yes/no
    - add-automation: yes/no (+ type)
-   - add-agent: yes/no (+ agent's purpose)
+   - add-ai: yes/no (+ what the AI does)
    - add-analytics: yes/no (only if explicitly requested)
 
 Bootstrap will then do the single confirmation recap (Step 4b) that gathers: project + spec + inferred addons. That is where the user validates or modifies the list, not here.

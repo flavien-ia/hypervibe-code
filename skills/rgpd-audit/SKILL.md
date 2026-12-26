@@ -2,7 +2,7 @@
 name: rgpd-audit
 description: Audit a Next.js project's RGPD compliance. Scans the code, env vars, and dependencies to detect every third-party service the project is connected to, including services the plugin does not know yet, compares them with the project's privacy policy registry (`src/lib/subprocessors.json`), and reports gaps. Offers to fix the registry, generate the privacy policy page if missing, and link it from the mentions légales. Use when bootstrap was done before the registry-driven privacy policy existed, when refactoring an existing site for RGPD compliance, or to verify nothing has drifted between the code and the legal documentation.
 allowed-tools: Bash Read Edit Write Glob Grep
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # /rgpd-audit - Project RGPD audit
@@ -18,6 +18,11 @@ You will audit the project's RGPD compliance: detecting the third-party subproce
 Announce each major block clearly.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0 - Preflight
 
@@ -92,29 +97,46 @@ Present the diagnosis clearly. Format:
 
 Mention `reviewed` in one line ("already looked at, set aside: …") and `notProcessors` in one line, without asking anything about them.
 
-## Step 2 (bis) - Les sous-traitants que le code ne peut pas révéler
+## Step 2 (bis) - The subprocessors the code cannot reveal
 
-Certains services ne laissent **aucune trace dans le dépôt** : ils se configurent
-sur le tableau de bord d'un fournisseur. L'audit ne peut pas les détecter, donc
-il faut poser la question. Une seule fois, et seulement si la clé n'est pas déjà
-au registre.
+Some services leave **no trace in the repository**: they are set up on a
+provider's dashboard.
 
-| Ce qu'il faut demander | Clé à ajouter si la réponse est oui |
+**The mail relay, the audit finds it on its own.** It reads in public DNS the
+domain of the site's public addresses (`NEXT_PUBLIC_SITE_URL` and its neighbours):
+if its mail servers are those of a zone host's routing, the messages sent to the
+domain's addresses go through that host, and it is a subprocessor. It then shows
+up in `missing`, with in `moduleSupplied` the command that writes its entry
+(`dns.mjs subprocessor --apply --domain <domain>`), to run at the sync (Step 4).
+A domain whose mail lands in real mailboxes adds nothing.
+
+- `zoneUnread` lists the addresses whose DNS could not be read: nothing is
+  concluded from them. Tell the person, and run the audit again later.
+- `zoneChecked` empty while the site has a domain (the project's files only give
+  local addresses: the local `.env` holds the development address): read the
+  site's production address at its host, `url` in the answer of
+  `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address`; when its host
+  name is not on the host's shared domain (`sharedDomain` of `host.mjs
+  requirements`), that is the domain; otherwise, or when it cannot be read, ask
+  the person for it. Then run from the project's root
+  `node "${CLAUDE_SKILL_DIR}/../../scripts/dns/dns.mjs" subprocessor --apply --domain <domain>`.
+  The facade writes the entry only if that domain does route its mail through the
+  zone host, and says why otherwise (`applied: false`, `reason`).
+
+The rest, the audit cannot detect: the question has to be asked. Only once, and
+only if the entry is not already in the registry.
+
+| What to ask | What to add if the answer is yes |
 |---|---|
-| Le domaine de ce projet reçoit-il des emails redirigés, une adresse du type contact@ ou support@ dont les messages arrivent dans une autre boîte ? | `cloudflare` |
-| Un service de suivi ou de journaux est-il branché dans la console de l'hébergeur (une intégration installée depuis sa boutique, un envoi des journaux vers un autre outil, une surveillance de disponibilité) ? | aucune clé toute faite : le documenter comme au Step 4b, avec `manuallyDeclared: true` à la place de `detect` |
+| Is a monitoring or logging service plugged into the host's console (an integration installed from its marketplace, logs sent to another tool, uptime monitoring)? | no ready-made key: document it as in Step 4b, with `manuallyDeclared: true` instead of `detect` |
 
-Formule-la en langage courant, jamais en jargon :
+Phrase it in everyday language, never in jargon.
 
-> Est-ce que ce site a une adresse email à lui, du genre contact@ton-domaine,
-> dont les messages arrivent dans une autre boîte (Gmail, Outlook…) ? Si oui, les
-> messages passent par un intermédiaire, et ça doit figurer dans la politique.
-
-Si la réponse est oui, ajoute la clé au moment de la synchronisation (Step 4).
-
-Ces fiches portent `manuallyDeclared` : aux passages suivants, l'audit ne les
-proposera **jamais** à la suppression, alors même qu'il ne les détecte pas. La
-question ne se pose donc qu'une fois dans la vie du projet.
+These entries carry `manuallyDeclared`: on later runs, the audit will **never**
+propose them for removal, even though it does not detect them. So the question
+is asked only once in the project's life. The zone host's entry carries it too:
+a relay cut later does not get it proposed for removal, removing it is up to the
+person.
 
 ## Step 2 (ter) - What the audit could not name
 
@@ -143,7 +165,9 @@ Ask the user which actions to run, as a menu:
 
 ## Step 4 - Synchronize the registry (if requested)
 
-For each key in `missing`, call the `_update-privacy-policy` helper:
+**A key of `moduleSupplied` is never added with `--add`**: its entry is its module's, worded for where the service runs, and the catalogue refuses it, naming that module's command. The audit gives the command beside the key, in `moduleSupplied`: run it from the project's root. The database (`node "${CLAUDE_SKILL_DIR}/../../scripts/db/db.mjs" subprocessor --residency <r> --apply`, `db.mjs residencies` listing them when the audit could not read where the database lives), the site's host, the email sender and the zone host all go that way (the details of each follow), and so does the storage provider, below.
+
+For each other key in `missing`, call the `_update-privacy-policy` helper:
 
 ```bash
 node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --add <key>
@@ -151,8 +175,27 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --add <key>
 
 You can pass several `--add` in a single call.
 
+**Except the site's host's key** (always detected): its entry is supplied by the host's module, worded for the region the site runs in, and `--add` refuses it. The audit gives, for that key in `moduleSupplied`, the command that writes it: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" subprocessor --apply`, from the project's root, with `--region <r>` when the project's manifest records no region (`host.mjs regions` lists them).
+
+**Except the email sender's key**: its entry is supplied by the sender's module, and `--add` refuses it. The audit gives, for that key in `moduleSupplied`, the command that writes it: `node "${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs" subprocessor --provider <p> --apply`, from the project's root.
+
+**Except the storage provider's key.** Its entry depends on where the files live, which the catalogue's generic entry does not say. Ask the storage facade which key is its, and where the project's bucket lives:
+
+```bash
+node "${CLAUDE_SKILL_DIR}/../../scripts/storage/storage.mjs" subprocessor
+node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" storage
+```
+
+If `missing` holds that `key`, add it with the residency `check-deps` reports (`storage.residency`), rather than with `--add`:
+
+```bash
+node "${CLAUDE_SKILL_DIR}/../../scripts/storage/storage.mjs" subprocessor --residency <residency> --apply --project-dir "<project root>"
+```
+
+When the residency is unknown (`residency: null`), run the same command without `--residency` (`node "${CLAUDE_SKILL_DIR}/../../scripts/storage/storage.mjs" subprocessor --apply --project-dir "<project root>"`), never `--add`, which refuses the key: the module writes an entry that does not state where the files live, and you say so.
+
 For each key in `stale`, ask the user **before** removing:
-> The subprocessor `brevo` is in the registry but no longer detected in the code. Remove it? (y/N)
+> The subprocessor `stripe` is in the registry but no longer detected in the code. Remove it? (y/N)
 
 If yes:
 ```bash
@@ -194,12 +237,17 @@ Create the page from the template. The template to use depends on the project's 
 Substitute in the template:
 - `{{PROJECT_NAME}}` (read the web-root's `package.json`)
 - `{{LAST_UPDATED}}` (today's date, format `YYYY-MM-DD`)
+- `{{CONTROLLER}}` (who answers for the data: the publisher named in the project's legal notice when it exists, else ask once, the company or the person's own name) and `{{CONTACT_EMAIL}}` (the address to write to about one's data: the one of the legal notice, else ask once). When the person gives none, write `contact@example.com` and say in the report that the page still shows the example address (the audit flags it until it is replaced): never an invented address.
 
 Page location: always in `appDir`, the folder the audit reports, which is the one Next.js serves (`app/` at the project's root when it exists, `src/app/` otherwise). Next.js ignores `src/app` as soon as an `app/` exists at the root: a page written there builds without a warning and answers 404.
 - If `<appDir>/[locale]/` exists → `<appDir>/[locale]/politique-de-confidentialite/page.tsx`
 - Otherwise → `<appDir>/politique-de-confidentialite/page.tsx`
 
 Create the folder then write the file. Verify that the page does import `~/lib/subprocessors`. If the `~/` alias is not configured in the project (rare), replace it with the appropriate relative path.
+
+### Case A ter: `policyPageExampleContact` is true (the page still shows the example address)
+
+The page says `contact@example.com`: nobody can write about their data. Ask once who answers for the data (the publisher of the legal notice when it exists) and the address to write to, then write both in the two constants at the top of the page, `CONTROLLER` and `CONTACT_EMAIL`, nothing else in it. No answer: leave them, and say in the report that the page still shows the example address.
 
 ### Case A bis: `policyPageIgnoredPath !== null` (a page exists, where Next.js never serves it)
 
@@ -247,7 +295,7 @@ node -e "
 " <files-touched>
 ```
 
-If Unicode escapes are reported, fix them with the quick recovery script documented in the global CLAUDE.md (section "Règle prioritaire UTF-8").
+If Unicode escapes are reported, put the real character in place of each one: by hand, or, across several files, with a throwaway Node script that replaces each escape by `String.fromCodePoint(parseInt(<its four hexadecimal digits>, 16))`. Then run the check again; never commit a file that still carries one.
 
 ## Step 8 - Re-run the audit to verify
 
@@ -278,6 +326,6 @@ Present a short recap:
 
 ## Notes on special cases
 
-- **Project without any subprocessor** (purely static site): only Vercel will be detected. That is OK - the page must still exist to comply with the LCEN.
-- **False positive detected**: if the script reports a subprocessor that is not actually used (for example, `@vercel/analytics` installed but never imported in the layout), inform the user - they can `pnpm remove` the dependency, or you can extract the key from the registry via `--remove`.
+- **Project without any subprocessor** (purely static site): only the site's host will be detected. That is OK - the page must still exist to comply with the LCEN.
+- **False positive detected**: if the script reports a subprocessor that is not actually used (for example, the host's own analytics package installed but never imported in the layout), inform the user - they can `pnpm remove` the dependency, or you can extract the key from the registry via `--remove`.
 - **Out-of-catalog subprocessor**: `--add` still rejects unknown keys, on purpose: nothing may invent legal data. A service outside the catalogue goes through Step 4b, researched from its official pages and validated by the person. When the same service keeps coming back across projects, it deserves a catalogue entry on the plugin side.

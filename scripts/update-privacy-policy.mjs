@@ -13,10 +13,13 @@
 //
 // Usage:
 //   node update-privacy-policy.mjs --add stripe
-//   node update-privacy-policy.mjs --add neon --add resend
-//   node update-privacy-policy.mjs --remove brevo
-//   node update-privacy-policy.mjs --entry <file.json>   (a full entry, for a service outside the
-//        catalogue that a project documents for itself after /rgpd-audit)
+//   node update-privacy-policy.mjs --add stripe --add google-analytics
+//   node update-privacy-policy.mjs --remove google-analytics
+//   node update-privacy-policy.mjs --entry <file.json>   (a full entry documented for one project,
+//        /rgpd-audit Step 4b: it must carry its detection rule, its sources and its date)
+//   node update-privacy-policy.mjs --entry <file.json> --from-module   (an entry written by one of
+//        the harness's modules, e.g. storage.mjs subprocessor --apply: the audit asks that module,
+//        so no detection rule of its own is needed)
 //   node update-privacy-policy.mjs --list
 //   node update-privacy-policy.mjs --catalog
 //
@@ -25,6 +28,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { isPrivateTool, registryFile } from "./privacy/layout.mjs";
 import { join, dirname } from "node:path";
+import { everyModule } from "./stack/modules.mjs";
 
 // ─── Catalogue des sous-traitants connus ──────────────────────────────────
 // Les valeurs racine (purpose, dataTypes, retention, legalBasis,
@@ -38,50 +42,6 @@ import { join, dirname } from "node:path";
 //
 // Les entrées correspondent une-pour-une aux skills /add-* du plugin.
 const CATALOG = {
-  vercel: {
-    name: "Vercel Inc.",
-    address: "440 N Barranca Ave #4133, Covina, CA 91723, USA",
-    country: "US",
-    purpose: "Hébergement du site et exécution des fonctions serveur (région Frankfurt - fra1)",
-    dataTypes: ["Adresses IP", "Logs serveur", "Cookies de session"],
-    retention: "30 jours pour les logs",
-    legalBasis: "Intérêt légitime (art. 6.1.f RGPD)",
-    isEUResident: false,
-    transferMechanism: "Data Privacy Framework UE-États-Unis (entité certifiée). Clauses contractuelles types (CCT) en plus avec le DPA du fournisseur, réservé aux offres Pro et Enterprise. Fonctions exécutées en UE (Frankfurt) mais entité juridique américaine",
-    privacyUrl: "https://vercel.com/legal/privacy-policy",
-    dpaUrl: "https://vercel.com/legal/dpa",
-    i18n: {
-      en: {
-        purpose: "Hosting and serverless function execution (Frankfurt region - fra1)",
-        dataTypes: ["IP addresses", "Server logs", "Session cookies"],
-        retention: "30 days for logs",
-        legalBasis: "Legitimate interest (Art. 6.1.f GDPR)",
-        transferMechanism: "EU-US Data Privacy Framework (certified entity). Standard Contractual Clauses (SCC) in addition through the provider's DPA, available on the Pro and Enterprise plans only. Functions run in the EU (Frankfurt) but legal entity is US-based",
-      },
-    },
-  },
-  neon: {
-    name: "Databricks, Inc. (Neon)",
-    address: "160 Spear Street, 13th Floor, San Francisco, CA 94105, USA",
-    country: "US",
-    purpose: "Hébergement de la base de données PostgreSQL",
-    dataTypes: ["Toutes les données applicatives stockées en base"],
-    retention: "Durée de vie du compte (suppression sur demande)",
-    legalBasis: "Exécution du contrat (art. 6.1.b RGPD)",
-    isEUResident: false,
-    transferMechanism: "Clauses contractuelles types (CCT). Région de la base configurable (eu-central-1 disponible)",
-    privacyUrl: "https://neon.tech/privacy-policy",
-    dpaUrl: "https://neon.tech/dpa",
-    i18n: {
-      en: {
-        purpose: "PostgreSQL database hosting",
-        dataTypes: ["All application data stored in the database"],
-        retention: "Account lifetime (deletion on request)",
-        legalBasis: "Contract performance (Art. 6.1.b GDPR)",
-        transferMechanism: "Standard Contractual Clauses (SCC). Database region configurable (eu-central-1 available)",
-      },
-    },
-  },
   stripe: {
     name: "Stripe Payments Europe, Limited",
     address: "1 Grand Canal Street Lower, Grand Canal Dock, Dublin, Irlande",
@@ -153,91 +113,6 @@ const CATALOG = {
         retention: "User account lifetime",
         legalBasis: "Consent (Art. 6.1.a GDPR)",
         transferMechanism: "Standard Contractual Clauses (SCC)",
-      },
-    },
-  },
-  resend: {
-    name: "Resend Inc.",
-    address: "2261 Market Street #4667, San Francisco, CA 94114, USA",
-    country: "US",
-    purpose: "Envoi d'emails transactionnels",
-    dataTypes: ["Email destinataire", "Contenu des emails envoyés"],
-    retention: "30 jours pour les logs d'envoi",
-    legalBasis: "Exécution du contrat / intérêt légitime",
-    isEUResident: false,
-    transferMechanism: "Clauses contractuelles types (CCT)",
-    privacyUrl: "https://resend.com/legal/privacy-policy",
-    dpaUrl: "https://resend.com/legal/dpa",
-    i18n: {
-      en: {
-        purpose: "Transactional email delivery",
-        dataTypes: ["Recipient email", "Content of sent emails"],
-        retention: "30 days for delivery logs",
-        legalBasis: "Contract performance / legitimate interest",
-        transferMechanism: "Standard Contractual Clauses (SCC)",
-      },
-    },
-  },
-  brevo: {
-    name: "Sendinblue SAS (Brevo)",
-    address: "17 rue Salneuve, 75017 Paris, France",
-    country: "FR",
-    purpose: "Envoi d'emails transactionnels et campagnes",
-    dataTypes: ["Email destinataire", "Nom (si fourni)", "Contenu des emails envoyés"],
-    retention: "6 mois pour les logs d'envoi",
-    legalBasis: "Exécution du contrat / intérêt légitime",
-    isEUResident: true,
-    transferMechanism: null,
-    privacyUrl: "https://www.brevo.com/legal/privacypolicy/",
-    dpaUrl: "https://www.brevo.com/legal/data-processing-agreement/",
-    i18n: {
-      en: {
-        purpose: "Transactional email and campaign delivery",
-        dataTypes: ["Recipient email", "Name (if provided)", "Content of sent emails"],
-        retention: "6 months for delivery logs",
-        legalBasis: "Contract performance / legitimate interest",
-      },
-    },
-  },
-  "cloudflare-r2": {
-    name: "Cloudflare, Inc.",
-    address: "101 Townsend Street, San Francisco, CA 94107, USA",
-    country: "US",
-    purpose: "Stockage et distribution de fichiers (objets binaires uploadés)",
-    dataTypes: ["Fichiers uploadés par les utilisateurs", "Métadonnées (nom, type MIME, taille)"],
-    retention: "Durée de vie du compte (suppression sur demande)",
-    legalBasis: "Exécution du contrat (art. 6.1.b RGPD)",
-    isEUResident: false,
-    transferMechanism: "Clauses contractuelles types (CCT)",
-    privacyUrl: "https://www.cloudflare.com/privacypolicy/",
-    i18n: {
-      en: {
-        purpose: "File storage and distribution (uploaded binary objects)",
-        dataTypes: ["User-uploaded files", "Metadata (name, MIME type, size)"],
-        retention: "Account lifetime (deletion on request)",
-        legalBasis: "Contract performance (Art. 6.1.b GDPR)",
-        transferMechanism: "Standard Contractual Clauses (SCC)",
-      },
-    },
-  },
-  "vercel-analytics": {
-    name: "Vercel Inc. (Vercel Analytics)",
-    address: "440 N Barranca Ave #4133, Covina, CA 91723, USA",
-    country: "US",
-    purpose: "Mesure d'audience anonyme, sans cookies",
-    dataTypes: ["Pages visitées", "Pays (géolocalisation approximative)", "User-Agent"],
-    retention: "Données agrégées, pas de données identifiantes stockées",
-    legalBasis: "Intérêt légitime, mesure d'audience anonyme dispensée de consentement (recommandation CNIL)",
-    isEUResident: false,
-    transferMechanism: "Data Privacy Framework UE-États-Unis (entité certifiée). Clauses contractuelles types (CCT) en plus avec le DPA du fournisseur, réservé aux offres Pro et Enterprise",
-    privacyUrl: "https://vercel.com/legal/privacy-policy",
-    i18n: {
-      en: {
-        purpose: "Anonymous, cookieless audience measurement",
-        dataTypes: ["Pages visited", "Country (approximate geolocation)", "User-Agent"],
-        retention: "Aggregated data, no identifying data stored",
-        legalBasis: "Legitimate interest, anonymous audience measurement exempt from consent (CNIL guidance)",
-        transferMechanism: "EU-US Data Privacy Framework (certified entity). Standard Contractual Clauses (SCC) in addition through the provider's DPA, available on the Pro and Enterprise plans only",
       },
     },
   },
@@ -358,42 +233,6 @@ const CATALOG = {
       },
     },
   },
-  cloudflare: {
-    name: "Cloudflare, Inc.",
-    address: "101 Townsend Street, San Francisco, CA 94107, USA",
-    country: "US",
-    purpose:
-      "Gestion du nom de domaine (DNS) et acheminement des emails reçus sur ce domaine vers la boîte de destination (Email Routing)",
-    dataTypes: [
-      "Requêtes DNS",
-      "Adresses de l'expéditeur et du destinataire",
-      "Contenu des messages acheminés",
-    ],
-    retention: "Le temps de l'acheminement vers la boîte de destination",
-    legalBasis: "Exécution du contrat (art. 6.1.b RGPD)",
-    isEUResident: false,
-    transferMechanism: "Clauses contractuelles types (CCT)",
-    privacyUrl: "https://www.cloudflare.com/privacypolicy/",
-    dpaUrl: "https://www.cloudflare.com/cloudflare-customer-dpa/",
-    // Aucune trace dans le dépôt : le DNS et le relais d'emails se configurent
-    // sur le tableau de bord Cloudflare, pas dans le code. L'audit ne peut donc
-    // pas le détecter, et ne doit pas proposer de le retirer pour autant.
-    manuallyDeclared: true,
-    i18n: {
-      en: {
-        purpose:
-          "Domain name management (DNS) and forwarding of emails received on that domain to the destination mailbox (Email Routing)",
-        dataTypes: [
-          "DNS queries",
-          "Sender and recipient addresses",
-          "Content of forwarded messages",
-        ],
-        retention: "For the time it takes to forward the message to its destination",
-        legalBasis: "Contract performance (Art. 6.1.b GDPR)",
-        transferMechanism: "Standard Contractual Clauses (SCC)",
-      },
-    },
-  },
   "web-push": {
     name: "Services de notification des navigateurs (Apple, Google, Mozilla)",
     address: "Selon le navigateur utilisé par la personne",
@@ -422,27 +261,6 @@ const CATALOG = {
           "Consent (Art. 6.1.a GDPR): permission is requested by the browser and revoked from its settings",
         transferMechanism:
           "The delivering service depends on the browser the person uses, not on the site publisher. The payload is encrypted (Web Push protocol, VAPID keys): only the destination device can read it",
-      },
-    },
-  },
-  render: {
-    name: "Render Services, Inc.",
-    address: "525 Brannan St #401, San Francisco, CA 94107, USA",
-    country: "US",
-    purpose: "Hébergement de processus en arrière-plan (workers, automatisations)",
-    dataTypes: ["Variable selon les workers déployés"],
-    retention: "Durée de vie du service",
-    legalBasis: "Exécution du contrat (art. 6.1.b RGPD)",
-    isEUResident: false,
-    transferMechanism: "Clauses contractuelles types (CCT)",
-    privacyUrl: "https://render.com/privacy",
-    i18n: {
-      en: {
-        purpose: "Background process hosting (workers, automations)",
-        dataTypes: ["Varies by deployed worker"],
-        retention: "Service lifetime",
-        legalBasis: "Contract performance (Art. 6.1.b GDPR)",
-        transferMechanism: "Standard Contractual Clauses (SCC)",
       },
     },
   },
@@ -511,41 +329,28 @@ const CATALOG = {
       },
     },
   },
-  // Documentée le 23/09/2026 : la documentation officielle de Speed Insights (données collectées,
-  // non rattachées à un visiteur ni à une adresse IP ; historique consultable), la notice de
-  // confidentialité du 01/06/2026 et le DPA de l'hébergeur (DPF et CCT), fiche Data Privacy
-  // Framework n° 6847. Ni la durée de conservation ni le lieu de stockage ne sont publiés : la fiche le dit.
-  "vercel-speed-insights": {
-    name: "Vercel Inc. (Speed Insights)",
-    address: "440 N Barranca Ave #4133, Covina, CA 91723, USA",
-    country: "US",
-    purpose: "Mesure anonyme des performances réelles du site (Core Web Vitals)",
-    dataTypes: ["Page visitée (URL et route)", "Mesures de performance (Core Web Vitals)", "Navigateur, système et type d'appareil", "Type de connexion réseau", "Pays"],
-    retention: "Durée non publiée par le fournisseur ; historique consultable 7 jours (offre gratuite), jusqu'à 30 ou 90 jours (Speed Insights Plus)",
-    legalBasis: "Intérêt légitime (art. 6.1.f RGPD)",
-    isEUResident: false,
-    transferMechanism: "Data Privacy Framework UE-États-Unis (entité certifiée). Clauses contractuelles types (CCT) en plus avec le DPA du fournisseur, réservé aux offres Pro et Enterprise. Lieu de stockage non précisé par le fournisseur, traitement principal aux États-Unis",
-    privacyUrl: "https://vercel.com/legal/privacy-policy",
-    dpaUrl: "https://vercel.com/legal/dpa",
-    i18n: {
-      en: {
-        purpose: "Anonymous real-user performance measurement (Core Web Vitals)",
-        dataTypes: ["Page visited (URL and route)", "Performance metrics (Core Web Vitals)", "Browser, OS and device type", "Network connection type", "Country"],
-        retention: "Not published by the provider; history viewable for 7 days (free tier), up to 30 or 90 days (Speed Insights Plus)",
-        legalBasis: "Legitimate interest (Art. 6.1.f GDPR)",
-        transferMechanism: "EU-US Data Privacy Framework (certified entity). Standard Contractual Clauses (SCC) in addition through the provider's DPA, available on the Pro and Enterprise plans only. Storage location not specified by the provider, primary processing in the US",
-      },
-    },
-  },
 };
+
+// The host's own products a project may add (its web analytics, its performance measurement): their
+// entries are the host modules' (meta.annexes), asked here by key, naming no host.
+async function hostAnnexes() {
+  const out = [];
+  for (const { module: mod } of await everyModule("host")) {
+    for (const a of mod.meta?.annexes ?? []) out.push(a);
+  }
+  return out;
+}
+for (const a of await hostAnnexes()) if (a?.key && a.entry && !CATALOG[a.key]) CATALOG[a.key] = a.entry;
+
 
 // ─── Args parsing ─────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
 const adds = [];
 const removes = [];
-const i18nLocales = [];
 const entryFiles = [];
+const i18nLocales = [];
 let action = "update";
+let fromModule = false;
 
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -555,6 +360,8 @@ for (let i = 0; i < args.length; i++) {
     removes.push(args[++i]);
   } else if (a === "--entry") {
     entryFiles.push(args[++i]);
+  } else if (a === "--from-module") {
+    fromModule = true;
   } else if (a === "--list") {
     action = "list";
   } else if (a === "--catalog") {
@@ -583,7 +390,8 @@ if (action === "help") {
   console.log(`Usage:
   node update-privacy-policy.mjs --add <key> [--add <key>...]
   node update-privacy-policy.mjs --remove <key>
-  node update-privacy-policy.mjs --entry <file.json>   (a full entry, checked field by field)
+  node update-privacy-policy.mjs --entry <file.json>   (a full entry documented for one project)
+  node update-privacy-policy.mjs --entry <file.json> --from-module   (written by a module of the harness)
   node update-privacy-policy.mjs --list
   node update-privacy-policy.mjs --catalog
   node update-privacy-policy.mjs --add-i18n <locale>[,<locale>...]
@@ -750,6 +558,7 @@ for (const key of adds) {
     console.error(`[update-privacy-policy] Unknown key: ${key}`);
     console.error(`Known: ${Object.keys(CATALOG).join(", ")}`);
     console.error("A service outside this list is documented with --entry <file.json>: a full entry, researched from the provider's official pages (see /rgpd-audit).");
+    console.error("The database, the file storage, the site's host, the email sender and the zone host that routes a domain's mail are not in this list: their entry is supplied by their module, worded for where the data lives (node scripts/db/db.mjs subprocessor --residency <r> --apply, the same with scripts/storage/storage.mjs, node scripts/host/host.mjs subprocessor --apply, node scripts/email/email.mjs subprocessor --provider <p> --apply, and node scripts/dns/dns.mjs subprocessor --apply --domain <d>, written only while the zone host carries that domain's mail).");
     process.exit(2);
   }
   const entry = { key, ...CATALOG[key] };
@@ -763,19 +572,9 @@ for (const key of adds) {
   }
 }
 
-for (const key of removes) {
-  const idx = registry.findIndex((e) => e.key === key);
-  if (idx >= 0) {
-    registry.splice(idx, 1);
-    reports.push(`removed   ${key}`);
-  } else {
-    reports.push(`skip      ${key} (not present)`);
-  }
-}
-
-// Entries supplied whole: a service outside the catalogue, documented for one project after
-// /rgpd-audit. Checked field by field: a registry entry is published as a legal statement, a
-// half-filled one is refused rather than written.
+// Entries supplied whole by a module (the storage provider's, worded for the residency its
+// bucket was created in). Checked field by field: a registry entry is published as a legal
+// statement, a half-filled one is refused rather than written.
 const REQUIRED_TEXT = ["key", "name", "address", "country", "purpose", "retention", "legalBasis", "privacyUrl"];
 for (const file of entryFiles) {
   let entry;
@@ -789,14 +588,16 @@ for (const file of entryFiles) {
   if (!Array.isArray(entry?.dataTypes) || entry.dataTypes.length === 0) missingFields.push("dataTypes");
   if (typeof entry?.isEUResident !== "boolean") missingFields.push("isEUResident");
   if (!(typeof entry?.transferMechanism === "string" || entry?.transferMechanism === null)) missingFields.push("transferMechanism");
-  // The fields that keep an entry alive and traceable (outside review, 3.3.0). Without detect
+  // The fields that keep an entry alive and traceable (3.3.0). Without detect
   // or manuallyDeclared, the next audit calls a service the project really uses stale, and
   // proposes to remove it from the policy. Without sources and a date, the yearly re-check the
   // final summary promises has nothing to start from.
+  // An entry a module of the harness writes (storage, database) is recognised by the audit,
+  // which asks that module: the three checks below are for an entry documented by hand.
   const detectSigns = ["deps", "depPrefixes", "env", "envPrefixes", "hosts", "code", "files"];
   const hasDetect =
     entry?.detect && typeof entry.detect === "object" && detectSigns.some((k) => Array.isArray(entry.detect[k]) && entry.detect[k].length > 0);
-  if (!hasDetect && entry?.manuallyDeclared !== true) missingFields.push("detect (or manuallyDeclared)");
+  if (!fromModule && !hasDetect && entry?.manuallyDeclared !== true) missingFields.push("detect (or manuallyDeclared)");
   const isHttps = (u) => {
     try {
       return new URL(u).protocol === "https:";
@@ -804,9 +605,9 @@ for (const file of entryFiles) {
       return false;
     }
   };
-  if (!Array.isArray(entry?.sources) || entry.sources.length === 0 || !entry.sources.every(isHttps)) missingFields.push("sources");
+  if (!fromModule && (!Array.isArray(entry?.sources) || entry.sources.length === 0 || !entry.sources.every(isHttps))) missingFields.push("sources");
   const checked = typeof entry?.checkedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.checkedAt) ? new Date(`${entry.checkedAt}T00:00:00Z`) : null;
-  if (!checked || Number.isNaN(checked.getTime()) || checked.getTime() > Date.now() + 86400000) missingFields.push("checkedAt");
+  if (!fromModule && (!checked || Number.isNaN(checked.getTime()) || checked.getTime() > Date.now() + 86400000)) missingFields.push("checkedAt");
   if (typeof entry?.privacyUrl === "string" && entry.privacyUrl.trim() && !isHttps(entry.privacyUrl)) missingFields.push("privacyUrl (not an https address)");
   if (entry?.dpaUrl != null && !isHttps(entry.dpaUrl)) missingFields.push("dpaUrl (not an https address)");
   if (missingFields.length) {
@@ -821,10 +622,20 @@ for (const file of entryFiles) {
   const idx = registry.findIndex((e) => e.key === entry.key);
   if (idx >= 0) {
     registry[idx] = entry;
-    reports.push(`replaced  ${entry.key} (supplied whole)`);
+    reports.push(`replaced  ${entry.key} (supplied by a module)`);
   } else {
     registry.push(entry);
-    reports.push(`added     ${entry.key} (supplied whole)`);
+    reports.push(`added     ${entry.key} (supplied by a module)`);
+  }
+}
+
+for (const key of removes) {
+  const idx = registry.findIndex((e) => e.key === key);
+  if (idx >= 0) {
+    registry.splice(idx, 1);
+    reports.push(`removed   ${key}`);
+  } else {
+    reports.push(`skip      ${key} (not present)`);
   }
 }
 

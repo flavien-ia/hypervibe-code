@@ -1,7 +1,7 @@
 ---
 name: gsc
 description: Connect a Next.js project to Google Search Console and audit the real Google data - indexing coverage, search queries, clicks, positions, and sitemap status. Complements /seo (on-page audit) with what Google actually sees. Use after the site has been deployed on a custom domain and has had a few weeks of traffic.
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # GSC - Google Search Console
@@ -13,6 +13,11 @@ compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; 
 - Show progress as a short natural-language checklist (in-progress and done states).
 
 You connect the project to Google Search Console (GSC) and read the real Google data (impressions, clicks, queries, indexing), **via the REST API** (`webmasters/v3` + `searchconsole/v1` + `siteVerification/v1`), authenticated by a service account stored in the vault. This is the external complement to `/seo`.
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -34,7 +39,7 @@ TOK=$(node "$GSCTOKEN" --readonly); RC=$?     # read (audit, inspection)
 ```
 Handling `RC`:
 - **0** -> we have the token.
-- **2 / 3** (vault locked / expired) -> warn the user, `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" unlock --lang <LANG>` (blocking), retry.
+- **2 / 3** (vault closed) -> follow **`_ensure-vault`**, retry.
 - **4** (GSC not configured: no `GSC_SERVICE_ACCOUNT` in the vault) -> delegate to the internal skill **`_setup-gsc`** (creates the service account + stores the key in the vault + authorizes it on GSC), then retry.
 
 The token is valid for 1h; re-forge it if a session exceeds this duration. **Never display `$TOK`.**
@@ -71,10 +76,10 @@ At startup, display a checklist in natural language. During execution, announce 
 
 ### 0.1 - Verify the site is deployed on a usable domain
 
-Read `.env`, `.env.production`, or the Vercel config to retrieve the production domain.
+Ask the site's host to retrieve the production domain (a `.env` keeps the development address): `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address` returns the site's production address in `url` (a custom domain wins over the host's default address).
 
-- **No custom domain** (just `*.vercel.app`): warn that GSC accepts `vercel.app` domains but their value is limited. Suggest `/add-domain` first.
-- **Site not yet deployed**: stop and warn that GSC serves to analyze what Google sees, so you first need a site online.
+- **No custom domain** (just the site's default address, on the host's shared domain: the `sharedDomain` that `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements` returns): warn that GSC accepts such an address but its value is limited. Suggest `/add-domain` first.
+- **Site not yet deployed** (`address` answers exit code `4`): stop and warn that GSC serves to analyze what Google sees, so you first need a site online.
 
 ### 0.2 - Verify GSC is configured (vault)
 
@@ -118,7 +123,7 @@ printf 'header = "Authorization: Bearer %s"\n' "$TOK" | curl -s --config - -X PO
 ```
 -> returns `{"token":"google-site-verification=XXXX"}`. This is the value to place in a root TXT.
 
-**(b) Place the TXT** -> see Step 2 (Cloudflare API).
+**(b) Place the TXT** -> see Step 2 (where the domain's zone is served).
 
 **(c) Verify ownership** (once the TXT has propagated), while also delegating access to the human via `owners`:
 ```bash
@@ -142,33 +147,52 @@ Both `PUT` calls of this skill (adding the property, submitting the sitemap) sen
 
 The value `google-site-verification=...` (from Step 1a) goes into a **root TXT (`@`)** of the domain.
 
-### 2.1 - DNS on Cloudflare (standard Hypervibe case)
+Who serves the domain's zone is read in public DNS first:
+
+```bash
+DNS="${CLAUDE_SKILL_DIR}/../../scripts/dns/dns.mjs"
+node "$DNS" cut <domain>
+```
+
+Then, according to `servedBy`:
+
+### 2.1 - The zone host the harness writes in (`servedBy.capability: "dns"`, the usual case after `/add-domain`)
 
 **Before writing anything, ask both things in ONE message**, and wait for the answer:
 
-> To prove to Google that the site is yours, I am going to add one line to your domain's DNS: a TXT record on `@` whose value is `google-site-verification=XXXX`. It changes nothing about the site nor about your emails.
+> To prove to Google that the site is yours, I am going to add one line to your domain's DNS: a TXT record at the domain itself, whose value is `google-site-verification=XXXX`. It changes nothing about the site nor about your emails.
 >
 > 1. Do you agree that I add it?
 > 2. Which Google address should get access to Search Console (the one you sign in to Google with)?
 
 Nothing is written to the DNS, and no verification is asked of Google, before the two answers. One message, not two: asked one after the other, they stop the person twice for the same step.
 
-The domain is managed by Cloudflare (after `/add-domain`). Cloudflare token from the vault:
 ```bash
-CFTOK=$(node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" get CLOUDFLARE api_token); RC=$?
-# RC=2/3 -> unlock ; RC=4 -> the Cloudflare key is not in the vault (suggest launch.mjs add --name CLOUDFLARE --service Cloudflare --fields "api_token:secret")
-ZONE=$(printf 'header = "Authorization: Bearer %s"\n' "$CFTOK" | curl -s --config - "https://api.cloudflare.com/client/v4/zones?name=<domain>" | python -c "import json,sys;z=json.load(sys.stdin)['result'];print(z[0]['id'] if z else '')")
-printf 'header = "Authorization: Bearer %s"\n' "$CFTOK" | curl -s --config - -X POST "https://api.cloudflare.com/client/v4/zones/$ZONE/dns_records" \
- -H "Content-Type: application/json" \
-  -d '{"type":"TXT","name":"@","content":"google-site-verification=XXXX","ttl":300}'
+node "$DNS" put <domain> --purpose verification --project-dir "<the project's folder>" <<'RECORDS'
+[{"type": "TXT", "name": "<domain>", "content": "google-site-verification=XXXX"}]
+RECORDS
 ```
-The record written is the one shown in the message above (TXT type, name @, value): confirm it in one line once it is in place.
 
-### 2.2 - DNS elsewhere (manual)
+Exit 0: written and read back, and recorded in the project's manifest (`/delete-project` shows it, and keeps it unless the person names it). **Exit 4** (no zone of the account serves the domain: its nameservers are the zone host's, but on ANOTHER account, an agency's or a former provider's): as 2.3, the record shown to add where that account is managed; never connect the whole domain for it. Any other exit is said plainly, and the verification waits: 2 or 3, the vault is closed (`_ensure-vault`, then again); 7, no key of the zone host on this machine (`/start-hypervibe-code`); 1, the reason it gives. **Never go on to Step 2.4 as if it were written**: a verification written into nothing was once put down to propagation, and the person waited a day for a record that did not exist.
 
-If the DNS is not on Cloudflare, display the copy-paste instructions (root TXT = the value) for the registrar's dashboard, and wait for confirmation.
+The record written is the one shown in the message above (a TXT record, at the domain itself, its value): confirm it in one line once it is in place.
 
-### 2.3 - Wait for propagation then verify
+### 2.2 - The registrar serves the zone itself (`servedBy.capability: "registrar"`)
+
+```bash
+REGISTRAR="${CLAUDE_SKILL_DIR}/../../scripts/registrar/registrar.mjs"
+node "$REGISTRAR" put-record <apex> --provider <servedBy.provider> --purpose verification --project-dir "<the project's folder>" <<'RECORD'
+{"type": "TXT", "name": "<domain>", "content": "google-site-verification=XXXX"}
+RECORD
+```
+
+`<apex>` is the registered domain `cut` answered above, never a subdomain: the registrar's zone is the domain's, even when the site lives at `app.<apex>`; the record keeps the site's own name (`<domain>`). Exit 0: written and read back. Exit 6 (that registrar cannot write in its zone through the harness) or 7 (its keys are not set up): as 2.3.
+
+### 2.3 - Anywhere else (`servedBy: null`, or a refusal above)
+
+Show the record to add, plainly (type TXT, at the domain itself, the value), where the domain's DNS is managed, and wait for "done".
+
+### 2.4 - Wait for propagation then verify
 
 After adding, wait a few seconds/minutes, then run Step 1c (verify). If it fails with `dns_record_not_found` / not verified:
 

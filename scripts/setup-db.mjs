@@ -1,16 +1,17 @@
 #!/usr/bin/env node
-// setup-db.mjs - Deterministic core for /add-db (Neon + Drizzle, single-project mode).
+// setup-db.mjs - Deterministic core for /add-db (a PostgreSQL database + Drizzle, single-project mode).
 //
-// Provisions a Neon Postgres project via REST API (NEON_API_KEY env var, no MCP),
-// installs the Neon serverless driver in the Next.js app, swaps the Drizzle client
-// to use neon-http, pushes the schema, and pushes DATABASE_URL via push-env-vars.mjs.
+// Creates the project's database through the database facade (scripts/db/db.mjs: whichever
+// provider the project chose, in the EU by default, its residency recorded in the manifest),
+// installs the driver that provider's module names, writes the client file it ships, pushes
+// the schema, and delivers DATABASE_URL via push-env-vars.mjs. This script names no provider.
 //
 // MONOREPO is NOT supported in this v1 - the script refuses --monorepo with a clear
 // message; Claude is expected to handle that case manually (it's rare and involves
 // non-trivial code moves into packages/db/).
 //
 // Usage:
-//   node setup-db.mjs --name <project-name> [--web-dir .] [--description "..."] [--monorepo]
+//   node setup-db.mjs --name <project-name> [--web-dir .] [--description "..."] [--monorepo] [--new]
 //   node setup-db.mjs --name <project-name> --web-dir <monorepo-root> --provision-only
 //
 // --provision-only is what the monorepo path of /add-db runs: create the database (same EU
@@ -21,17 +22,26 @@
 // whose response put the connection string, password included, in the conversation.
 //
 // Args:
-//   --name        Neon project name + (informational) table prefix
+//   --name        the database's name (the project's) + (informational) table prefix
 //   --web-dir     Directory containing package.json + next dep (default: cwd)
-//   --description Optional, currently unused (Neon API doesn't store description on free tier)
+//   --description Optional, currently unused
 //   --monorepo    If passed, the script fails - monorepo handling is Claude-piloted in v1.
 //   --provision-only  Create the database and deliver DATABASE_URL, nothing else (see above).
+//   --replace     The project's DATABASE_URL points at ANOTHER provider's database and is to be
+//                 replaced by the one this run creates (a change of provider, /add-db's menu or the
+//                 sheet "Changing a provider"). Without it, such a project stops the run before
+//                 anything is created: a run by mistake would cut the site from its data.
+//   --new         A NEW database, never one found under that name: a database of that name stops
+//                 the run before anything is created or issued (choice 2 of /add-db: where the
+//                 archive kept its name, the archived database must never come back as the new one)
 //
 // stdout layout:
 //   - Live logs: ▸ <step>, ✅ <result>, ⚠️ <warning>
 //   - Handoff banner at the end (success OR failure)
 //   - Last line on success: a single JSON object Claude can parse:
-//       {"success": true, "projectId": "...", "host": "...", "projectName": "..."}
+//       {"success": true, "projectId": "...", "host": "...", "region": "...", "projectName": "...", "connectionExpiresAt": null}
+//     (`region`: what the provider answered; `connectionExpiresAt`: the day the connection stops
+//     working by itself, null when it does not)
 //
 // Exit codes:
 //   0 = success
@@ -39,41 +49,45 @@
 //   2 = a step failed mid-pipeline; partial state on disk; handoff banner explains
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { resolve, dirname, join } from "node:path";
+import { readFileSync, existsSync } from "node:fs";
+import { basename, resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { render } from "./_render.mjs";
-import { readUserEnv } from "./_read-user-env.mjs";
-import { getSecret } from "./vault/vault.mjs";
-import { resolveNeonOrg, withOrg, withOrgBody, orgHint } from "./neon-org.mjs";
+import { missingScript } from "./plugin-check.mjs";
+import { connectionsAfterCreate, create as createInFacade, expiryOf, openDb, wireClient } from "./db/db.mjs";
+import { sheetOf } from "./stack/modules.mjs";
+import { refuseStray } from "./stack/settled.mjs";
+import { wiredElsewhere } from "./db/connection.mjs";
 
 import { ensureToolsInPath } from "./_ensure-tools-path.mjs";
-import { checkBeforeForcePush } from "./neon/schema-drift.mjs";
+import { pnpmEnv } from "./_pnpm-store.mjs";
+import { checkBeforeForcePush } from "./db/schema-drift.mjs";
 
 // Prepend common CLI install dirs to process.env.PATH so subprocess invocations
-// (pnpm, gh, vercel, git, node) find their binaries even if Claude Code
-// inherited a stale PATH (typical when tools were just installed via /start).
+// (pnpm, the forge's tool, the host's tool, git, node) find their binaries even if Claude Code
+// inherited a stale PATH (typical when tools were just installed via /start-hypervibe-code).
 ensureToolsInPath();
 
-// Resolve the Neon API key. Source of truth = the Bitwarden vault (item NEON, field api_key).
-// Falls back to the legacy NEON_API_KEY env var (process.env then OS User scope) during the
-// migration period. The skill (/add-db) ensures the vault is unlocked + the key present before
-// calling this script (via the _get-secret pattern), so the non-interactive read here succeeds.
-// A LOCKED vault is not an absent key: the reason is kept, so that preflight can say
-// "open the vault" instead of sending the person to create a second key.
-let vaultLocked = false;
-function resolveNeonKey() {
-  try {
-    return getSecret("NEON", "api_key");
-  } catch (e) {
-    vaultLocked = e?.code === 2 || e?.code === 3;
-    // locked/expired/not-in-vault → fall back to the legacy env var.
-    return readUserEnv("NEON_API_KEY");
-  }
-}
-const NEON_API_KEY = resolveNeonKey();
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// ─── the run's state ──────────────────────────────────────────────────
+// Declared before the arguments are read: a stop on a failure reads it, and a bad argument already stops.
+const completed = [];
+const warnings = [];
+let current = null;
+// State accumulated during the run; emitted as JSON on success.
+const state = {
+  projectName: null,
+  projectId: null,
+  host: null,
+  region: null,
+  connectionUri: null,
+  directUri: null,
+  // The day the connection stops working by itself (a provider whose passwords expire), or null.
+  connectionExpiresAt: null,
+};
+// Whether DATABASE_URL was handed to the env helper (tried) and landed (delivered): keepIssued().
+let deliveryTried = false;
+let connectionDelivered = false;
 
 // ─── args ─────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -82,6 +96,8 @@ let webDir = ".";
 let description = "";
 let monorepoFlag = false;
 let provisionOnly = false;
+let newOnly = false;
+let replaceOther = false;
 
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -90,6 +106,8 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--description" && args[i + 1]) description = args[++i];
   else if (a === "--monorepo") monorepoFlag = true;
   else if (a === "--provision-only") provisionOnly = true;
+  else if (a === "--new") newOnly = true;
+  else if (a === "--replace") replaceOther = true;
   else fail(`Unknown arg: ${a}`);
 }
 
@@ -101,27 +119,13 @@ if (!/^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$/.test(name)) {
 }
 
 const WEB_DIR = resolve(process.cwd(), webDir);
+state.projectName = name;
 
 // ─── helpers ──────────────────────────────────────────────────────────
 const STEPS = provisionOnly
   ? ["preflight", "listProjects", "createProject", "pushEnvVars"]
   : ["preflight", "listProjects", "createProject", "installDriver", "swapDriver", "pushSchema", "pushEnvVars"];
-const completed = [];
-const warnings = [];
-let current = null;
-// State accumulated during the run; emitted as JSON on success.
-const state = {
-  projectName: name,
-  projectId: null,
-  host: null,
-  region: null,
-  connectionUri: null,
-};
 
-// Frankfurt: the same region as the hosting (fra1, set in vercel.json by bootstrap), and
-// in the EU, which is what the project's privacy policy promises. The monorepo path of
-// /add-db creates its database with this same value.
-const REGION = "aws-eu-central-1";
 
 async function step(stepName, fn) {
   current = stepName;
@@ -157,7 +161,7 @@ function dumpHandoff(success) {
     console.log(
       "\nFor the agent picking this up:\n" +
         `  - Web dir: ${WEB_DIR}\n` +
-        `  - Neon project (if created): ${state.projectId || "not created"}\n` +
+        `  - Database (if created): ${state.projectId || "not created"}\n` +
         "  - Each step in this script maps 1:1 to a section of add-db SKILL.md.\n",
     );
   }
@@ -178,6 +182,7 @@ function exitNow(code) {
 
 function fail(msg) {
   console.error(`\n❌ ${msg}`);
+  sayKept(keepIssued());
   if (completed.length || current) dumpHandoff(false);
   exitNow(completed.length || current ? 2 : 1);
 }
@@ -185,9 +190,20 @@ function fail(msg) {
 process.on("uncaughtException", (e) => {
   console.error(`\n❌ Unhandled exception: ${e.message}`);
   if (e.stack) console.error(e.stack);
+  sayKept(keepIssued());
   dumpHandoff(false);
   exitNow(2);
 });
+
+/** What became of a connection this run issued and had not delivered yet, when it stops (keepIssued). */
+function sayKept(kept) {
+  if (kept === true) console.error("   DATABASE_URL (issued by this run) was written into .env and the site's host before stopping: it is the connection in service now. The site online takes it at its next deployment.");
+  if (kept === false) {
+    console.error(
+      `   DATABASE_URL (issued by this run) could NOT be written: deliver one with \`node scripts/db/db.mjs deliver ${name}\`, which writes it without ever showing it, then redeploy the site. Never print it, never paste it in the conversation.`,
+    );
+  }
+}
 
 function run(cmd, cwd, opts = {}) {
   const cmdStr = Array.isArray(cmd) ? cmd.join(" ") : cmd;
@@ -196,6 +212,7 @@ function run(cmd, cwd, opts = {}) {
     stdio: opts.capture ? "pipe" : "inherit",
     shell: true,
     encoding: "utf8",
+    env: pnpmEnv(cmdStr, cwd),
   });
   if (res.status !== 0 && !opts.allowFail) {
     if (opts.capture) {
@@ -211,52 +228,44 @@ function capture(cmd, cwd) {
   return run(cmd, cwd, { capture: true, allowFail: true });
 }
 
-// Which Neon organisation the projects belong to. Resolved once, on the first call.
-// Neon scopes /projects to ONE organisation and silently falls back to the account's
-// DEFAULT one when none is named, so without this the listing below can miss every
-// existing project and the creation can land somewhere the user never looks.
-let orgResolue = null;
-async function neonOrg() {
-  if (!orgResolue) {
-    orgResolue = await resolveNeonOrg(NEON_API_KEY, (item, field) => {
-      try { return getSecret(item, field) || ""; } catch { return ""; }
-    });
-  }
-  return orgResolue;
-}
-
-async function neonApi(method, path, body) {
-  if (!NEON_API_KEY) fail("NEON_API_KEY not found (neither in process.env, nor in User scope) - see the Step 1 preflight error.");
-  const org = await neonOrg();
-  // Only the COLLECTION endpoint is organisation-scoped, and it takes the organisation
-  // in the query when reading, inside `project` when creating. /projects/<id>/... already
-  // addresses one project and must carry neither.
-  const collection = /^\/projects(\?|$)/.test(path);
-  const url = collection && method === "GET" ? withOrg(path, org.orgId) : path;
-  const corps = collection && method === "POST" && body?.project
-    ? { ...body, project: withOrgBody(body.project, org.orgId) }
-    : body;
-  const res = await fetch(`https://console.neon.tech/api/v2${url}`, {
-    method,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${NEON_API_KEY}`,
-      Accept: "application/json",
-    },
-    body: corps ? JSON.stringify(corps) : undefined,
-  });
-  const text = await res.text();
-  let data = null;
+// The project's database, opened once: the module the project chose, configured with the
+// credential this harness keeps in the vault. A closed vault and a missing key are said as
+// what they are (codes 2, 3 and 7 of scripts/stack/contract.mjs), never confused.
+let db = null;
+async function database() {
+  if (db) return db;
+  // Nothing is created for a project that visibly lives on another stack (stack/settled.mjs).
   try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    /* keep text */
+    await refuseStray({ capability: "db", projectDir: WEB_DIR });
+  } catch (e) {
+    fail(`STACK_UNSETTLED: ${e.message}`);
   }
-  if (!res.ok) {
-    const detail = data?.message || data?.error || text || `HTTP ${res.status}`;
-    fail(`Neon API ${method} ${path} → ${res.status}: ${detail}`);
+  try {
+    db = await openDb({ projectDir: WEB_DIR });
+    // Reads the credential now, so that a closed vault stops the run at the preflight.
+    await db.module.status().then((st) => {
+      if (st.signedIn === false) fail(`DB_ACCOUNT_UNREACHABLE: ${db.displayName} did not accept the key (${st.detail ?? "no detail"}).`);
+    });
+  } catch (e) {
+    if (e?.code === 2 || e?.code === 3) {
+      fail(
+        "VAULT_LOCKED: the vault is locked or its session expired, so the database provider's key could not be read.\n" +
+          "Nothing is missing: open the vault (node scripts/vault/launch.mjs unlock), then re-run this script.\n" +
+          "Do NOT create a new key.",
+      );
+    }
+    // A module of the person's own that cannot be used says why itself: no key is missing.
+    if (String(e?.reason ?? "").startsWith("own-module-")) fail(`DB_MODULE_UNUSABLE: ${e.message}`);
+    if (e?.code === 7) {
+      fail(
+        `DB_KEY_MISSING: ${e.message}\n` +
+          `The module's sheet (${(db && sheetOf("db", db.provider)) ?? "its SETUP.md"}#key) says where to create the key; store it in the vault with\n` +
+          "  node scripts/vault/launch.mjs add ... (if the vault is not set up, run the _add-keyring skill first). Then re-run this script.",
+      );
+    }
+    throw e;
   }
-  return data;
+  return db;
 }
 
 // ─── Step 1: preflight ────────────────────────────────────────────────
@@ -271,19 +280,17 @@ async function preflight() {
     );
   }
 
-  if (!NEON_API_KEY && vaultLocked) {
+  const opened = await database();
+
+  // A database already wired, at ANOTHER provider: replacing it is a decision, never a side effect
+  // (26/11/2026: the run created the new database and overwrote DATABASE_URL in
+  // .env and at the host without a word). Only the host is read, never the rest of the URL.
+  const currentHost = wiredElsewhere(WEB_DIR, opened.module);
+  if (currentHost && !replaceOther) {
     fail(
-      "VAULT_LOCKED: the vault is locked or its session expired, so the Neon key (item NEON, field api_key) could not be read.\n" +
-        "Nothing is missing: open the vault (node scripts/vault/launch.mjs unlock), then re-run this script.\n" +
-        "Do NOT create a new key.",
-    );
-  }
-  if (!NEON_API_KEY) {
-    fail(
-      "NEON_API_KEY not found (neither in the Bitwarden vault item NEON.api_key, nor in an environment variable).\n" +
-        "Create a key at https://console.neon.tech/app/settings/api-keys, then store it in the vault:\n" +
-        '  node scripts/vault/launch.mjs add --name NEON --service Neon --fields api_key:secret\n' +
-        "(if the vault is not set up, run the _add-keyring skill first). Then re-run this script.",
+      `DB_ALREADY_WIRED: this project's DATABASE_URL points at a database that is not ${opened.displayName}'s (${currentHost}). ` +
+        "Running this would create a new database and replace that connection in .env and at the site's host, cutting the site from its current data. " +
+        "Nothing was created. If replacing it is the intent (a change of provider, its data copied over or given up), run this again with --replace.",
     );
   }
 
@@ -314,112 +321,118 @@ async function preflight() {
   ok(`Web dir OK: ${WEB_DIR}`);
 }
 
-// ─── Step 2: list projects ────────────────────────────────────────────
-// Surfaces an early warning if the user is approaching the free-tier limit.
-// Doesn't block - Neon free tier currently caps at 100 projects, free users typically
-// have 0-5, but this guards against the "I have 100 projects" edge case where the
-// next step would otherwise fail with a less-clear error.
+// ─── Step 2: list databases ───────────────────────────────────────────
+// Surfaces an early warning when the account approaches the number of databases its plan
+// allows. The ceiling comes from the module's limits(), never from a number typed here.
 async function listProjects() {
-  log("Listing existing Neon projects");
-  const data = await neonApi("GET", "/projects?limit=100");
-  const count = (data?.projects || []).length;
-  // Say WHERE that count comes from. "0 existing project(s)" on an account full of
-  // projects is the exact reading that used to send people looking in the wrong place.
-  ok(`${count} existing project(s) on the account. ${orgHint(await neonOrg())}`);
-
-  if (count >= 95) {
-    warn(
-      `NEON_QUOTA_NEAR_LIMIT: ${count}/100 projects used on the free tier. ` +
-        "Creating a new project may fail. Consider deleting an unused one first.",
-    );
+  const { module: mod, displayName } = await database();
+  log(`Listing the existing ${displayName} databases`);
+  const { databases, organisation } = await mod.listDatabases();
+  // Say WHERE that count comes from. "0 existing" on an account full of databases is the
+  // exact reading that used to send people looking in the wrong place.
+  ok(`${databases.length} existing database(s) on the account. ${organisation ?? ""}`.trim());
+  const max = mod.limits().perAccount?.databases;
+  if (max && databases.length >= max - 5) {
+    warn(`DB_QUOTA_NEAR_LIMIT: ${databases.length}/${max} databases used on this plan. Creating a new one may fail. Consider archiving an unused one first.`);
   }
-
-  // Detect name conflict - Neon allows duplicate project names but it's bad UX.
-  const conflict = (data?.projects || []).find((p) => p.name === name);
-  if (conflict) {
+  if (databases.some((d) => d.name === name)) {
+    if (newOnly) fail(takenMessage(displayName));
     warn(
-      `NEON_PROJECT_NAME_CONFLICT: a project named "${name}" already exists (id=${conflict.id}). ` +
-        "A new project with the same name will be created (Neon allows duplicates), " +
-        "but consider renaming or deleting the existing one for clarity.",
+      `DB_ALREADY_EXISTS: a database named "${name}" already exists. It is REUSED, never created twice. ` +
+        "To start from a new one under this name, the current one must first leave the name: choice 2 of /add-db says how (archiving frees it only where `db.mjs archive` answers a `renamedTo`).",
     );
   }
 }
 
-// ─── Step 3: create project ───────────────────────────────────────────
-async function createProject() {
-  log(`Creating Neon project "${name}" in ${REGION} (Frankfurt)`);
-  const data = await neonApi("POST", "/projects", {
-    project: {
-      name,
-      // Pin to Frankfurt - same datacenter region as our Vercel functions
-      // (fra1, set in vercel.json by bootstrap). Neon's default region is
-      // US East, which adds ~140-160ms RTT per query for EU-resident
-      // serverless functions, defeating the point of running in fra1.
-      // Other EU regions: aws-eu-west-2 (London), azure-germanywestcentral.
-      region_id: REGION,
-    },
-  });
+/** --new, and a database of that name is there: nothing is created nor issued (revue finale, 2.3). */
+function takenMessage(displayName) {
+  return (
+    `DB_NAME_TAKEN: --new asks for a NEW database, and "${name}" already exists at ${displayName}: it is never reused here ` +
+    "(it may be the one just archived, which keeps its name at this provider). Nothing was created nor issued."
+  );
+}
 
-  state.projectId = data?.project?.id;
-  if (!state.projectId) fail("Neon API returned no project.id - unexpected response shape.");
-  // Where the database REALLY is: what the provider answers, never what was asked. The
-  // privacy policy of the project is written from it.
-  state.region = data?.project?.region_id || null;
-  if (state.region !== REGION) {
+// ─── Step 3: create the database ──────────────────────────────────────
+async function createProject() {
+  const opened = await database();
+  const mod = opened.module;
+  // In the EU by default, the same region as the hosting (set at the site's creation by
+  // bootstrap): the project's privacy policy promises it, and a database next to its
+  // functions answers faster. The module says which residency that is.
+  const wanted = mod.residencies().find((r) => r.default);
+  log(`Creating the database "${name}" at ${opened.displayName}, in ${wanted.id} (${wanted.label})`);
+  const made = await createInFacade(opened, name, { residency: wanted.id });
+  // --new and a database found under that name (one the list above missed): stop before anything
+  // is issued, so that the archived database never comes back as the new one.
+  if (newOnly && !made.created) fail(takenMessage(opened.displayName));
+  state.projectId = made.database.id;
+  // Where the database REALLY is: what the provider answers, never what was asked.
+  state.region = made.database.residency;
+  if (!made.residencyOk) {
     warn(
-      `NEON_REGION_MISMATCH: asked for ${REGION}, the provider answered ${state.region || "no region"}. ` +
+      `DB_REGION_MISMATCH: asked for ${wanted.id}, the database is in ${state.region || "an unknown region"}. ` +
         "Tell the user before going further: the project's privacy policy promises where the data lives.",
     );
   }
+  if (!/^recorded/.test(made.manifest)) warn(`Could not record in the resource manifest: ${made.manifest}`);
 
-  // Pick the pooled connection URI when available - better for serverless / edge runtimes.
-  const uris = data?.connection_uris || [];
-  const pooled = uris.find((u) => u.connection_uri?.includes("-pooler.")) || uris[0];
-  state.connectionUri = pooled?.connection_uri;
-  if (!state.connectionUri) fail("Neon API returned no connection_uri - unexpected response shape.");
-
-  // Extract host for human-readable summary.
+  // The connection URL, obtained IN-PROCESS and never printed (the facade's connectionsAfterCreate):
+  // the application gets the pooled one (what a serverless host opens by the hundred), the schema
+  // tool the direct one. A provider that shows a connection once handed it at creation; one that
+  // ISSUES a secret at each request is asked once, the same connection serving both. An EXISTING
+  // database at a provider whose new connection replaces the one in service is refused there,
+  // nothing issued: the site online would lose its database until its next deployment.
+  let urls;
   try {
-    const u = new URL(state.connectionUri);
-    state.host = u.host;
+    urls = await connectionsAfterCreate(opened, made);
+  } catch (e) {
+    if (e?.reason === "connection-in-service") fail(`DB_CONNECTION_IN_SERVICE: ${e.message}`);
+    throw e;
+  }
+  state.connectionUri = urls.pooled;
+  state.directUri = urls.direct;
+  try {
+    state.host = new URL(state.connectionUri).host;
   } catch {
     state.host = "(parse failed)";
   }
-
-  ok(`Project ${state.projectId} created · host: ${state.host}`);
+  state.connectionExpiresAt = (await expiryOf(opened, made.database)).expiresAt;
+  ok(`Database ${state.projectId} ${made.created ? "created" : "found (reused)"} · host: ${state.host}`);
+  if (state.connectionExpiresAt) warn(`DB_CONNECTION_EXPIRES: the connection stops working by itself on ${state.connectionExpiresAt.slice(0, 10)} (the provider's account caps the life of its keys). Register the date on the clock so that it reminds it.`);
 }
 
-// ─── Step 4: install Neon driver ──────────────────────────────────────
+// ─── Step 4: install the driver the module names ──────────────────────
 async function installDriver() {
-  log("Installing @neondatabase/serverless");
-  run("pnpm add @neondatabase/serverless", WEB_DIR);
-  // T3 (postgres dbProvider) installs the `postgres` package as the driver. Once we
-  // swap to neon-http we don't need it anymore - but uninstalling can break user code
-  // that imported postgres elsewhere. Safer to leave it as an unused dep; the user
-  // can `pnpm remove postgres` later if they want.
-  ok("@neondatabase/serverless installed");
+  const { packages = [], devPackages = [] } = (await database()).module.driver();
+  log(`Installing ${packages.join(" ")}`);
+  if (packages.length) run(`pnpm add ${packages.join(" ")}`, WEB_DIR);
+  if (devPackages.length) run(`pnpm add -D ${devPackages.join(" ")}`, WEB_DIR);
+  // T3 (postgres dbProvider) installs the `postgres` package as the driver. It may not be
+  // needed any more, but uninstalling can break user code that imported it elsewhere.
+  // Safer to leave it as an unused dep; the user can `pnpm remove postgres` later.
+  ok(`${packages.join(" ")} installed`);
 }
 
-// ─── Step 5: swap Drizzle client to neon-http ─────────────────────────
+// ─── Step 5: write the client file the module ships ───────────────────
+// By the facade's wire-client, the gesture a collaborator's /add-db makes too (revue finale, 2.2):
+// the client the module ships over the T3 default (user edits are not kept: at /add-db time it is
+// the T3 default), the files it imports beside it (a provider's certificate authority, say), and
+// drizzle.config.ts's credentials when the module says they go through those files, so that a
+// schema push checks the server the way the app does. Only the T3 shape is rewritten; any other is
+// left untouched, and said.
 async function swapDriver() {
-  log("Swapping Drizzle client to neon-http");
-  const dbIndexPath = join(WEB_DIR, "src/server/db/index.ts");
-  if (!existsSync(dbIndexPath)) {
-    fail(
-      `${dbIndexPath} not found - T3 may have moved the db client. ` +
-        "Locate the db client manually and swap its driver to:\n" +
-        '  import { neon } from "@neondatabase/serverless";\n' +
-        '  import { drizzle } from "drizzle-orm/neon-http";\n' +
-        "  const sql = neon(env.DATABASE_URL);\n" +
-        "  export const db = drizzle(sql, { schema });",
-    );
+  const opened = await database();
+  const driver = opened.module.driver();
+  log(`Writing the database client (${driver.orm})`);
+  let wired;
+  try {
+    wired = wireClient(opened);
+  } catch (e) {
+    fail(`${e.message} Locate the db client manually and replace it with the module's own (${driver.clientFile}).`);
   }
-
-  // Overwrite with the canonical Neon-flavored client (template: templates/db/index.ts).
-  // We intentionally don't try to preserve user edits to this file - at /add-db time
-  // it's the T3 default.
-  writeFileSync(dbIndexPath, render("db/index.ts", {}));
-  ok("src/server/db/index.ts rewritten for Neon serverless");
+  ok(`src/server/db/index.ts rewritten (${driver.orm})${wired.support.length ? `, with ${wired.support.map((f) => basename(f)).join(", ")}` : ""}`);
+  if (wired.config?.changed) ok("drizzle.config.ts: its credentials check the server's certificate");
+  for (const said of wired.left) warn(`DB_SCHEMA_TOOL_TLS: ${said}`);
 }
 
 // ─── Step 6: push schema ──────────────────────────────────────────────
@@ -427,10 +440,11 @@ async function pushSchema() {
   log("Pushing schema with drizzle-kit");
   // Use --force (drizzle-kit 0.30+) to skip the interactive "ALTER vs DROP+CREATE"
   // prompt on a fresh empty DB. If --force is rejected on older versions, retry without.
-  const env = { ...process.env, DATABASE_URL: state.connectionUri };
+  // The schema tool connects over the PostgreSQL protocol: the direct connection.
+  const env = { ...process.env, DATABASE_URL: state.directUri ?? state.connectionUri };
   // --force also accepts data-loss statements. On a fresh database there is
   // nothing to lose, but the database may already hold tables: say what the
-  // push would destroy before letting --force through (scripts/neon/schema-drift.mjs).
+  // push would destroy before letting --force through (scripts/db/schema-drift.mjs).
   const drift = await checkBeforeForcePush({ dir: WEB_DIR, env });
   if (drift.status !== "safe") console.log(drift.text);
   if (drift.block) {
@@ -461,14 +475,14 @@ async function pushSchema() {
     const kept = keepConnection();
     fail(
       `drizzle-kit push failed (exit ${res.status}). ` +
-        "The Neon project IS provisioned, but the schema didn't push. " +
+        "The database IS created, but the schema didn't push. " +
         (kept
           ? "DATABASE_URL is already written in .env and on the hosting: fix the schema, then retry with `cd " +
             WEB_DIR +
             " && pnpm db:push`. The connection string never has to be typed or shown."
-          : "DATABASE_URL could NOT be written either: read it again from the Neon API for project " +
-            state.projectId +
-            " straight into .env, never into the conversation."),
+          : "DATABASE_URL could NOT be written either: deliver one with `node scripts/db/db.mjs deliver " +
+            name +
+            "`, which writes it without ever showing it (at a provider that issues connections, a new one: the site online then needs a redeploy)."),
     );
   }
   ok("Schema pushed");
@@ -477,9 +491,9 @@ async function pushSchema() {
 // The connection string exists in ONE place, this process. When a later step fails it must
 // still land where the project reads it: a created database whose connection string was
 // dropped on the floor left the agent reading it again from the API and pasting it in clear.
-let connectionDelivered = false;
 function deliverDatabaseUrl() {
   const helper = join(__dirname, "push-env-vars.mjs");
+  deliveryTried = true;
   if (!existsSync(helper)) return { ok: false, helper };
   // The connection string is a secret, whole: it goes to the helper on its standard
   // input. As an argument it was readable in the process list.
@@ -497,31 +511,38 @@ function keepConnection() {
   log("Keeping DATABASE_URL (the database exists, its connection string must not be lost)");
   return deliverDatabaseUrl().ok;
 }
+/** On ANY stop after a connection was issued and before it was handed to the env helper (a driver
+ *  that would not install, a client file not found): delivered first (revue finale, 2.1). At a
+ *  provider that issues connections the one in service may already be this one: losing it would
+ *  leave the project with none. null: nothing was issued, or its delivery was already tried. */
+function keepIssued() {
+  if (!state.connectionUri || deliveryTried) return null;
+  return keepConnection();
+}
 
 // ─── Step 7: push DATABASE_URL via the env helper ─────────────────────
 async function pushEnvVars() {
-  log("Pushing DATABASE_URL to .env and Vercel");
+  log("Pushing DATABASE_URL to .env and the site's host");
   const helper = join(__dirname, "push-env-vars.mjs");
-  if (!existsSync(helper)) fail(`Sibling script missing: ${helper}`);
+  { const damaged = missingScript(helper); if (damaged) fail(damaged); }
   // On failure this script used to PRINT the connection string, password included, straight
   // into the conversation. It is never printed any more (see deliverDatabaseUrl).
   const res = { status: deliverDatabaseUrl().ok ? 0 : 1 };
   if (res.status !== 0) {
     fail(
       "push-env-vars.mjs failed to push DATABASE_URL. " +
-        "The Neon project IS provisioned and the schema IS pushed; only the env var didn't land everywhere. " +
+        "The database IS created and the schema IS pushed; only the env var didn't land everywhere. " +
         "The helper writes the project's .env FIRST, so the value is normally already there. " +
         "Retry without ever showing it: `cd " +
         WEB_DIR +
         " && grep '^DATABASE_URL=' .env | node " +
         helper +
-        " --stdin`. If .env does not hold it, the connection string can be read again from the Neon API " +
-        "(GET /projects/" +
-        state.projectId +
-        "/connection_uri). Never print it, never paste it in the conversation.",
+        " --stdin`. If .env does not hold it, `node scripts/db/db.mjs deliver " +
+        name +
+        "` writes one (at a provider that issues connections, a new one: the site online then needs a redeploy). Never print it, never paste it in the conversation.",
     );
   }
-  ok("DATABASE_URL written locally + pushed to Vercel");
+  ok("DATABASE_URL written locally + pushed to the site's host");
 }
 
 // ─── MAIN ─────────────────────────────────────────────────────────────
@@ -537,38 +558,17 @@ await step("pushEnvVars", pushEnvVars);
 
 dumpHandoff(true);
 
-// Record the freshly created Neon project in the resource manifest: this is
-// what lets /save-project and /delete-project find it with certainty instead
-// of guessing by name. Never fatal - the database itself is up.
-{
-  const r = spawnSync(
-    "node",
-    [
-      join(__dirname, "manifest", "manifest.mjs"),
-      "add",
-      "--project-dir", WEB_DIR,
-      "--kind", "neon-project",
-      "--id", state.projectId,
-      "--name", state.projectName,
-      "--field", `host=${state.host}`,
-      // Where the data lives, as the provider answered it: what lets the harness assert
-      // later that this database is where the privacy policy says it is.
-      ...(state.region ? ["--field", `region=${state.region}`] : []),
-      "--added-by", "add-db",
-    ],
-    { encoding: "utf8" },
-  );
-  if (r.status === 0) ok("Recorded in the project resource manifest (.hypervibe/resources.json)");
-  else warn(`Could not record in the resource manifest: ${(r.stdout || r.stderr || "").trim().slice(0, 160)}`);
-}
+// The database was recorded in the project's resource manifest, with its residency, by the
+// facade (db.mjs create): that is what lets /save-project and /delete-project find it with
+// certainty instead of guessing by name.
 
 console.log(`
 
-   Neon project: ${state.projectName} (${state.projectId})
+   Database:     ${state.projectName} (${state.projectId})
    Host:         ${state.host}
    Region:       ${state.region || "unknown (the provider did not say)"}
    Schema:       ${provisionOnly ? "NOT pushed (provision only: push it from the package that holds drizzle.config)" : "pushed"}
-   Env vars:     DATABASE_URL written to .env + Vercel
+   Env vars:     DATABASE_URL written to .env + the site's host
 
 Next: Claude takes over for the CLAUDE.md update (via _update-claude-md) and the user-facing summary.
 `);
@@ -581,5 +581,6 @@ console.log(
     host: state.host,
     region: state.region,
     projectName: state.projectName,
+    connectionExpiresAt: state.connectionExpiresAt,
   }),
 );

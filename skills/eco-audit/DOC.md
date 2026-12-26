@@ -8,7 +8,7 @@ Measures your site's ecological footprint and proposes concrete fixes to lighten
 - You want a **citable score**: the EcoIndex is the reference French methodology, cited by the RGESN (the official eco-design framework)
 - After `/seo-perf`: a fast site is not necessarily light, this audit sees what speed hides
 
-## How it goes
+## How it works
 
 1. **Checks**: the site must be online (we measure the deployed site). The Google key needed is the same as for `/seo-perf`: if it is already in your vault, zero configuration.
 

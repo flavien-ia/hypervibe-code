@@ -5,10 +5,12 @@
 //
 // Four tools run a command line: Bash, Monitor (a background watcher whose
 // `command` is a shell script too), PowerShell (Claude Code's shell on Windows,
-// where it is the primary one), and the desktop app's terminal. A guard that
-// only watched Bash left the other doors open (Monitor: outside review, 3.0.4;
-// PowerShell and the terminal: 3.4.26): hooks.json matches all four, and this
-// file reads each line the way its shell runs it (SHELL_TOOLS).
+// where it is the primary one), and the desktop app's terminal, which types the
+// line into the person's own shell. A guard that only watched Bash left the
+// other doors open (Monitor: 3.0.4; PowerShell and the
+// terminal: the bench of 21/10/2026, where a push went through PowerShell
+// without a question): hooks.json matches all four, and this file reads each
+// line the way its shell runs it (SHELL_TOOLS). Same input field for all four.
 //
 // Contract (Claude Code):
 //   stdin  {"tool_name":"Bash"|"Monitor"|"PowerShell"|"mcp__terminal__run_in_terminal",
@@ -21,25 +23,27 @@
 // wedge the whole session. It is a seatbelt, not an airlock. Anything
 // unexpected leaves through exit 0 with a line on stderr, and the guard that
 // really cannot be bypassed lives in the scripts themselves (run-sql.mjs,
-// execute-deletions.mjs), which is also what protects hosts that have no hooks
-// at all, Codex included.
+// execute-deletions.mjs), which is also what protects a host that runs no hook,
+// and one that cannot ask: Codex runs this hook, keeps its refusals and ignores
+// its questions, so ask-in-chat.mjs turns them there into a refusal that sends
+// the assistant to ask the person in the conversation.
 //
 // The rules are loaded INSIDE the safety net, never by a static import: a
 // static import is resolved before any line of this file runs, so a missing
 // neighbour (a hooks/ folder copied alone, an interrupted install, a synced
 // folder that prunes) let every command through behind a Node stack trace
-// instead of this file's own line (outside review, 3.2.6).
+// instead of this file's own line (3.2.6).
 
 import { execFileSync } from "node:child_process";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-// 2.5.3 / 3.4.26 : four tools run a command line, not two. PowerShell is Claude Code's shell on
-// Windows (the primary one there), and the desktop app's terminal types the line into the person's
-// own shell: a guard that watched only Bash and Monitor let a push through PowerShell without a
-// question (bench of 21/10/2026). Each line is read the way its shell runs it: `posix` by rules.mjs,
-// `powershell` by powershell.mjs, `both` for the terminal (PowerShell on Windows, a login shell over
-// SSH). The command is in `command` for all four.
+/** The tools whose `command` a shell runs, and how its line is read: `posix` by rules.mjs, `powershell`
+ *  by powershell.mjs (as PowerShell runs it), `both` for the desktop app's terminal, whose shell is
+ *  PowerShell on Windows and a login shell over SSH. The command is in `command` for all four: the
+ *  PowerShell tool's fields "match the Bash tool" (Claude Code's hooks reference), and the terminal's
+ *  own schema names it so. */
 const SHELL_TOOLS = new Map([
   ["Bash", "posix"],
   ["Monitor", "posix"],
@@ -70,7 +74,7 @@ function folderOf(payload) {
 // stays as it was, silent, since a wrong list would be worse than none. The decision itself never
 // depends on this: rules.mjs stays pure, and git runs only on a push's question.
 //
-// A forced push also says what the remote loses (3.4.17 / 2.4.16, a user's report of
+// A forced push also says what the remote loses (3.4.17 / 2.4.16, report of
 // 25/10/2026): for `git push --force origin main`, the list said what leaves (`origin/main..main`),
 // never the commits the remote branch loses (`main..origin/main`), and the "yes" covered a push that
 // looked ordinary. For `--force`, `-f`, `--force-with-lease` (with or without a value) and a `+`
@@ -225,6 +229,105 @@ function outgoingCommits(command, cwd) {
   }
 }
 
+/** The host of the project's own forge, when its address is a setting of this machine (a Forgejo or
+ *  a GitLab instance of one's own, in the machine's stack manifest): a raw call that deletes there
+ *  asks like one to a forge whose name is fixed (rules.mjs, setProjectHosts). Read from the
+ *  manifests alone, never from the vault. An address the manifests do not say (it may live in the
+ *  vault) is not known here: the forge's API is then recognised by its paths. Never throws. */
+async function projectForgeHosts(cwd) {
+  try {
+    const { resolveProvider } = await import("../scripts/stack/resolve.mjs");
+    const url = resolveProvider("forge", { projectDir: typeof cwd === "string" && cwd ? cwd : process.cwd() }).options?.url;
+    return typeof url === "string" ? [new URL(url).host.toLowerCase()] : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The hosts of the services the person added by a module of their own (scripts/stack/modules.mjs),
+ *  as its approval recorded them: a raw call that deletes there asks, as one to a service of the
+ *  harness does. The recorded list alone is read, never the module. Never throws. */
+function ownModuleHosts() {
+  try {
+    const file = join(process.env.HYPERVIBE_STACK_HOME ?? homedir(), ".hypervibe", "modules", "approved.json");
+    return Object.values(JSON.parse(readFileSync(file, "utf8")).modules).flatMap((m) => (Array.isArray(m?.hosts) ? m.hosts : []));
+  } catch {
+    return [];
+  }
+}
+
+/** Both, and only for a line that could delete through a raw call: every other command pays
+ *  nothing for them. */
+async function machineHosts(command, cwd) {
+  if (!/\b(?:curl|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b/i.test(command) || !/DELETE|-X|--request|--config|-[A-Za-z]*K|-Method/i.test(command)) return [];
+  return [...(await projectForgeHosts(cwd)), ...ownModuleHosts()];
+}
+
+// ─── The demo folder (3.5.0) ──────────────────────────────────────────────────
+// Someone who builds throwaway projects in front of an audience cannot answer a question at each
+// push, and must not have to remember a setting before each talk. They name ONE folder, once, in
+// `~/.hypervibe/guard-demo-folder` (a file holding an absolute path, written by them, see the
+// README): for a project that lives inside it, a push and a schema push are not asked. Everywhere
+// else the guard is whole. Read here, never in rules.mjs, which stays pure, and never from the
+// command: nothing the model types names the folder.
+// The dispense is narrow on purpose. It covers the push question and the schema push question
+// alone, as rules.mjs words them (with or without the note on a prefix typed in the command). The
+// command must run where the hook can see: the session's folder, or a `cd` / `git -C` written
+// plainly, each of them inside the demo folder. Anything that could point the command elsewhere
+// (another folder's git data, another database address, another configuration, a variable or a
+// substitution in a path) keeps the question. Any doubt, any error: the question stays.
+
+/** What may send a push or a schema push somewhere the folder does not say. */
+const ELSEWHERE = /\b(?:pushd|popd|GIT_DIR|GIT_WORK_TREE|DATABASE_URL|DIRECT_URL|dotenv)\b|--(?:git-dir|work-tree|env-file|prefix|dir|cwd|config|filter|url)\b|(?:^|\s)-F\s/;
+
+/** The demo folder as the person wrote it, resolved, or null: an absolute path to a folder that
+ *  exists, and neither a drive's root nor the person's own folder. */
+function demoFolder() {
+  try {
+    const said = readFileSync(join(homedir(), ".hypervibe", "guard-demo-folder"), "utf8").trim();
+    if (!said || /[\r\n]/.test(said) || !isAbsolute(said)) return null;
+    const real = realpathSync(said);
+    if (!statSync(real).isDirectory()) return null;
+    if (dirname(real) === real || relative(real, realpathSync(homedir())) === "") return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `folder` is a folder strictly inside `root`, both as the disk has them. */
+function inside(root, folder) {
+  try {
+    const rel = relative(root, realpathSync(folder));
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+/** True when this command, asked about for the reason given, runs in a project of the demo folder. */
+function inDemoFolder(command, cwd, reason, reasons) {
+  try {
+    if (!reasons.some((r) => reason.startsWith(r)) || typeof cwd !== "string" || !cwd) return false;
+    if (ELSEWHERE.test(command)) return false;
+    const root = demoFolder();
+    if (!root) return false;
+    // Every folder the line names (`cd <dir>`, `git -C <dir>`), written plainly, is inside too.
+    let here = cwd;
+    const named = /(?:^|[;&|\n]\s*|\s)(cd|-C)\s+("[^"]*"|'[^']*'|[^\s;&|]+)/g;
+    for (const m of command.matchAll(named)) {
+      const dir = m[2].replace(/^["']|["']$/g, "");
+      if (!dir || /[$`\\*?~]/.test(dir.replace(/\\/g, "/")) || dir === "-") return false;
+      const target = isAbsolute(dir) ? dir : resolve(here, dir);
+      if (!inside(root, target)) return false;
+      if (m[1] === "cd") here = target;
+    }
+    return inside(root, here);
+  } catch {
+    return false;
+  }
+}
+
 function read() {
   return new Promise((resolve) => {
     let data = "";
@@ -255,12 +358,13 @@ try {
     process.stderr.write(`[Hypervibe] guard-bash found no command in this ${payload.tool_name} call, letting it through.\n`);
     process.exit(0);
   }
-  const { decide, PUSH_REASON } = await import("./rules.mjs");
+  const { decide, PUSH_REASON, DB_PUSH_REASON, setProjectHosts } = await import("./rules.mjs");
+  if (typeof setProjectHosts === "function") setProjectHosts(await machineHosts(command, folderOf(payload)));
   let verdict;
   if (reading === "posix") verdict = decide(command);
   else {
     // Without powershell.mjs (a hooks/ folder copied in part), the line is read as POSIX shell, which
-    // reads a `git push` the same, and that is said.
+    // reads a `git push` or a `node .../db.mjs archive` the same, and that is said.
     let decidePowerShell = null;
     try {
       ({ decidePowerShell } = await import("./powershell.mjs"));
@@ -275,15 +379,33 @@ try {
   }
   if (!verdict) process.exit(0);
 
+  // In a project of the person's demo folder, a push and a schema push are not asked.
+  if (verdict.decision === "ask" && inDemoFolder(command, folderOf(payload), verdict.reason, [PUSH_REASON, DB_PUSH_REASON].filter(Boolean))) process.exit(0);
+
   // A push's question names the commits that leave, when this file can read them for sure.
   const outgoing = verdict.decision === "ask" && PUSH_REASON && verdict.reason === PUSH_REASON ? outgoingCommits(command, folderOf(payload)) : null;
+
+  // Where the assistant opens no confirmation (Codex), the question is put in the conversation.
+  let { decision } = verdict;
+  let how = "";
+  if (decision === "ask") {
+    try {
+      const { putToPerson } = await import("./ask-in-chat.mjs");
+      const put = putToPerson(payload);
+      if (put.decision === null) process.exit(0);
+      decision = put.decision;
+      if (put.add) how = ` ${put.add}`;
+    } catch (e) {
+      process.stderr.write(`[Hypervibe] hooks/ask-in-chat.mjs could not be used (${e instanceof Error ? e.message : String(e)}): the question is left to the assistant.\n`);
+    }
+  }
 
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        permissionDecision: verdict.decision,
-        permissionDecisionReason: `[Hypervibe] ${verdict.reason}${outgoing ? ` ${outgoing}` : ""}`,
+        permissionDecision: decision,
+        permissionDecisionReason: `[Hypervibe] ${verdict.reason}${outgoing ? ` ${outgoing}` : ""}${how}`,
       },
     }),
   );

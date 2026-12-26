@@ -11,10 +11,10 @@
 // resolve it from the cwd via createRequire (a bare ESM import would resolve
 // relative to the plugin folder and fail).
 //
-// The keys are then pushed to .env + Vercel via _push-env-vars :
+// The keys are then pushed to .env + the site's host via _push-env-vars :
 //   NEXT_PUBLIC_VAPID_PUBLIC_KEY=<publicKey>
 //   VAPID_PRIVATE_KEY=<privateKey>
-// These are project-SPECIFIC secrets (like AUTH_SECRET) : .env / Vercel, never
+// These are project-SPECIFIC secrets (like AUTH_SECRET) : .env / the site's host, never
 // the global vault.
 
 import { createRequire } from "node:module";

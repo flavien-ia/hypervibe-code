@@ -11,13 +11,13 @@ Gives your project **automated tests** and a **cahier de recette** (an acceptanc
 - You are building for an organisation that expects the same rigour from internal tools as from suppliers: **acceptance, documentation, maintainability**
 - A publication was refused with a "recette" message and you want to understand and fix it
 
-## How it goes
+## How it works
 
-1. **Check**: if the project already has its tests and its cahier, Hypervibe offers a menu (complete the recette after a new feature, run it, reinstall the guard).
+1. **Check**: if the project already has its tests and its cahier, Hypervibe Code offers a menu (complete the recette after a new feature, run it, reinstall the guard).
 
 2. **Installation of vitest**, the test runner: fast (seconds, no browser), and configured so that server modules load without a real database or real keys.
 
-3. **Inventory**: Hypervibe lists every server feature (each tRPC procedure) and every page of your application, and reads your specification (`cahier-des-charges.md`, if you chose the full spec in `/bootstrap`) for the business rules.
+3. **Inventory**: Hypervibe lists every server feature (each tRPC procedure) and every page of your application, and reads your specification (`cahier-des-charges.md`, if `/spec` wrote one) for the business rules.
 
 4. **The cahier de recette** (`docs/recette.md`): one line per feature. What it does, how it is checked, the expected result, whether a test or a person verifies it, and its status. Written in business words, not code. Pages get a scenario a human can follow in a browser.
 
@@ -25,7 +25,7 @@ Gives your project **automated tests** and a **cahier de recette** (an acceptanc
 
 6. **Green, then complete**: the tests pass, and the checker confirms that every procedure has a test and every page is in the cahier.
 
-7. **The guard**: a hook runs the tests and the checker **before every publication** from your computer, and a GitHub Action does the same for everyone, on every push. A refused publication says exactly what is missing.
+7. **The guard**: a hook runs the tests and the checker **before every publication** from your computer, and an automation of the repository does the same for everyone, on every push. A refused publication says exactly what is missing.
 
 8. **The rule in `CLAUDE.md`**: from now on, adding a feature means adding its line and its test. Claude Code reads that rule at every session and does it on its own.
 
@@ -36,13 +36,13 @@ Gives your project **automated tests** and a **cahier de recette** (an acceptanc
 - `vitest.config.ts` and the `pnpm test` / `pnpm recette` commands
 - `scripts/check-recette.mjs`: the checker (versioned, it runs on every machine and in CI)
 - `.hooks/pre-push`: the guard before publication (versioned too, so every collaborator has it; it runs only in a checkout that opted in, which this command does for yours, because a clone never executes the hooks it arrives with)
-- `.github/workflows/tests.yml`: the same guard on GitHub, visible to everyone
+- the automation of the same guard in the repository, where the project's forge keeps its automations (for example `.github/workflows/tests.yml` at GitHub, the default forge, `.gitlab/ci/tests.yml` at GitLab, or `.forgejo/workflows/tests.yml` at Forgejo), visible to everyone
 - Two lines in `CLAUDE.md` that make the rule permanent
 
 ## Prerequisites
 
 - The project must be in Next.js (typically initialized by `/bootstrap`)
-- `/start` done on the machine (it installs the global git hooks the guard relies on); otherwise the guard is installed for this repository only
+- `/start-hypervibe-code` done on the machine (it installs the global git hooks the guard relies on); otherwise the guard is installed for this repository only
 
 ## Tips
 

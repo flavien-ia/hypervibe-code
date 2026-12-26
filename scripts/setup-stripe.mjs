@@ -37,10 +37,16 @@
 //   - Register paymentRouter in src/server/api/root.ts (Claude does this).
 //   - Create /cgv page (stays in SKILL.md prose - legal content needs user input).
 //
+// The payment's return pages (success_url, cancel_url) read the site's address in src/lib/site-url.ts
+// (_site-url.mjs, written here when the router is): the project's own address, else the production
+// address its host publishes, localhost last. A bare `NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"`
+// sent a buyer back to localhost from a site whose production address was not set (revue finale 8.M3).
+//
 // Idempotent: skips any file that already exists (warns, does not overwrite).
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { ensureSiteUrl, hostDeployment, SITE_URL_IMPORT } from "./_site-url.mjs";
 
 // ─── args ─────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -151,16 +157,26 @@ export async function POST(req: Request) {
 // ─── 3. tRPC payment router (only if tRPC is present) ───────────────
 const trpcPath = join(webDir, "src/server/api/trpc.ts");
 if (existsSync(trpcPath)) {
-  // Detect whether rateLimitedProcedure is available (setup-security.mjs adds it)
+  // Who may ask for a payment page: a signed-in person when the project has accounts; otherwise
+  // anyone, counted per address (rateLimitedProcedure, which setup-security.mjs adds). Each call
+  // creates a session at Stripe, so a public route without a limit could be run in a loop. Up to
+  // 12/12/2026 the limited procedure was announced here and never looked for.
   const trpcSource = readFileSync(trpcPath, "utf8");
   const hasProtected = trpcSource.includes("protectedProcedure");
-  const procedure = hasProtected ? "protectedProcedure" : "publicProcedure";
+  const hasLimited = /export\s+const\s+rateLimitedProcedure\b/.test(trpcSource);
+  const procedure = hasProtected ? "protectedProcedure" : hasLimited ? "rateLimitedProcedure" : "publicProcedure";
+  const paymentRouterMissing = !existsSync(join(webDir, "src/server/api/routers/payment.ts"));
   const paymentRouterPath = join(webDir, "src/server/api/routers/payment.ts");
+  if (!existsSync(paymentRouterPath)) {
+    const made = ensureSiteUrl(webDir, { deploymentEnv: await hostDeployment(webDir) });
+    actions.push(`${made === "created" ? "✓" : "↷"} ${join(webDir, "src/lib/site-url.ts")}: ${made === "created" ? "created (the site's address, read by the return pages)" : "already exists"}`);
+  }
   createIfAbsent(
     paymentRouterPath,
     `import { z } from "zod";
 import { createTRPCRouter, ${procedure} } from "~/server/api/trpc";
 import { stripe } from "~/server/stripe";
+${SITE_URL_IMPORT}
 
 export const paymentRouter = createTRPCRouter({
   createCheckoutSession: ${procedure}
@@ -170,7 +186,7 @@ export const paymentRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ input }) => {
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
+      const appUrl = siteUrl();
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
         line_items: [{ price: input.priceId, quantity: 1 }],
@@ -183,6 +199,9 @@ export const paymentRouter = createTRPCRouter({
 `,
   );
   actions.push(`  (tRPC detected → paymentRouter uses ${procedure})`);
+  if (paymentRouterMissing && procedure === "publicProcedure") {
+    actions.push("⚠️  RATE_LIMIT_MISSING: this project has no rateLimitedProcedure, so the payment route is public without a limit (SKILL.md, Step 6)");
+  }
 } else {
   actions.push(`↷ No src/server/api/trpc.ts - skipping paymentRouter creation`);
 }
@@ -200,5 +219,5 @@ Next (Claude handles):
   - Register paymentRouter in src/server/api/root.ts (if tRPC was detected)
   - Run \`stripe listen --forward-to localhost:3000/api/webhooks/stripe\` for local dev,
     capture the whsec_... output, push it as STRIPE_WEBHOOK_SECRET (local .env only)
-  - Create the production webhook after first Vercel deploy (see add-stripe SKILL.md)
+  - Create the production webhook after the site's first deployment (see add-stripe SKILL.md)
 `);

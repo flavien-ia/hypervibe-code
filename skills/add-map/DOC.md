@@ -11,7 +11,7 @@ Adds an **interactive map** to your site (contact page, list of branches, events
 
 ## How it works
 
-1. **One question**: Hypervibe asks you what you want to do with the map. From your answer, it infers everything else (how many points, on which page, static or interactive).
+1. **One question**: Hypervibe Code asks you what you want to do with the map. From your answer, it infers everything else (how many points, on which page, static or interactive).
 2. **You provide the locations**: either the postal address (Hypervibe geocodes it automatically via OpenStreetMap), or directly the GPS coordinates if you have them.
 3. **Hypervibe installs the technical building blocks**: the map library (MapLibre GL JS), the React components, and the connection to the tile service (OpenFreeMap: free, no key).
 4. **Hypervibe wires the map onto the right page**: depending on your use case, it is integrated into your contact page, into a new dedicated page (`/agences`, `/locations`...), or full screen on the home.

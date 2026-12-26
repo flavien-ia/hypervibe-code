@@ -1,6 +1,6 @@
 # /security
 
-Audite la sécurité de votre app et corrige automatiquement les failles courantes. Hypervibe couvre 13 catégories de risques (secrets exposés, routes mal protégées, dépendances vulnérables, webhooks falsifiés, liens piégés, etc.) avec une explication en langage simple pour chaque trouvaille.
+Audite la sécurité de votre app et corrige automatiquement les failles courantes. Hypervibe Code couvre 14 catégories de risques (secrets exposés, routes mal protégées, dépendances vulnérables, webhooks falsifiés, liens piégés, etc.) avec une explication en langage simple pour chaque trouvaille.
 
 ## Quand l'utiliser
 
@@ -12,20 +12,21 @@ Audite la sécurité de votre app et corrige automatiquement les failles courant
 
 1. **Disclaimer affiché en début** : Hypervibe rappelle que c'est un audit des failles courantes. Pour les apps qui traitent des données très sensibles (santé, bancaire, données critiques), un audit de sécurité professionnel reste nécessaire.
 
-2. **Audit en 13 catégories** :
+2. **Audit en 14 catégories** :
   - **Secrets et variables d'env** : recherche de clés/tokens en dur dans le code, vérification du `.gitignore`, vérification que les secrets ne sont pas commités dans l'historique Git
   - **Authentification et contrôle d'accès** : vérification que les pages admin/protégées ne sont pas accessibles sans login, que les règles d'accès sont appliquées côté serveur, que chaque utilisateur ne peut accéder qu'à ses propres données (pas à celles d'un autre en changeant un id dans la requête), et que changer d'email, de mot de passe ou supprimer son compte demande le mot de passe actuel
-  - **Validation des inputs** : vérification que les données utilisateur sont validées côté serveur (zod, etc.), y compris les uploads de fichiers (type et taille)
+  - **Validation des inputs** : vérification que les données utilisateur sont validées côté serveur (zod, etc.), y compris les uploads de fichiers (type et taille), une taille maximale pour chaque champ et chaque liste, et les droits vérifiés avant tout travail coûteux
   - **Injection SQL et requêtes BDD** : vérification que les requêtes sont paramétrées (pas de concaténation de chaînes)
-  - **Headers de sécurité** : CSP, HSTS, X-Content-Type-Options, etc. La CSP qu'Hypervibe pose sur chaque site a deux parties : une base, appliquée, qui ne bloque rien de ce que le site charge, et une politique des scripts qui ne fait que signaler dans la console du navigateur ce qu'elle bloquerait. Un projet plus ancien la reçoit par la correction. La rendre bloquante reste votre décision, une fois ces signalements lus, et l'audit ne le fait jamais seul ; une CSP que vous avez écrite vous-même n'est jamais touchée
+  - **Headers de sécurité** : CSP, HSTS, X-Content-Type-Options, etc.
   - **CORS** : configuration des cross-origin requests
-  - **Dépendances vulnérables** : `npm audit` sur les dépendances de production, framework compris
+  - **Dépendances vulnérables** : l'audit des dépendances de production, framework compris, puis celui des outils de développement, à part (ils ne tournent jamais en production, mais ce sont eux qui allument les alertes de GitHub)
   - **Rate limiting et protection anti-abus** : protection contre le brute force et les abus (ex : sur le login)
   - **Exposition de données** : vérification que les réponses d'API et les logs ne fuient pas de données sensibles, et que l'inscription ou « mot de passe oublié » ne révèlent pas si quelqu'un a un compte
   - **Configuration Next.js** : réglages sûrs du framework (pas de secrets dans les bundles client, etc.)
   - **Webhooks** : vérification que les notifications envoyées par les services tiers (ex : Stripe après un paiement) sont authentifiées, pour que personne ne puisse fabriquer un faux « paiement reçu »
   - **Requêtes côté serveur (SSRF)** : vérification que votre serveur ne peut pas être manipulé pour appeler des adresses internes via une URL fournie par un utilisateur, notifications push comprises
   - **Liens et redirections** : vérification qu'une adresse glissée dans un lien (`?callbackUrl=...`) ne peut ni envoyer vos visiteurs vers un autre site, ni faire exécuter du code au moment où ils se connectent
+  - **API publique, OAuth et MCP** (seulement si votre app en a) : une clé d'API ne donne jamais plus de droits que son auteur, la connexion d'un autre programme exige les protections d'OAuth (PKCE, consentement sans case cochée d'avance, jetons qui tournent), et l'API filtre les données comme vos écrans
 
 3. **Rapport pédagogique** : chaque trouvaille est classée ✅ OK / ⚠️ À améliorer / 🔴 Critique. Pour chaque problème :
   - **Explication en langage simple** ("XSS = attaque où quelqu'un injecte du code malveillant dans une page que d'autres visitent")

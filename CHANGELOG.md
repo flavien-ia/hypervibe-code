@@ -1,12 +1,85 @@
 # Changelog
 
-## v3.4.40 (13 décembre 2026)
+## 4.0.0 (2026-12-26)
+
+### Nouveautés
+
+- **Le plugin s'appelle Hypervibe Code** (`hypervibe-code`) : Hypervibe devient le nom de toute la gamme (Hypervibe Code, Hypervibe Brain, Hypervibe Map, Hypervibe Vault). Une mise à jour ne peut pas renommer un plugin déjà installé, cette version s'installe donc à la main, une fois : retirez l'ancien plugin de l'écran des plugins de Claude, téléchargez Hypervibe Code sur hypervibe.fr, téléversez-le, ouvrez une nouvelle conversation et lancez `/start-hypervibe-code`. Vos projets, votre coffre et vos tâches planifiées ne sont pas dans le plugin : rien n'est perdu.
+- **Deux commandes changent de nom** : `/start` devient `/start-hypervibe-code`, et `/update-hypervibe` devient `/update-hypervibe-code`. Dans vos projets, rien ne bouge : les repères que le plugin y a écrits, le dossier `.hypervibe` et votre horloge partagée gardent leur nom. Le dépôt public s'appelle `flavien-ia/hypervibe-code`, et les anciennes adresses continuent d'y mener.
+- **Une pile européenne** : `/start-hypervibe-code pile=euro` met votre ordinateur sur une pile hébergée chez Scaleway, dans l'Union européenne (le site, la base, les fichiers, l'horloge), avec Brevo pour les emails. Une seule clé de compte sert tous ces services : la commande la crée elle-même une fois que vous êtes connecté à Scaleway, avec tous ses droits, la recette à la main restant en secours. Les coûts sont dits avant de créer quoi que ce soit, la base et le stockage de cette pile n'ayant pas de plan gratuit. Changer de pile ne déplace pas vos projets déjà créés, qui gardent leurs fournisseurs, et `/start-hypervibe-code pile=perf` ramène à la pile par défaut, qui ne change pas.
+- **Le site de la pile européenne se construit chez son hébergeur** : ni forge ni Docker à installer. Hypervibe lance la construction depuis votre ordinateur, vous demande votre accord avant chaque mise en production, annonce la durée (3 à 8 minutes) et dit chaque étape quand elle se termine. Ce qui part en ligne est ce que vous avez commité. Une erreur de construction vous est montrée telle quelle, et l'ancienne version du site continue de répondre pendant ce temps. Si une forge est connectée, votre code y est poussé comme avant, pour le sauvegarder et le partager.
+- **Votre domaine reste chez son registraire sur la pile européenne** : rien n'est déplacé et votre courrier n'est pas touché. Le site répond sur `www.votredomaine.fr`, et l'adresse sans `www` y renvoie. Chez OVHcloud, Gandi et Porkbun, Hypervibe écrit tout lui-même ; chez Hostinger et LWS, il écrit les enregistrements ; ailleurs, il vous donne une seule liste à recopier, puis vérifie que tout répond. Deux limites, dites au moment de brancher le domaine : aucune adresse ne peut être redirigée vers votre boîte sur cette pile, et chez Hostinger l'adresse sans `www` ne répond pas pour l'instant.
+- **GitHub au choix sur la pile européenne** : la mise en place demande une fois si votre code y va aussi, pour garder son historique et collaborer. Seul le code y va, jamais une clé ni une donnée de vos visiteurs, et vous pouvez vous en passer.
+- **L'IA de la pile européenne reste en Europe** : `/add-ai` y passe par Scaleway Generative APIs, dont les modèles tournent à Paris, avec le compte de votre pile. Les coûts sont montrés en euros, et le plafond de dépense se pose à la main dans la console de Scaleway, en trois clics que Claude vous indique.
+- **D'autres fournisseurs quand vous le demandez** : le plugin ne les propose jamais de lui-même. Un coffre 1Password à la place de Bitwarden, qui reste le choix par défaut. Une base PostgreSQL chez Scaleway, une base chez Supabase, ou une base PostgreSQL que vous avez déjà, branchée par sa seule connexion. GitLab.com comme forge. Une horloge chez Scaleway. Ce que chacun a de particulier vous est dit avant de le choisir : 1Password referme le coffre après une demi-heure sans usage, Supabase gratuit met un projet en pause après une semaine de faible activité et ne garde aucune sauvegarde restaurable, GitLab gratuit donne 400 minutes d'automatismes par mois.
+- **`/start-hypervibe-code` dit d'abord ce qu'il faut préparer** : les comptes à avoir, ceux qui demandent un moyen de paiement, un ordre de grandeur des coûts et le temps que la mise en place prend. Il avance ensuite service par service et reprend où vous en étiez, sans rien redemander de ce qui est en place. Chaque clé est essayée et ses droits sont relus chez le fournisseur : ce qui n'a pas pu être vérifié vous est dit tel quel, jamais coché.
+- **Vous choisissez votre mot de passe administrateur** : à la fin de `/bootstrap`, une petite fenêtre s'ouvre et vous y tapez deux fois le mot de passe que vous voulez, douze caractères au moins. Claude ne le voit jamais, et plus aucun fichier n'est écrit dans vos téléchargements. Tant que vous n'avez pas choisi, l'espace d'administration du site en ligne reste fermé à tout le monde. `/add-auth` et `/rotate-secret` le changent par la même fenêtre, et le mot de passe d'un projet déjà en place marche toujours.
+- **`/add-automation` devient simple** : une seule question, ce qui doit se faire tout seul, et la commande choisit entre une tâche planifiée de votre app et une mission récurrente pour vous, faite par votre propre Claude, dans le cloud ou sur votre ordinateur.
+- **`/add-ai` enchaîne des étapes** : un document arrive, l'IA le lit et le classe, la bonne personne est prévenue. Tout tourne dans votre app, sans serveur à côté. Un appel raté est retenté, un événement reçu deux fois n'est traité qu'une fois, et chaque passage laisse une trace dans votre base.
+- **Une sauvegarde complète chaque semaine** : à la fin de `/bootstrap`, ou en disant « planifie mes sauvegardes », Claude prend chaque semaine une sauvegarde complète du projet sur votre ordinateur et en envoie une copie allégée dans votre stockage, sans vos réglages secrets ni vos fichiers stockés. Si elle cesse de tourner, vous l'apprenez à l'ouverture d'une session.
+- **Une copie de vos données hors du fournisseur de la base** : les sauvegardes automatiques vivent dans le même compte que la base, et partiraient avec lui. `/add-backup-db` peut désormais envoyer chaque semaine une copie des données dans un stockage, celui du projet ou un autre, en ne relisant que les tables qui ont changé. Il liste aussi les copies et en remet une dans une base neuve, jamais à la place de celle du projet sans votre parole.
+- **Un veilleur sur l'horloge** : une horloge peut s'arrêter sans prévenir, et rien en elle ne peut le dire. `/start-hypervibe-code` pose avec elle un veilleur, dans un dépôt privé chez votre forge, avec une clé qui ne peut que lire l'horloge : la forge vous écrit quand l'horloge se tait.
+- **Votre horloge est celle du compte** : n'importe laquelle de vos machines qui tient la clé la lit et la change, sans rien effacer. `/add-cron` ne crée plus un Worker par tâche : une tâche passe par l'horloge du compte, ou par le planificateur du dépôt du projet quand vous n'avez pas d'horloge partagée. Les tâches posées par une version précédente continuent de tourner.
+- **Une clé qui expire vous est rappelée par email** : chez un fournisseur qui plafonne la durée de vie de ses clés, l'horloge vous écrit 30, 14, 7, 3 et 1 jour avant l'échéance, avec la phrase à donner à Claude pour la renouveler. Cela vaut pour la base, le stockage, la mise en ligne, l'envoi d'emails, l'IA et le compte Scaleway.
+- **Brancher un sous-domaine sans toucher au reste du domaine** : `/add-domain` prend en charge `app.monsite.fr` avec un seul enregistrement, posé chez celui qui sert déjà la zone. Le registraire de votre domaine est reconnu tout seul, au registre public.
+- **Un contrôle anti-robot sur le formulaire de contact** : Cloudflare Turnstile, vérifié par le serveur, quand la clé Cloudflare du projet sert déjà autre chose que ses noms de domaine. Il est invisible pour la plupart des visiteurs et ne bloque jamais le formulaire. La clé Cloudflare demande pour cela une ligne de plus, que `/start-hypervibe-code` signale sur une clé faite avant. La pile européenne s'en passe, pour ne pas ajouter de sous-traitant hors de l'Union.
+- **Les mises à jour s'installent toutes seules, si vous le voulez** : à la fin de `/start-hypervibe-code`, une question vous est posée. Avec votre accord, le plugin cherche une nouvelle version environ une fois par jour, l'installe en arrière-plan et vous le dit à la conversation suivante. Une version que l'auteur n'a pas signée n'est jamais installée. Sinon, une phrase vous prévient, et vous mettez à jour quand vous voulez. Si des fichiers du plugin ont été changés sur votre ordinateur, rien ne s'installe sans vous.
+- **Branchez votre propre service** (expérimental) : `/add-module` ajoute un service que le plugin ne connaît pas, pour les emails, l'IA (y compris les fournisseurs dont les modèles récents n'acceptent plus les réglages d'origine), les fichiers, la base, l'hébergement, le dépôt de code, les tâches planifiées ou le DNS. Claude écrit le module, vous montre à qui il parle et quelles clés il lit, et rien ne tourne avant votre accord. Il est rangé hors du plugin : une mise à jour ne l'efface pas.
+
+### Suppressions
+
+- **Les agents autonomes et les automatisations à côté du site** : Hypervibe Code ne crée plus de programme avec son propre serveur, et `/add-agent-dashboard` disparaît. Une tâche planifiée, un enchaînement d'étapes dans l'app ou une routine couvrent ces besoins, sans compte Render ni service de plus à surveiller. Un agent créé avec une version précédente continue de tourner chez son hébergeur, mais le plugin ne le met plus à jour, ne le sauvegarde plus et ne le supprime plus avec le projet : c'est à vous de le gérer chez Render.
+
+### Améliorations
+
+- **Le manifeste dit tout ce que le garde-fou applique** : quinze règles qu'il appliquait déjà y sont écrites (pousser en sautant les contrôles d'avant-push, révoquer un domaine d'envoi, remettre une sauvegarde...), et quatre outils y sont mis à jour (Vercel, Scaleway, PageSpeed, le stockage OVHcloud).
+- **Mise en ligne** : le plugin attend le déploiement de votre dernier commit, et non « le plus récent », qui pouvait répondre « prêt » pendant que le vôtre échouait. `/bootstrap` crée le site dans l'espace que vous avez choisi, lit son adresse chez l'hébergeur au lieu de la composer d'après le nom, et vérifie le nom du projet contre vos dépôts avant de rien construire. La production se publie depuis la branche principale de votre dépôt, quel que soit son nom. Un déploiement direct est refusé tant que des commits restent sur votre machine, en les nommant.
+- **`/add-domain`** : un domaine signé (DNSSEC) n'est jamais basculé tant que la signature n'est pas éteinte chez le registraire. `www` est rattaché à votre site, avec une redirection permanente vers le domaine, et vos tâches planifiées appellent désormais le domaine.
+- **`/delete-project`** : supprimer une base demande une sauvegarde, ou votre refus explicite d'en faire une. Le code qui n'existe que dans votre dossier vous est montré d'abord. Ce que le projet laisse dans le DNS et l'email est montré ligne par ligne et gardé, sauf ce que vous nommez. Les tâches planifiées qui tournent sur le dépôt du projet sont mises en pause chez la forge, et le projet quitte la liste des aperçus. Sur la pile européenne, tout part avec le projet : les copies de sauvegarde de la base, la tâche de construction et sa clé, la clé du stockage.
+- **`/save-project`** : la sauvegarde garde aussi ce que la forge sait du projet (sa branche principale, les noms de ses secrets, ses collaborateurs, ses automatismes) et la zone de son domaine, avec la façon de les rétablir.
+- **`/quotas`** : il montre les minutes d'automatismes du mois, les envois d'emails du jour et du mois, et le nom de votre plan. Il ne répond plus « service trop lent » quand la lecture d'une clé a seulement pris du temps, et dit ce qu'il n'a pas pu lire au lieu d'afficher zéro.
+- **Base de données** : renouveler le mot de passe de la base le réécrit partout d'un coup, projet et hébergement, sans que vous manipuliez la chaîne de connexion. La connexion d'une copie ne peut plus partir en production. Avant d'accepter une tâche planifiée, le plugin chiffre ce qu'elle coûte en heures de calcul de la base. Une panne de réseau n'est plus prise pour une clé manquante.
+- **Tâches planifiées** : `/add-cron` met d'abord la route en ligne, puis inscrit la tâche, pour qu'aucun passage n'appelle une route qui n'existe pas encore. Le fuseau horaire est gardé : neuf heures reste neuf heures au changement d'heure. L'horloge partagée ne se dit plus « silencieuse » quand elle tourne, ses journaux disent comment chaque passage s'est terminé, et ses alertes arrivent dans votre langue, accents compris.
+- **Emails** : le service d'envoi n'est jamais choisi en silence. `/add-email` publie la signature du compte Brevo avec les enregistrements du domaine. Les règles propres à votre service d'envoi vont dans le bloc géré du `CLAUDE.md` du projet. Le lien de réinitialisation d'un mot de passe pointe vers l'adresse du site dès le premier déploiement.
+- **Coffre-fort** : une machine où le coffre n'a jamais été mis en place se le voit proposer d'emblée. La fenêtre s'ouvre devant les autres, avec un titre, et nomme ce qu'elle demande dans les mots de la page du fournisseur. Un nom de clé invalide est refusé avant la saisie, et un coffre fermé n'est plus jamais pris pour une clé absente.
+- **Stripe** : le passage en réel redéploie la production avant le premier vrai paiement et relit le webhook sans rien déclencher. La connexion de la CLI Stripe suit son nouveau parcours, et le compte autorisé vous est montré pour confirmation avant de continuer.
+- **Projets neufs** : ils naissent en zod 4, sans faille haute à l'audit des dépendances, avec shadcn installé comme outil de développement et une police embarquée par son propre paquet. La politique de confidentialité prend les couleurs du site et porte le vrai responsable et la vraie adresse de contact. Le fichier `.env` de votre poste garde son adresse de développement : un essai local ne revient plus sur le site en ligne.
+- **Briques** : `/add-i18n` écrit un code que le lint accepte, `/add-pwa` vous demande un logo ou en dessine un quand le projet n'a pas d'icône, `/add-dark-mode` s'installe proprement après `/add-i18n`, `/add-test` pose son automatisme là où la forge du projet garde les siens, et `/add-collab` lit les invitations en attente et dit le droit réellement donné.
+- **Sites multilingues** : la connexion, l'espace admin et la double authentification se posent là où le site sert ses pages. `/add-i18n` laisse passer les images de partage que le code génère.
+- **Comptes** : une adresse email ouvre le même compte avec ou sans majuscules, et un rôle retiré par l'administrateur cesse de compter à la page suivante. Les notifications s'activent sur chaque appareil d'une même personne.
+- **Sauvegardes** : `/save-project` garde tout le code, noms accentués et fichiers binaires compris, et se dit incomplet dès que quelque chose n'a pas pu être lu. La dernière sauvegarde complète n'est jamais retirée.
+- **Une base qui n'a pas pu être supprimée** garde ses sauvegardes et ses rappels, et `/delete-project` le dit.
+- **Clés** : une clé Scaleway expirée ou refusée se refait depuis `/start-hypervibe-code`, sans toucher au coffre avant que la nouvelle marche. `/rotate-secret` crée la nouvelle clé d'abord et supprime l'ancienne en dernier, sauf en cas de fuite.
+- **Projet resté sur une autre pile** : la commande vous demande où il vit avant de créer quoi que ce soit.
+- **Audits** : `/security` et la mise à jour sont d'accord sur les pages d'administration déjà protégées, `/geo` et `/seo` lèvent moins de fausses alertes, l'audit d'accessibilité ignore le champ piège anti-spam, et l'audit RGPD reconnaît Cloudflare pour le DNS et le routage des emails.
+- **Recréer un projet avec le même domaine d'envoi** : si le service d'emails se souvient d'un domaine vérifié dont les enregistrements DNS ont disparu, `/add-email` les remet au lieu de s'arrêter.
+- **Une réponse de l'IA affichée mot à mot va jusqu'au bout** : elle pouvait rester bloquée avant le premier mot ou ne jamais se terminer, et son coût n'était alors pas noté. Dans un projet qui a déjà l'IA, relancez `/add-ai` pour corriger son fichier.
+- **Une mise à jour ne s'arrête plus parce que l'antivirus tient un fichier** : sous Windows, le remplacement du plugin réessaie pendant quelques secondes au lieu d'abandonner du premier coup.
+- **Mise à jour du plugin** : `/update-hypervibe-code` remet à jour une règle de `CLAUDE.md` qui pointe vers le dossier d'une ancienne version, et propose de faire suivre les autorisations « ne plus demander » qui visent une ancienne copie du plugin.
+- **Installation** : un fichier du plugin supprimé par un antivirus arrête le travail, avec le remède, au lieu de continuer avec une fonction en moins. Sous Windows, les installations de paquets utilisent le même magasin pnpm que le projet. Sur Mac, l'installation des outils se relance sans erreur. Et `/start-hypervibe-code` ne propose plus jamais un dossier synchronisé (OneDrive, Dropbox, Google Drive, iCloud Drive) pour vos projets.
+- **Un message d'erreur nommait une commande qui n'existe pas** : quand un projet partagé n'a pas encore les automatismes qui écrivent et lisent ses variables sous scellé, le message renvoie désormais à la mise à jour du harnais de l'administrateur.
+
+### Sécurité
+
+- **Le garde-fou pose plus de questions** : avant tout geste qui détruit une base ou une de ses copies, avant une mise en production lancée par le plugin lui-même, avant de retirer ou de remplacer un enregistrement dans la zone d'un domaine, de couper une adresse ou de révoquer la clé d'envoi d'un projet. Il lit aussi l'outil de GitLab (`glab`).
+- **Une exception au garde-fou ne se tape plus dans une commande** : elle se lit dans l'environnement où Claude Code a été lancé, posé par vous avant la session. Vous pouvez aussi désigner un dossier de démos, où un push et un push de schéma ne sont pas demandés.
+- **Les réglages d'un projet cloné ne choisissent que ses fournisseurs** : le fichier `.hypervibe/stack.json`, qui arrive avec le dépôt, ne peut plus dire d'où l'horloge se déploie ni à quelle adresse partirait une clé. Un réglage interdit est refusé par son nom, avant tout geste.
+- **Le scan des secrets tourne sous l'application Claude pour Windows** : son outil y était rangé dans un dossier que le terminal ne voit pas, et les commits passaient sans contrôle. Il vit désormais dans `~/.hypervibe/bin`, et un commit est refusé tant que le scanner manque.
+- **Les limites de tentatives comptent le bon visiteur** : la connexion, le code à 6 chiffres, la création de compte et le formulaire de contact lisent l'adresse du visiteur là où l'hébergeur du projet la donne, et un visiteur en IPv6 est compté par son réseau. Le formulaire de contact compte ses envois à part : un robot qui l'inonde ne bloque plus la connexion.
+- **Moins de clés exposées** : une base PostgreSQL hors de votre machine se joint toujours chiffrée, la lecture des variables du site n'affiche plus celles que l'hébergeur pose lui-même (dont un jeton d'accès), les automatismes de mise en ligne n'ont plus que le droit de lire le dépôt et s'arrêtent au bout de 30 minutes, et la clé de l'hébergeur de zone est vérifiée droit par droit.
+- **Le garde-fou ne se contourne plus en écrivant une commande autrement** : une option placée avant le script lancé, un chemin écrit d'une autre façon ou une variable entre guillemets en tête de commande laissaient passer sans question un geste qui demande votre accord ; ils posent désormais la question. Sous OpenCode, retirer une tâche de l'horloge la pose toujours, quels que soient les autres mots de la commande.
+- **Dans Codex, vos accords sont enfin demandés** : Codex n'ouvre pas de fenêtre de confirmation, et une commande qui demandait votre accord (un push, une suppression) y partait sans question. Elle est maintenant refusée, Codex vous pose la question dans la conversation, et la même commande passe une fois après votre réponse. Rien ne change dans Claude.
+- **Chaque version est signée** : la mise à jour refuse une archive sans la signature de l'auteur, ou plus ancienne que la vôtre, et peut vérifier que le plugin installé est bien celui qui a été publié.
+- **La vérification des variables du site n'affiche plus aucun secret** : chez un hébergeur qui rend les valeurs, comme Scaleway, une clé qui venait d'être changée pouvait s'écrire en clair dans la conversation. Seul ce qui est public par nature s'affiche encore (l'adresse du site, les variables `NEXT_PUBLIC_`).
+- **Suppressions en base** : un `DELETE` ou un `UPDATE` dont le seul filtre est dans une sous-requête demande votre accord.
+
+## 3.4.40 (2026-12-13)
 
 ### Sécurité
 - **La page qui installe l'application de Vercel chez GitHub** : `/start` et `/bootstrap` vous envoyaient sur une adresse de Vercel qui affiche aujourd'hui l'intégration d'un tiers, que Vercel signale lui-même comme non vérifiée. Ils vous envoient désormais sur la page de GitHub qui installe la vraie application de Vercel.
 - **Si vous avez suivi l'ancienne adresse** : ouvrez Vercel, menu « Integrations », et retirez par « Manage » une intégration appelée « github » que vous n'auriez pas choisie. L'application « Vercel » installée dans GitHub, elle, est la bonne.
 
-## v3.4.39 (6 décembre 2026)
+## 3.4.39 (2026-12-06)
 
 ### Améliorations
 - **`/update-hypervibe` vous prévient d'une version majeure** : la prochaine version, la 3.5.0, change le nom du plugin, qui devient Hypervibe Code. Une mise à jour ne peut pas renommer un plugin déjà installé : quand cette version sera sortie, la commande vous le dira clairement et vous donnera les trois gestes à faire (retirer l'ancien plugin, télécharger le nouveau sur hypervibe.fr, le téléverser), sans rien remplacer. Vos projets, votre coffre et vos tâches planifiées ne sont pas dans le plugin : rien n'est perdu.
@@ -15,7 +88,7 @@
 ### Coulisses
 - Une archive de la nouvelle version donnée à la main à la mise à jour est refusée avant tout changement, avec la même explication.
 
-## v3.4.38 (5 décembre 2026)
+## 3.4.38 (2026-12-05)
 
 ### Améliorations
 - **Audit `/geo` plus juste** : il signale un robot d'IA nommé dans son propre groupe du robots.txt qui peut encore lire ce que vous fermez à tous les autres. Il lit aussi le pare-feu de l'hébergeur, qui peut bloquer ces robots avant même le robots.txt.
@@ -29,12 +102,12 @@
 - Source de Google-Extended mise à jour dans la liste des robots d'IA.
 - Deux précisions de documentation (`/security`, variables d'environnement).
 
-## v3.4.37 (1er décembre 2026)
+## 3.4.37 (2026-12-01)
 
 ### Améliorations
 - **Premier démarrage sur un PC Windows sans Git** : `/start` installe de nouveau Node tout seul. Depuis la 3.4.26, sur un ordinateur où ni Git ni Node n'étaient encore installés, le garde-fou ne pouvait pas démarrer et Claude Code refusait alors toutes les commandes, y compris celle qui installe Node. Le garde-fou laisse désormais passer quand Node manque, et reprend son rôle dès que Node est là.
 
-## v3.4.36 (29 novembre 2026)
+## 3.4.36 (2026-11-29)
 
 ### Améliorations
 - **Vercel, version 66 et suivantes** : depuis la mi-novembre, la ligne de commande de Vercel refuse les suppressions confirmées à l'ancienne quand c'est Claude qui les lance. La mise à jour d'une variable d'environnement (quand l'accès par l'API a expiré) et la suppression d'un projet par `/delete-project` utilisent désormais la confirmation par le nom du projet, que Vercel exige. Les versions plus anciennes de Vercel continuent de fonctionner comme avant.
@@ -44,7 +117,7 @@
 - Les exemples cités dans les commentaires et les recettes du plugin utilisent désormais des noms de projets fictifs.
 - Recettes étendues au cas de la dernière version de Vercel.
 
-## v3.4.35 (23 novembre 2026)
+## 3.4.35 (2026-11-23)
 
 ### Nouveautés
 - **Votre formation prévenue** : lancé avec le code que vous donne votre module de formation (`/start hvi-…`), `/start` prévient votre espace de formation, à la toute fin et seulement si tout est au vert, que votre installation est faite. Votre checklist se coche toute seule. Il n'envoie que ce code, et sans code rien ne part.
@@ -53,7 +126,7 @@
 - **Brevo proposé en premier pour les emails** : `/start` et `/add-email` proposent Brevo d'abord. Beaucoup de gens y ont déjà un compte, son interface est simple, c'est un service européen, et il n'a pas besoin de domaine pour commencer. Resend reste au choix, pour qui préfère la connexion par GitHub.
 - **`/add-email` sans aucune clé** : il vous guide vers Brevo, de la création du compte jusqu'à la clé, au lieu de Resend.
 
-## v3.4.34 (22 novembre 2026)
+## 3.4.34 (2026-11-22)
 
 ### Sécurité
 
@@ -67,7 +140,7 @@
 
 - **Le conseil laissé dans le CLAUDE.md d'un projet Brevo est juste.** Il recommandait une façon de neutraliser les accolades dans un email qui laissait passer `{{{`. Il donne maintenant celle qui les sépare toutes.
 
-## v3.4.33 (20 novembre 2026)
+## 3.4.33 (2026-11-20)
 
 ### Corrections
 
@@ -82,13 +155,13 @@
 - **Un lien de réinitialisation de mot de passe ne sert qu'une fois.** Dans les projets où vous installez les comptes utilisateurs à partir de cette version : demander un nouveau lien annule les précédents, changer le mot de passe annule tous les liens du compte, et le même lien utilisé deux fois en même temps ne passe qu'une fois. Un projet déjà en place garde son code actuel.
 - **La connexion résiste mieux aux essais répétés.** Dans les projets où vous installez la connexion à partir de cette version : en plus de la limite par adresse, chaque compte a la sienne (20 essais en 15 minutes), le code à 6 chiffres de la double authentification aussi (5 essais en 15 minutes), et les demandes de réinitialisation sont limitées par compte. Une demande dont l'adresse n'est pas connue ne peut plus bloquer tous les autres visiteurs.
 
-## v3.4.32 (19 novembre 2026)
+## 3.4.32 (2026-11-19)
 
 ### Corrections
 
 - **Sans connexion internet, la fenêtre du coffre le dit.** Elle prévient qu'il faut internet pour ouvrir le coffre, sans demander le mot de passe maître, au lieu de répondre « mot de passe incorrect » à un bon mot de passe. Une coupure du réseau ne consomme plus aucun des trois essais, et Claude attend que vous soyez reconnecté avant de rouvrir la fenêtre.
 
-## v3.4.31 (15 novembre 2026)
+## 3.4.31 (2026-11-15)
 
 ### Nouveautés
 - **/bootstrap commence par le cœur de votre app** : deux options désormais, dans cet ordre. La première, recommandée : vous décrivez le cœur de l'app, la chose qu'elle doit bien faire, en un ou deux écrans. Hypervibe ne construit que lui, le garde dans la mémoire du projet, et vous dit la suite : l'essayer, demander des corrections jusqu'à ce qu'il soit juste, puis ajouter une fonction à la fois. En vibe coding, c'est ce qui donne les meilleurs résultats. La seconde : le cahier des charges complet, construit ensemble question par question. L'option « j'ai déjà un cahier des charges » disparaît, et le cahier des charges n'est plus une commande à part : il se fait dans /bootstrap.
@@ -103,7 +176,7 @@
 - **La clé Cloudflare comprend la permission qui active Email Routing** (Zone Settings) : sans elle, Cloudflare refusait d'activer le transfert d'emails de /new-email-address. Avec une clé faite avant cette version, Hypervibe nomme maintenant la permission qui manque et propose les deux façons d'y remédier.
 - **/gsc ajoute de nouveau le site et son plan du site à la Search Console** : Google refusait ces deux envois (erreur 411). Et un refus juste après n'est plus pris pour un manque de droits.
 
-## v3.4.30 (13 novembre 2026)
+## 3.4.30 (2026-11-13)
 
 ### Corrections
 - **La mise en ligne ne s'arrête plus sur les pages de connexion** : les pages d'inscription et de réinitialisation du mot de passe, et la connexion des comptes, étaient refusées par la vérification du code que lance chaque mise en ligne. Elles la passent désormais.
@@ -113,43 +186,43 @@
 - **Supprimer son compte demande le mot de passe actuel**, vérifié par le serveur : une session restée ouverte ne suffit plus à effacer un compte.
 - **La double authentification ne peut plus effacer la connexion des utilisateurs** : sur un site qui a à la fois un administrateur et des comptes, l'ajout demande à qui la donner, l'administrateur en premier, et refuse de réécrire une connexion qui n'est pas celle de l'administrateur seul.
 
-## v3.4.29 (11 novembre 2026)
+## 3.4.29 (2026-11-11)
 
 ### Corrections
 - **La clé Cloudflare se crée en deux clics** : `/start` faisait ajouter treize permissions une par une, et c'est là que les participants bloquaient. Il ouvre désormais la page de Cloudflare avec tout déjà coché : on vérifie, on clique sur « Continue to summary » puis sur « Create Token ». La liste reste écrite en secours, au cas où la page ne se remplirait pas. Sous Windows, la page s'ouvre par un autre chemin, qui transmet son adresse en entier : l'ancien la coupait au premier « & ».
 - **Une capture d'écran au moment où l'on bloque** : chaque fois qu'une page est ouverte pour aller chercher une clé, et dans la fenêtre où on la colle, la même invitation revient : si la page ne ressemble pas à ce qui est décrit, une capture d'écran collée dans Claude suffit pour être guidé. Cela vaut pour toutes les clés (Cloudflare, Neon, Resend, Brevo, OVH...).
 
-## v3.4.28 (7 novembre 2026)
+## 3.4.28 (2026-11-07)
 
 ### Corrections
 - **Les notifications push s'installent de nouveau** : la version 4 de la bibliothèque d'envoi des notifications a changé sa façon de se charger, et le code qu'écrit `/add-push-notification` ne démarrait plus sur un projet neuf. La skill installe désormais la version 3, qui fonctionne. Un projet déjà touché se répare en relançant `/add-push-notification`.
 - **Des modèles d'IA de la génération actuelle** : `/add-ai` proposait en premier des modèles d'une génération précédente, dont un qui n'existe plus. Il met maintenant en avant les modèles actuels de chaque grand fournisseur, à gamme et à prix égaux, et ne propose plus de modèle spécialisé dans le code pour une conversation.
 - **La page de contact reste stable** : la bibliothèque de validation des formulaires installée par la page de contact est désormais fixée à sa version actuelle, pour qu'une future version ne casse pas le formulaire.
 
-## v3.4.27 (6 novembre 2026)
+## 3.4.27 (2026-11-06)
 
 ### Corrections
 - **Le budget de la clé d'IA d'un projet repart chaque mois** : `/add-ai` présente le plafond de la clé comme un budget mensuel, mais la clé était créée sans remise à zéro. Une fois le plafond atteint, elle restait bloquée pour toujours, et l'IA du site s'arrêtait sans prévenir. Les nouvelles clés repartent à zéro le premier de chaque mois (ou chaque jour, si on l'a demandé). Une clé déjà créée garde son ancien réglage.
 
-## v3.4.26 (5 novembre 2026)
+## 3.4.26 (2026-11-05)
 
 ### Sécurité
 - **Le garde-fou surveille aussi PowerShell** : sous Windows, Claude Code lance souvent ses commandes par PowerShell, et le garde-fou ne regardait que les deux autres outils de commande. Un envoi vers le dépôt ou une mise en ligne passait par là sans question. Il lit désormais aussi les commandes PowerShell, comme PowerShell les exécute, et celles du terminal de l'application de bureau. Ce qu'il ne sait pas lire, par exemple une commande encodée, lui fait demander confirmation.
 
-## v3.4.25 (5 novembre 2026)
+## 3.4.25 (2026-11-05)
 
 ### Corrections
 - **Page « Mon compte »** : sur un site sans en-tête, la mise en ligne échouait juste après `/add-auth` en mode utilisateurs, parce que la page du compte attendait un élément que seul le menu de l'en-tête apportait. Elle l'apporte désormais elle-même. Un projet déjà touché se répare en reprenant la page du compte depuis le modèle, ou en demandant à Claude de l'envelopper dans son propre fournisseur de session.
 - **Sauvegarde d'un projet** : juste après `/add-db`, la base existe mais ne contient encore aucune table. `/save-project` y voyait une sauvegarde ratée ; il dit maintenant qu'il n'y a rien à sauvegarder là, ce qui est normal à ce stade. Une base dont les tables existent mais restent invisibles pour la connexion utilisée reste une erreur, et le message le dit.
 - **Suppression d'un projet** : avec une clé Cloudflare limitée à quelques domaines, `/delete-project` comptait chaque domaine hors de sa portée comme une analyse en échec, et refusait qu'on valide la liste. Ces domaines sont maintenant cités en une ligne : la clé n'y a aucun droit, donc le harnais n'y a rien laissé. Un domaine que le projet a déclaré reste vérifié comme avant.
 
-## v3.4.24 (4 novembre 2026)
+## 3.4.24 (2026-11-04)
 
 ### Améliorations
 - **Mise en ligne par GitHub** : le workflow installe maintenant une version précise de l'outil de déploiement de Vercel, la 65.9.0, celle qui a été éprouvée avec une clé limitée au projet, au lieu de la dernière version publiée. L'étape qui détient la clé n'exécute plus un outil que personne n'a vérifié. Les nouveaux projets en profitent dès leur mise en place ; un workflow déjà écrit garde sa ligne d'installation tant qu'on ne le régénère pas.
 - **Mise à jour des projets** : quand un projet a ses formulaires de connexion réparés mais une route de connexion retouchée à la main, `/update-hypervibe` le dit. Jusqu'à ce que `/security` corrige cette route, la page rendra bien la main après cinq essais, mais en disant que l'identifiant ou le mot de passe est faux au lieu de « trop de tentatives ».
 
-## v3.4.23 (2 novembre 2026)
+## 3.4.23 (2026-11-02)
 
 ### Sécurité : la double authentification des comptes
 - **Un compte protégé par la double authentification pouvait être ouvert avec son seul mot de passe dans certains projets.** Cela concerne les projets où vos utilisateurs peuvent activer la double authentification sur leur compte.
@@ -173,7 +246,7 @@
 - La correction est éprouvée sur le code réel de la bibliothèque de connexion : l'ancienne réponse faisait planter la page, la nouvelle lui apporte son message.
 - Chaque fichier écrit par une version précédente, une fois réparé, redevient à l'octet celui de cette version. Un fichier retouché n'est jamais réécrit.
 
-## v3.4.22 (2 novembre 2026)
+## 3.4.22 (2026-11-02)
 
 ### Sécurité : la clé Vercel des projets partagés
 - **Jusqu'ici, `/add-collab` posait dans votre dépôt GitHub une clé Vercel valable pour tout votre compte.** Or toute personne qui peut écrire dans le dépôt peut lire cette clé. Inviter un collaborateur lui ouvrait donc tous vos projets Vercel et leurs variables, bien au-delà du projet partagé.
@@ -194,7 +267,7 @@
 - La vérification de la clé a sa recette, jouée contre un faux Vercel : clé limitée, clé de compte, clé d'équipe, clé refusée, Vercel injoignable. La clé n'y apparaît jamais dans une sortie.
 - Le déploiement par GitHub demande désormais une version récente de l'outil Vercel, la seule qui accepte une clé limitée au projet.
 
-## v3.4.21 (29 octobre 2026)
+## 3.4.21 (2026-10-29)
 
 ### Sécurité : un accord qui n'était demandé à personne
 - **Sur un ordinateur où le scan des secrets n'a jamais été installé**, `/update-hypervibe` déclarait le dépôt ouvert à ce moment-là « de confiance » pour ses hooks git, sans vous le demander. Un dépôt arrivé avec ses propres hooks les aurait fait tourner à la publication suivante.
@@ -218,7 +291,7 @@
 - L'offre pour les organisations s'appelle désormais Hypervibe Enterprise : les quelques endroits où le plugin la nommait suivent.
 - Chaque correction est éprouvée dans les deux sens : un hook posé dans un vrai dépôt sans hooks communs, depuis un sous-dossier et depuis une copie liée, et une vraie installation dans un dossier de marketplace comme dans celui de Claude Desktop.
 
-## v3.4.20 (28 octobre 2026)
+## 3.4.20 (2026-10-28)
 
 ### Mise à jour de vos projets
 - **Un projet réparé ne vous est plus signalé « à réparer » à cause de ses vieux dossiers** : quand un projet est tenu dans plusieurs dossiers (une branche par dossier), `/update-hypervibe` ne regarde plus que celui qu'il vous propose, celui de la branche que votre site met en ligne. Une fois celui-là réparé, le projet est à jour, même si d'anciens dossiers gardent les pages d'avant.
@@ -232,7 +305,7 @@
 - Avant chaque version, le plugin est désormais vérifié contre les limites du dialogue « Téléverser un plugin » de Claude Desktop : la longueur de sa présentation, celle de la description de chaque commande, et la forme de leurs noms. Un dépassement est refusé avant de partir, plutôt que d'être découvert par la personne qui installe. Ce plugin n'était pas concerné par le refus constaté chez le plugin collaborateur de l'offre d'équipe : sa présentation tient très en dessous de la limite.
 - Le cas du Mac est reproduit sur Windows avec un dossier relié, et chaque nouvelle règle est éprouvée en abîmant le code : un projet dont seuls les vieux dossiers attendent, un dossier avec un fichier en cours, un autre avec un enregistrement absent de la branche mise en ligne.
 
-## v3.4.19 (28 octobre 2026)
+## 3.4.19 (2026-10-28)
 
 ### Sécurité
 - **Le retour après la connexion ne peut plus mener sur un autre site** : quand on arrive sur la page de connexion par un lien, ce lien peut porter l'adresse où revenir une fois connecté. Le plugin vérifiait cette adresse avec un filtre qu'un lien piégé savait traverser : en glissant une tabulation au bon endroit, il envoyait la personne, juste après sa connexion (double authentification comprise), sur un faux site qui pouvait lui redemander son mot de passe. Les pages de connexion, la cloche des notifications et le clic sur une notification système lisent désormais cette adresse comme le navigateur la lit, et ne suivent qu'une page de votre propre site. Sinon, elles vous mènent à la page prévue par défaut.
@@ -252,7 +325,7 @@
 - Les nouvelles vérifications de `/update-hypervibe` ont leurs recettes (un projet atteint par un raccourci, un projet en plusieurs dossiers, une adresse de retour en argument), chacune éprouvée en abîmant le code.
 - La réparation de vos projets est éprouvée sur les fichiers tels que la version précédente les écrivait : chacun devient, à l'octet, celui de cette version, avec les fins de ligne de Windows comme avec les autres ; relancée, elle ne change plus rien, et une ligne retouchée reste telle quelle.
 
-## v3.4.18 (27 octobre 2026)
+## 3.4.18 (2026-10-27)
 
 ### Sécurité
 - **`/update-hypervibe` répare l'espace admin de vos projets existants** : la 3.4.17 a protégé l'espace admin des projets créés à partir d'elle, pas celui des projets déjà construits. Tant qu'ils ne sont pas réparés, une page de leur espace admin peut laisser lire son contenu à quelqu'un qui la demande sans être connecté, et leur CLAUDE.md continue d'apprendre à Claude l'ancienne façon de faire pour chaque nouvelle page. `/update-hypervibe` cherche désormais les projets de votre ordinateur qui ont ce défaut (le dossier ouvert, et les dossiers où vous gardez vos projets), vous les liste et répare ceux que vous choisissez : chaque page admin vérifie elle-même que c'est bien vous avant de lire la moindre donnée, une première barrière renvoie vers la connexion toute visite sans session, et la règle du CLAUDE.md est remise à jour. Rien n'est écrit avant votre réponse. Les pages qu'il ne peut pas corriger seul (une forme inhabituelle, un espace membres protégé de la même manière) se corrigent avec vous, une par une, avec un contrôle jamais plus faible que celui de l'espace qui les contient ; une page faite pour tout le monde (l'accueil, les tarifs) n'est jamais fermée. La première barrière n'est posée que là où elle reconnaît la connexion de votre site. Un espace que son seul layout ferme est signalé quelle que soit la façon dont ce layout l'écrit (une session absente, un identifiant ou une adresse qui ne sont pas ceux de l'admin, un contrôle à vous), et dans le doute il l'est aussi.
@@ -263,16 +336,16 @@
 - La réparation a sa recette, sur des projets fabriqués pour l'occasion (des pages de toutes les formes, un projet traduit, un monorepo, un middleware déjà là, un dépôt où du travail attend d'être enregistré), éprouvée en abîmant le code décision par décision.
 - Elle est éprouvée sur un vrai Next.js, en version 15 et en version 16 : un projet construit avec les fichiers d'avant la 3.4.17 laisse partir sa page vers un visiteur sans session ; réparé comme le fait `/update-hypervibe`, puis reconstruit, il ne laisse plus rien partir, et l'administrateur voit toujours sa page.
 
-## v3.4.17 (26 octobre 2026)
+## 3.4.17 (2026-10-26)
 
 ### Sécurité
 - **Les pages de votre espace admin se protègent chacune** : jusqu'ici, l'espace admin que crée `/add-auth` n'avait qu'une protection, posée dans la mise en page commune à toutes ses pages. Or Next.js prépare chaque page en même temps que cette mise en page. Quand un visiteur sans session était renvoyé vers la connexion, le contenu de la page, déjà prêt, partait avec la réponse : un navigateur n'en montre rien, une simple requête le lit en entier. Constaté le 26 octobre sur de vrais sites construits avec Hypervibe. Désormais chaque page vérifie elle-même que c'est bien vous avant de lire la moindre donnée, et une première barrière renvoie vers la connexion toute visite sans session avant que la page soit préparée. La règle est écrite dans le CLAUDE.md de vos projets, pour les pages que Claude ajoutera ensuite ; `/bootstrap` la suit quand il construit l'espace admin d'une application, et `/add-role` pour sa page des utilisateurs.
 - **Vos sites existants : relancez `/security` dans chacun.** Il repère une page admin protégée par sa seule mise en page, en donne la preuve sans risque (la taille de la réponse que reçoit un visiteur sans session) et propose la correction. Il signale aussi les défauts voisins, vus sur des sites réels : une action du serveur que n'importe qui peut déclencher, des données personnelles glissées dans le code envoyé aux navigateurs, un traitement coûteux (IA, envois en masse) qu'on lance sans être connecté, un formulaire public qui écrit à l'adresse qu'on lui donne (un relais de spam au nom de votre domaine), un agent qui lit des emails et croit l'adresse de l'expéditeur, qui s'invente.
 - **Next.js et next-auth à jour** : `/security` connaît les failles de 2026 sur l'optimiseur d'images de Next.js, et les versions qui les corrigent : 15.5.28 sur la branche qu'installe `/bootstrap`, 16.4.1 ou plus sur la 16, la bêta 32 de next-auth. Un projet créé il y a des mois garde ses anciennes versions tant que personne ne les met à jour.
-- **Le garde-fou dit ce qu'un push forcé efface** (retours de Bastien Detraz) : pour un `git push --force`, la question de confirmation nommait les commits qui partent, jamais ceux que le dépôt en ligne perd. Elle les nomme maintenant aussi, et un « oui » ne couvre plus un push qui avait l'air ordinaire.
+- **Le garde-fou dit ce qu'un push forcé efface** : pour un `git push --force`, la question de confirmation nommait les commits qui partent, jamais ceux que le dépôt en ligne perd. Elle les nomme maintenant aussi, et un « oui » ne couvre plus un push qui avait l'air ordinaire.
 
 ### Améliorations
-- **`/delete-project` ne dit plus « sans perte » sans l'avoir vérifié** (retours de Bastien Detraz) : pour un dossier sans infrastructure, il se fiait au souvenir que la copie locale gardait du dépôt en ligne. Un dépôt en ligne supprimé (le cas courant d'un vieux projet), du travail mis de côté avec `git stash` ou un commit que porte une seule étiquette passaient donc pour « supprimable sans perte ». Le dépôt en ligne est désormais interrogé directement : s'il ne répond pas, le verdict est « inconnu », et une sauvegarde est proposée d'abord. Aucune commande de cet inventaire ne lance plus un programme nommé dans la configuration du dossier, qui a pu être copié de n'importe où.
+- **`/delete-project` ne dit plus « sans perte » sans l'avoir vérifié** : pour un dossier sans infrastructure, il se fiait au souvenir que la copie locale gardait du dépôt en ligne. Un dépôt en ligne supprimé (le cas courant d'un vieux projet), du travail mis de côté avec `git stash` ou un commit que porte une seule étiquette passaient donc pour « supprimable sans perte ». Le dépôt en ligne est désormais interrogé directement : s'il ne répond pas, le verdict est « inconnu », et une sauvegarde est proposée d'abord. Aucune commande de cet inventaire ne lance plus un programme nommé dans la configuration du dossier, qui a pu être copié de n'importe où.
 - **`/delete-project` reconnaît enfin un dossier sans infrastructure** : la 3.4.16 avait ajouté ce parcours pour un vieux projet ou une maquette qui n'a rien dans le cloud (savoir si son code serait perdu, une sauvegarde d'abord, les notes et les skills qui le nomment encore), mais il ne se déclenchait presque jamais. L'inventaire comptait comme une vérification ratée chaque service où vous n'avez pas de compte sur cet ordinateur : Upstash et Render chez presque tout le monde, parfois aussi l'hébergeur, la base, le stockage ou les sauvegardes. Un tel service est désormais laissé de côté, et nommé en une ligne, quand rien dans le projet n'y renvoie. Dès qu'une variable, un paquet, le dossier lié ou le manifeste du projet y renvoie, Hypervibe continue de dire qu'il n'a pas pu vérifier ce service. Un coffre fermé ou un service qui ne répond pas restent signalés comme avant.
 
 ### Coulisses
@@ -280,7 +353,7 @@
 - La protection de l'espace admin est éprouvée sur un vrai Next.js, en version 15 et en version 16 : la recette construit un petit site à partir des fichiers d'Hypervibe et l'interroge sans session. Avec les fichiers de la version précédente, la réponse emporte la page ; avec ceux-ci, elle ne contient plus rien de la page. Elle se joue avant chaque version.
 - La fermeture programmée du coffre gagne une vérification : la copie qui verrouille le coffre à l'heure démarre seule, même quand une mise à jour a retiré entre-temps le dossier de la version précédente.
 
-## v3.4.16 (23 octobre 2026)
+## 3.4.16 (2026-10-23)
 
 ### Sécurité
 - **Une clé d'envoi d'emails par projet** : jusqu'ici, `/add-email` copiait dans chaque projet la clé de votre compte Resend ou Brevo entier. Il suffisait d'un `.env` vu sur un écran partagé, d'une formation filmée ou d'un hébergeur qui fuit pour ouvrir tout le compte : ses domaines, ses contacts, l'envoi de tous vos projets. Chaque projet reçoit maintenant une clé à lui. Chez Resend, Hypervibe la fabrique : elle ne sert qu'à envoyer, et seulement depuis votre domaine une fois celui-ci vérifié. Chez Brevo, dont le service ne fabrique pas de clé à la demande, Hypervibe vous guide pour la créer au nom du projet. La clé du compte reste dans votre coffre-fort, pour les gestes sur le compte lui-même (signalé par un utilisateur).
@@ -289,8 +362,8 @@
 - **Le garde-fou montre les commits qui partent** : quand il demande de confirmer un `git push`, il liste maintenant les commits que ce push va envoyer. Un « oui » donné pour un seul commit avait emporté avec lui deux commits d'une autre session du même dépôt.
 
 ### Améliorations
-- **La règle sur les lectures en base, réécrite** (retours de Bastien Detraz) : elle nomme `findFirst` et le `.select()` sans colonnes, même pour vérifier un seul champ (mesuré : 530 Ko par ligne, 2,1 Go en trois semaines), demande de mettre en cache la lecture plutôt que la page, avec les outils de Next 15 et de Next 16, et explique pourquoi un délai de 600 secondes ne suffit pas (un visiteur automatique avait fait passer une base de 7 à 17 heures d'éveil par jour). Elle vaut aussi sur un plan payant, où ce temps d'éveil fait la facture. Vos projets la reçoivent à leur prochaine synchronisation, sauf si vous l'aviez retouchée.
-- **`/quotas` mesure enfin le stockage de vos bases** : Neon répondait 0 pour la taille de chaque projet, sur les plans payants (retour de Bastien Detraz) et depuis peu sur le plan gratuit, et le tableau affichait un 0 % vert devant des bases pleines. La taille se lit maintenant là où Neon calcule son plafond, et un chiffre illisible s'affiche comme tel, jamais comme un 0. Le plafond du plan gratuit est remis à jour : 1 Go par projet, 20 Go en tout.
+- **La règle sur les lectures en base, réécrite** : elle nomme `findFirst` et le `.select()` sans colonnes, même pour vérifier un seul champ (mesuré : 530 Ko par ligne, 2,1 Go en trois semaines), demande de mettre en cache la lecture plutôt que la page, avec les outils de Next 15 et de Next 16, et explique pourquoi un délai de 600 secondes ne suffit pas (un visiteur automatique avait fait passer une base de 7 à 17 heures d'éveil par jour). Elle vaut aussi sur un plan payant, où ce temps d'éveil fait la facture. Vos projets la reçoivent à leur prochaine synchronisation, sauf si vous l'aviez retouchée.
+- **`/quotas` mesure enfin le stockage de vos bases** : Neon répondait 0 pour la taille de chaque projet, sur les plans payants et depuis peu sur le plan gratuit, et le tableau affichait un 0 % vert devant des bases pleines. La taille se lit maintenant là où Neon calcule son plafond, et un chiffre illisible s'affiche comme tel, jamais comme un 0. Le plafond du plan gratuit est remis à jour : 1 Go par projet, 20 Go en tout.
 - **`/quotas` nomme vos plus gros buckets** : quand le stockage de fichiers approche de son plafond, il affiche les trois plus gros, avec leur taille et leur nombre de fichiers.
 - **`/quotas` estime le coût du mois, si vous le demandez** : la facturation de Vercel sur un plan payant, le stockage au-delà des 10 Go gratuits, le plan gratuit de Neon. Il dit aussi ce qu'il ne compte pas.
 - **`/delete-project` sur un dossier sans infrastructure** : un vieux projet ou une maquette n'a rien dans le cloud, seul son dossier est en jeu. La commande dit si son code serait perdu (jamais commité, jamais poussé, aucun dépôt) ou s'il peut partir sans perte, propose d'abord une sauvegarde, et retrouve les notes et les skills qui le nomment encore.
@@ -298,7 +371,7 @@
 ### Coulisses
 - Chaque point a sa recette, éprouvée en abîmant le code décision par décision.
 
-## v3.4.15 (20 octobre 2026)
+## 3.4.15 (2026-10-20)
 
 ### Améliorations
 - **Le garde-fou lit une commande rangée dans une variable** : `G=git; $G push --force origin main` ou `A=-A; git add $A` passaient sans question, parce que le garde-fou lisait la ligne telle qu'elle était tapée. Quand la ligne pose elle-même la variable, il lit maintenant la commande que le shell va vraiment lancer (relecture de Bastien Detraz).
@@ -309,7 +382,7 @@
 ### Coulisses
 - Chaque point a sa recette, éprouvée en abîmant le code décision par décision.
 
-## v3.4.14 (19 octobre 2026)
+## 3.4.14 (2026-10-19)
 
 ### Améliorations
 - **Le garde-fou lit le corps d'une fonction écrite sur une ligne** : `f() { git push; }; f` passait sans question, alors que la même fonction écrite sur trois lignes demandait. Son corps est lu désormais comme n'importe quel bloc, que la fonction soit appelée ou non (relecture de Bastien Detraz).
@@ -320,7 +393,7 @@
 ### Coulisses
 - Chaque point a sa recette, éprouvée en abîmant le code décision par décision.
 
-## v3.4.13 (16 octobre 2026)
+## 3.4.13 (2026-10-16)
 
 ### Améliorations
 - **Brevo suit son nouveau format** : quand tu relies ton domaine à Brevo, Hypervibe publie ce que Brevo demande aujourd'hui (deux enregistrements pour la signature, un DMARC sans lequel Brevo refuse le domaine), sans jamais doubler ton DMARC ni durcir sa politique, puis envoie un message d'essai et vérifie qu'il est bien signé. L'ancienne méthode perdait la signature.
@@ -335,7 +408,7 @@
 ### Coulisses
 - Chaque point a sa recette, éprouvée en abîmant le code décision par décision.
 
-## v3.4.12 (14 octobre 2026)
+## 3.4.12 (2026-10-14)
 
 ### Améliorations
 - **/geo commence par l'essentiel : les robots d'IA peuvent-ils lire votre site ?** Hypervibe vérifie d'abord que le texte de vos pages est bien dans la page reçue (presque aucun robot d'IA n'exécute de JavaScript), qu'aucun pare-feu ne les refoule (le réglage Cloudflare est lu quand votre clé le permet), et ce que votre robots.txt leur dit.
@@ -351,7 +424,7 @@
 ### Coulisses
 - La liste des robots d'IA est relue chaque semaine sur les pages officielles de leurs éditeurs.
 
-## v3.4.11 (14 octobre 2026)
+## 3.4.11 (2026-10-14)
 
 ### Améliorations
 - **Ton courrier ne se perd plus quand tu branches ton domaine** : avant de confier ton domaine à Cloudflare, `/add-domain` relève ce qu'il porte déjà (les serveurs de ta messagerie, ton SPF, ton DMARC, les clés DKIM des grands fournisseurs, un blog ou une boutique sur un sous-domaine), le recopie dans la nouvelle zone et le relit. Un domaine sur Google Workspace ou chez la messagerie d'OVH cessait sinon de recevoir son courrier quelques minutes après la bascule. Si quelque chose n'a pas pu être relu ou recopié, la bascule attend.
@@ -366,7 +439,7 @@
 - Les commandes de domaine et d'email lisent la clé Cloudflare dans le coffre à chaque étape, au lieu de supposer qu'une étape précédente l'avait chargée.
 - Chaque point a sa recette, éprouvée en abîmant le code décision par décision.
 
-## v3.4.10 (12 octobre 2026)
+## 3.4.10 (2026-10-12)
 
 ### Nouveautés
 - **Les domaines achetés chez LWS** : `/add-domain` sait maintenant pointer tout seul un domaine LWS vers Cloudflare. Il lui faut une clé d'accès, à créer une fois dans ton espace LWS, et l'adresse de ton ordinateur, à autoriser sur la même page. Si LWS refuse, la marche à suivre à la main reste à une étape.
@@ -381,7 +454,7 @@
 ### Coulisses
 - Chaque point a sa recette, éprouvée en abîmant le code décision par décision. Une nouvelle vérification s'assure que chaque prestataire de domaine a sa route dans `/add-domain`.
 
-## v3.4.9 (10 octobre 2026)
+## 3.4.9 (2026-10-10)
 
 ### Améliorations
 - **Une seule fenêtre de mot de passe à la fois** : quand deux tâches trouvaient ton coffre-fort fermé à la même minute, chacune ouvrait sa fenêtre, et il fallait taper ton mot de passe deux fois. Désormais, un coffre déjà ouvert n'ouvre aucune fenêtre, et une seconde demande attend celle qui est ouverte au lieu d'en ouvrir une autre.
@@ -394,7 +467,7 @@
 ### Coulisses
 - Chaque point a sa recette, éprouvée en abîmant le code décision par décision ; la lecture des `$` est vérifiée avec le chargeur de Next lui-même. Une liste d'exemples d'outils corrigée dans `/start`.
 
-## v3.4.8 (8 octobre 2026)
+## 3.4.8 (2026-10-08)
 
 ### Améliorations
 - **La veille des quotas voit de nouveau tes bases Neon** : sur certains comptes, Neon refuse désormais de lister les bases tant qu'on ne lui dit pas de quelle organisation il s'agit, et la veille quotidienne de ton horloge ne voyait plus aucune base, donc aucun dépassement. Elle retient maintenant ton organisation Neon quand elle est certaine : celle rangée dans ton coffre-fort, ou la seule de ton compte. La mise à jour de l'horloge, que `/update-hypervibe` te propose, suffit : rien à reconfigurer.
@@ -404,7 +477,7 @@
 ### Coulisses
 - Une nouvelle recette joue chaque cas avec un faux Neon : une seule organisation, plusieurs, aucune, une clé d'organisation, Neon injoignable, et une horloge mise en place avant ce correctif.
 
-## v3.4.7 (6 octobre 2026)
+## 3.4.7 (2026-10-06)
 
 ### Améliorations
 - **Une page Cloudflare s'ouvre une fois vers la fin de `/start`**, sur un compte Cloudflare tout neuf : l'ouvrir suffit à activer le réglage dont les tâches automatiques ont besoin. Il n'y a rien à faire dessus, tu peux la fermer, et `/start` termine tout seul.
@@ -416,13 +489,13 @@
 ### Coulisses
 - Deux nouvelles vérifications à chaque version : aucune commande écrite dans une skill n'est refusée par le garde-fou, et chaque skill trouve elle-même le dossier du plugin et le nom de l'organisation dont elle se sert.
 
-## v3.4.6 (6 octobre 2026)
+## 3.4.6 (2026-10-06)
 
 ### Améliorations
 - **La réparation de la vérification de code marche aussi avec un ancien pnpm** : un projet resté sur une ancienne version de pnpm 10 ne lisait pas le réglage posé par la 3.4.5, et `pnpm lint` restait cassé après la réparation. Elle demande maintenant à pnpm, dans le projet, où il lit ce réglage, et l'écrit aussi dans `.npmrc` quand il le faut. Les nouveaux projets naissent de la même façon. Le fichier de verrou ne bouge toujours pas, et rien n'est touché sans ton accord.
 - **Une réparation qui ne suffit pas est dite** : `/update-hypervibe` l'annonce franchement au lieu de laisser croire que c'est réglé.
 
-## v3.4.5 (6 octobre 2026)
+## 3.4.5 (2026-10-06)
 
 ### Améliorations
 - **La vérification de code de tes projets remarche** : sur les projets créés par `/bootstrap` avec une version récente de pnpm, `pnpm lint` s'arrêtait sur « ESLint couldn't find the plugin ». Les nouveaux projets naissent avec le bon réglage, et `/update-hypervibe` propose de réparer le projet ouvert : un réglage ajouté, une réinstallation d'une minute, et le fichier de verrou ne bouge pas. Rien n'est touché sans ton accord.
@@ -432,7 +505,7 @@
 ### Coulisses
 - Une seule règle pour lire et écrire une ligne de `.env`, partagée par tous les outils qui en manipulent, avec ses recettes.
 
-## v3.4.4 (5 octobre 2026)
+## 3.4.4 (2026-10-05)
 
 ### Nouveautés
 - **Hypervibe sur Google Antigravity** : le harnais tourne aussi dans Antigravity, en vrai plugin, avec les mêmes skills, le même garde-fou et le même serveur MCP. hypervibe.fr sert une version convertie et explique comment l'installer : hypervibe.fr/plugin/antigravity. Tes routines y tournent dans le planificateur d'Antigravity : la mission que tu valides, les permissions les plus étroites, et c'est toi qui l'allumes dans le tableau Automations.
@@ -441,7 +514,7 @@
 - Les recettes vérifient que chaque routine a son texte pour chaque outil qui sait planifier.
 - Le contrôle de durée du garde-fou mesure désormais ce que coûte le garde-fou lui-même, et non plus la vitesse de la machine : il échouait dès que l'ordinateur était chargé.
 
-## v3.4.3 (5 octobre 2026)
+## 3.4.3 (2026-10-05)
 
 ### Améliorations
 - **Tes processus Render tournent en Europe** : une automatisation réveillée par ton site ou un agent, créés par le harnais, tournent désormais à Francfort. Jusqu'ici, faute de région précisée, Render les plaçait par défaut dans l'Oregon, aux États-Unis. Un service déjà créé ne change pas de région tout seul : la marche à suivre pour le recréer à Francfort est indiquée.
@@ -449,7 +522,7 @@
 ### Coulisses
 - Une recette vérifie à chaque version que chaque service décrit par le harnais tourne à Francfort.
 
-## v3.4.2 (5 octobre 2026)
+## 3.4.2 (2026-10-05)
 
 ### Améliorations
 - **Les automatisations sur Render se réveillent enfin** : un processus gratuit chez Render devait être réveillé par votre horloge partagée, ce qu'elle n'a jamais su faire, si bien qu'il ne tournait pas. C'est maintenant une route de votre site qui le réveille aux heures choisies, avec un secret que seuls les deux connaissent.
@@ -463,7 +536,7 @@
 ### Coulisses
 - Cinq vérifications de plus à chaque version, dont une qui lance pour de vrai le code d'un processus.
 
-## v3.4.1 (4 octobre 2026)
+## 3.4.1 (2026-10-04)
 
 ### Améliorations
 - **Le coffre-fort sous Windows** : avec Claude Desktop installé depuis le Microsoft Store, le coffre ouvert dans Claude paraissait fermé pour tout programme lancé à côté (le bouton « Run » d'un bloc de commande, le terminal intégré), et chaque côté redemandait le mot de passe maître à tour de rôle. Le coffre garde désormais sa connexion dans un seul dossier, le même pour tous les programmes. La connexion déjà faite y est recopiée une fois, sans rien effacer : rien à refaire de votre côté.
@@ -472,7 +545,7 @@
 ### Coulisses
 - Les vérifications lancées avant chaque version n'ouvrent plus jamais le coffre : l'une d'elles lisait le vrai coffre de la machine. Elle a désormais son propre dossier, et un garde-fou fait échouer toute vérification qui lancerait l'outil du coffre.
 
-## v3.4.0 (3 octobre 2026)
+## 3.4.0 (2026-10-03)
 
 Une nouvelle commande pour que votre application serve tout le monde.
 
@@ -482,7 +555,7 @@ Une nouvelle commande pour que votre application serve tout le monde.
 ### Coulisses
 - Une recette neuve : chaque règle de l'audit est vérifiée dans les deux sens, ce qui exclut quelqu'un est signalé, son équivalent accessible ne l'est pas.
 
-## v3.3.11 (2 octobre 2026)
+## 3.3.11 (2026-10-02)
 
 Version de correction nourrie par la relecture hebdomadaire des sessions réelles : le paiement, les liens piégés, la suppression d'un projet, et un défaut des emails de l'horloge partagée.
 
@@ -507,7 +580,7 @@ Version de correction nourrie par la relecture hebdomadaire des sessions réelle
 - La vérification d'une mise en ligne renouvelle elle-même sa connexion à l'hébergeur, et fonctionne depuis un dossier de travail à part.
 - Quatre recettes neuves : le retrait d'une variable, la vérification d'une mise en ligne, la suppression d'un projet coffre fermé, et ce que les gabarits laissent passer d'une adresse venue d'ailleurs.
 
-## v3.3.10 (1er octobre 2026)
+## 3.3.10 (2026-10-01)
 
 Version de correction consacrée au garde-fou, nourrie par la réécriture de ses règles pour la prochaine architecture et par une relecture extérieure de la 3.3.9.
 
@@ -527,7 +600,7 @@ Version de correction consacrée au garde-fou, nourrie par la réécriture de se
 ### Coulisses
 - Trois recettes neuves : le démarrage des scripts à travers un lien, les fiches des commandes, et la table de permissions d'OpenCode comparée au garde-fou.
 
-## v3.3.9 (30 septembre 2026)
+## 3.3.9 (2026-09-30)
 
 Version de correction consacrée à l'horloge partagée (tâches planifiées, sauvegardes, veille des quotas), nourrie par le retour d'un utilisateur qui y a migré huit projets.
 
@@ -545,7 +618,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 - **Tâches planifiées** : leur adresse reste fermée tant que la clé manque.
 - **Création d'un agent** : la clé Cloudflare ne s'affiche plus dans la conversation.
 
-## v3.3.8 (30 septembre 2026)
+## 3.3.8 (2026-09-30)
 
 ### Améliorations
 - **`/start` vérifie l'application GitHub de Vercel** : une fois Vercel connecté, `/start` vérifie que l'application GitHub de Vercel est installée sur votre compte GitHub, avec l'accès à tous vos dépôts. C'est elle qui permet à chaque `git push` de remettre votre site en ligne tout seul. Si elle manque, ou si elle est limitée à certains dépôts, `/start` ouvre la bonne page et vous guide pas à pas. Jusqu'ici, le problème ne se voyait qu'après le premier `/bootstrap`, quand les mises en ligne suivantes ne partaient pas.
@@ -555,7 +628,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 ### Coulisses
 - Nouvelles vérifications à chaque version : aucune commande lancée par un script ne dépend du terminal de Mac et Linux, chaque automatisme GitHub installe Node sans ce comportement, et le choix du dossier de projets est rejoué sur les cas qui l'avaient trompé.
 
-## v3.3.7 (29 septembre 2026)
+## 3.3.7 (2026-09-29)
 
 ### Améliorations
 - **Clés de vos services** : les commandes que Claude lance pour parler à Cloudflare, Google Search Console, Brevo, Resend, Neon, Render et aux registrars de domaines ne mettent plus la clé dans la ligne de commande de `curl`, où tout programme de la machine pouvait la lire. La clé passe par l'entrée standard, comme le faisait déjà `/rotate-secret`. Cela touche notamment `/add-domain`, `/start`, `/gsc`, `/new-email-address` et `/quotas`.
@@ -567,7 +640,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 - La recette lit maintenant toutes les commandes du plugin (skills, scripts, gabarits), variables du shell comprises. Elle trouve 83 commandes dans la 3.3.6 et aucune dans la 3.3.7.
 - Correctifs issus d'une relecture extérieure de la 3.3.6.
 
-## v3.3.6 (28 septembre 2026)
+## 3.3.6 (2026-09-28)
 
 ### Améliorations
 - **Garde-fou** : des accolades répétées ne déguisent plus un ajout de tout le projet (`git add .` suivi de `{,}` répétés). Chaque mot n'est gardé qu'une fois pendant le dépliage, et une commande dont les accolades se déplient au-delà de ce que le garde-fou sait lire demande confirmation au lieu de passer.
@@ -580,7 +653,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 - Trois recettes neuves : les versions des actions GitHub, aucune clé en argument de `curl` ou `wget`, la connexion GitHub vérifiée sur le compte actif.
 - Correctifs issus d'une relecture extérieure de la 3.3.5, et d'un essai en réel de la prochaine architecture.
 
-## v3.3.5 (28 septembre 2026)
+## 3.3.5 (2026-09-28)
 
 ### Améliorations
 - **Renouvellement d'une clé** : quand la clé n'est pas là où la commande la cherche (le mauvais dossier dans un monorepo, par exemple), le renouvellement s'arrête avant d'envoyer quoi que ce soit. Jusqu'ici, il pouvait écrire une valeur vide dans le coffre ou dans un Worker Cloudflare.
@@ -594,7 +667,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 - Les recettes repèrent désormais ces formes : une valeur recopiée dans une commande, une valeur du coffre envoyée sans contrôle, une valeur relue puis écrite sans vérification.
 - Correctifs issus d'une relecture extérieure de la 3.3.4.
 
-## v3.3.4 (27 septembre 2026)
+## 3.3.4 (2026-09-27)
 
 ### Sécurité
 - **Aucun secret en argument d'une commande** : la clé OpenRouter créée par `/add-ai`, le secret de session et ceux de la double authentification posés à l'installation de la connexion, et la clé d'envoi des emails passaient en argument d'une commande, lisible par tout programme de la machine. Ils passent désormais d'une commande à l'autre sans jamais apparaître, et une recette le vérifie à chaque version.
@@ -606,7 +679,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 - **`/add-domain` ne casse plus les tâches planifiées** : un Worker recevait l'adresse `https://undefined` avant d'être redéployé. Seules les adresses de ce projet sont repointées, celle d'un autre projet reste intacte, sur Cloudflare comme sur Render.
 - **Render** : un service absent du manifeste du projet n'est plus modifié sans ton accord.
 
-## v3.3.3 (27 septembre 2026)
+## 3.3.3 (2026-09-27)
 
 ### Corrections
 - **Vos secrets ne sont plus effacés en local** : récupérer les variables de votre site, par exemple pour restaurer un `.env.local` perdu, écrivait une valeur vide par-dessus chaque clé secrète. Vercel ne rend jamais la valeur d'un secret : ces clés sont désormais signalées comme illisibles, et votre valeur locale est gardée.
@@ -617,7 +690,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 ### Coulisses
 - Une recette rejoue ces cas avec un faux outil Vercel qui rend les secrets vides, comme le vrai.
 
-## v3.3.2 (27 septembre 2026)
+## 3.3.2 (2026-09-27)
 
 ### Améliorations
 - **Vos clés ne passent plus par la conversation** : `/rotate-secret`, `/add-stripe` et `/add-storage` font passer chaque clé par la fenêtre masquée, ou directement d'un outil à l'autre, et `/add-storage` dit lesquelles des trois valeurs affichées par Cloudflare saisir. Les clés live de Stripe ne touchent plus au `.env` de votre poste : elles partent à l'hébergement seulement.
@@ -631,7 +704,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 - Merci à Bastien Detraz, dont la relecture de la 3.3.1 est à l'origine de plusieurs de ces corrections : il rejoint les contributeurs du projet.
 - Nouveaux outils internes pour lire une valeur du `.env` sans l'afficher et écrire les variables d'un service Render.
 
-## v3.3.1 (26 septembre 2026)
+## 3.3.1 (2026-09-26)
 
 ### Améliorations
 - **Suppression d'un projet** : deux suppressions lancées en même temps ne se mélangent plus. Chaque exécution range son inventaire à part, et la suppression refuse un inventaire illisible ou celui d'un autre projet. La liste des comptes que vous partagez entre vos projets est expliquée dans la documentation de `/delete-project`, et elle prévient quand elle est illisible.
@@ -643,7 +716,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 ### Coulisses
 - Des dossiers temporaires propres à chaque exécution partout où un nom fixe traînait, un index pour le compteur partagé de l'anti-abus, et les recettes enrichies des essais d'un relecteur extérieur.
 
-## v3.3.0 (23 septembre 2026)
+## 3.3.0 (2026-09-23)
 
 ### Nouveautés
 - **Audit RGPD de tous les services** : `/rgpd-audit` repère désormais tous les services branchés à votre projet, y compris ceux que le plugin ne connaît pas encore (une variable qui ressemble à une clé, le paquet d'un service connu, une adresse que votre code contacte). Il vous les signale « à identifier », puis, avec vous, rédige la fiche du service à partir des pages officielles du fournisseur, ou note pourquoi aucune donnée personnelle n'y passe.
@@ -658,7 +731,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 - La liste des comptes à ne jamais proposer à la suppression ne fait plus partie du plugin : `/delete-project` la lit sur la machine de chacun.
 - Nouvelles recettes pour l'audit RGPD, le limiteur et la suppression de projet.
 
-## v3.2.6 (22 septembre 2026)
+## 3.2.6 (2026-09-22)
 
 ### Améliorations
 - **Identité Git vérifiée au démarrage** : `/start` contrôle le nom et l'adresse qui signent vos commits, sans jamais afficher leur valeur. Une adresse qui n'en est pas une (un mot de passe saisi par erreur, un nom et une adresse inversés) est signalée avec sa réparation, et `/bootstrap` refuse de faire le premier commit avec elle.
@@ -669,7 +742,7 @@ Version de correction consacrée à l'horloge partagée (tâches planifiées, sa
 ### Coulisses
 - Le mail d'alerte de l'horloge encadre le texte d'erreur du fournisseur comme une donnée et ne dicte plus de redéploiement ; la règle écrite dans vos projets ne propose plus de passer la chaîne de connexion en argument ; un `INSERT … ON CONFLICT DO UPDATE` n'est plus pris pour un `UPDATE` sans condition ; la recette du chaînage des hooks est valable sur macOS.
 
-## v3.2.5 (20 septembre 2026)
+## 3.2.5 (2026-09-20)
 
 Une version de correction, centrée sur la base de données : plus sûre, plus discrète avec tes secrets, et plus honnête quand quelque chose échoue.
 
@@ -684,7 +757,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - L'adresse de connexion n'est envoyée qu'aux serveurs de Neon, jamais ailleurs. Le contrôle qui précède une mise à jour de la structure de ta base refuse de forcer quand il n'a pas pu tout vérifier. Cinq nouvelles vérifications automatiques accompagnent ces corrections.
 
-## v3.2.4 (19 septembre 2026)
+## 3.2.4 (2026-09-19)
 
 ### Améliorations
 - **Suppression d'un projet plus sûre pour vos fichiers** : la sauvegarde proposée avant de supprimer un projet ne laisse plus de côté les fichiers stockés quand les clés du stockage manquent sur votre ordinateur. Elle les retrouve et les télécharge quand même, et ne les écarte que si vous le demandez. Quand les fichiers ne sont dans aucune sauvegarde, l'inventaire le dit sur la ligne du stockage, avant votre validation.
@@ -693,7 +766,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Deux nouveaux contrôles dans la recette, pour qu'aucune version future ne revienne en arrière sur ces deux points.
 
-## v3.2.3 (18 septembre 2026)
+## 3.2.3 (2026-09-18)
 
 ### Améliorations
 - **Garde-fou plus juste** : un message de commit rédigé sur plusieurs lignes qui cite une commande (par exemple « git add -A reste refusé ») n'est plus pris pour la commande elle-même, ni refusé à tort.
@@ -704,7 +777,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - La lecture des lignes de commande par le garde-fou a été réécrite d'un seul tenant : guillemets, textes sur plusieurs lignes, substitutions et commentaires y sont compris comme le shell les comprend. 35 nouveaux cas de recette, vérifiés aussi dans l'autre sens (ils échouent sur l'ancienne version).
 - Merci à la relecture extérieure qui a signalé ces défauts.
 
-## v3.2.2 (18 septembre 2026)
+## 3.2.2 (2026-09-18)
 
 ### Améliorations
 - **Le trafic sortant de Neon est compté par projet.** Le plan gratuit de Neon accorde 5 Go par mois à chaque projet, et non 5 Go pour tout le compte comme le plugin le croyait. `/quotas` compare désormais votre projet le plus gourmand à ses 5 Go, la surveillance quotidienne alerte projet par projet, et la règle écrite dans le `CLAUDE.md` de vos projets se corrige toute seule à la prochaine mise à jour. Finies les fausses alertes quand plusieurs petits projets s'additionnaient.
@@ -716,7 +789,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - `/update-hypervibe` reconnaît ces deux défauts sur une horloge partagée déjà déployée, et vous dit ce que la réparation corrige.
 - `/add-db` et `/optimize` expliquent le plafond par projet.
 
-## v3.2.1 (17 septembre 2026)
+## 3.2.1 (2026-09-17)
 
 ### Améliorations
 - **Suppression d'un projet** : le site est cherché dans toutes vos équipes Vercel, puis supprimé par son identifiant et son équipe, plus par son seul nom. Si deux de vos sites portent le même nom dans deux équipes, Hypervibe vous demande lequel retirer au lieu de choisir à votre place, et il vérifie que le site a bien disparu avant de l'annoncer.
@@ -727,7 +800,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Tout ce que le plugin demande à Vercel passe désormais par un module commun, protégé par une recette de 97 vérifications qui rejoue un compte à plusieurs équipes, sans jamais toucher au vôtre.
 
-## v3.2.0 (15 septembre 2026)
+## 3.2.0 (2026-09-15)
 
 ### Nouveautés
 - **Codex et OpenCode, sur un pied d'égalité** : le plugin déclare désormais lui-même ce dont ses versions Codex et OpenCode ont besoin (noms de skills acceptés par ces outils, ce qui ne s'y transpose pas), et `/add-routine` s'appuie sur les tâches planifiées de l'application Codex. Les archives converties se téléchargent sur hypervibe.fr/plugin/codex et hypervibe.fr/plugin/opencode, et s'y mettent à jour toutes seules.
@@ -740,7 +813,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Nouvelle recette qui refuse les commandes mal écrites, les ancres de chemin sans accolades et les dossiers de plugin tapés en dur ; recette du plan Vercel.
 
-## v3.1.9 (15 septembre 2026)
+## 3.1.9 (2026-09-15)
 
 ### Sécurité
 - **Une commande cachée dans une substitution est jugée comme les autres.** `x=$(git push origin main)`, `` v=`git add -A` `` ou `result=$(node …/ensure.mjs)` passaient devant le garde-fou : l'affectation avalait le début de la commande. Le contenu des parenthèses et des accents graves est désormais déplié et repasse par la décision, comme la charge d'un `sh -c`. En particulier, les commandes qui mettent l'horloge partagée en place depuis /add-cron, /add-backup-db et /add-automation demandent bien confirmation avant de déployer, comme le disaient leurs consignes.
@@ -754,7 +827,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Dix-huit cas de garde-fou de plus, dans les deux sens (substitutions dans des guillemets doubles jugées, dans des apostrophes simples laissées telles quelles). Relecture extérieure de la 3.1.8.
 
-## v3.1.8 (14 septembre 2026)
+## 3.1.8 (2026-09-14)
 
 ### Sécurité
 - **Faire confiance aux hooks d'un dépôt est un geste humain.** Depuis la 3.1.5, les hooks git versionnés d'un dépôt ne s'exécutent qu'après un accord donné dans ce clone. Le garde-fou demande désormais confirmation avant que cet accord soit posé, sous toutes ses formes, et le message du hook ne dicte plus la commande au modèle : une personne décide, dépôt par dépôt. /add-test demande donc une confirmation de plus, pour le dépôt qu'il équipe.
@@ -767,7 +840,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Une recette de plus (la désindexation par lien), des cas de garde-fou pour l'accord et l'horloge, et un essai à blanc dans le script de l'horloge. Relecture extérieure de la 3.1.6 et retour d'un utilisateur de la 3.1.7.
 
-## v3.1.7 (13 septembre 2026)
+## 3.1.7 (2026-09-13)
 
 ### Corrections
 - **Un dossier utilisateur avec un espace ne casse plus rien.** Sur Windows, quand le profil s'appelle par exemple `C:\Users\Prénom Nom`, les scripts du plugin étaient lancés à travers un shell qui coupait leur chemin à l'espace : /delete-project échouait à retirer la sauvegarde automatique, /save-project ne produisait pas son export de base, et la fenêtre du coffre-fort ne s'ouvrait jamais (ni pour le déverrouiller, ni pour y ranger une clé pendant /start). Les scripts se lancent désormais sans shell, les commandes Windows qui en exigent un reçoivent chaque argument protégé, et une recette rejoue le scénario depuis un dossier avec un espace.
@@ -781,7 +854,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Deux recettes de plus (chemins avec espace, écriture du zip), un contrôle qui interdit le retour de l'ancienne forme de lancement dans tous les scripts, et un fichier de correspondance des règles du garde-fou pour un futur portage vers OpenCode, sans effet ici. Signalé par un utilisateur de la 3.1.5.
 
-## v3.1.6 (13 septembre 2026)
+## 3.1.6 (2026-09-13)
 
 ### Corrections
 - **L'alerte de stockage R2 voit enfin tout votre compte.** Elle ne lisait que le plus gros de vos espaces de stockage (les buckets) au lieu de leur total : sur un compte réel à 10,2 Go, elle en voyait 8,5, et pouvait rester muette au-delà des 10 Go gratuits. Elle additionne désormais le dernier relevé de chaque bucket, dans `/quotas` comme dans l'horloge partagée qui envoie l'alerte par email.
@@ -793,7 +866,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Une recette vérifie cette réparation (aucune horloge créée, une horloge à jour laissée intacte, le défaut du stockage reconnu), et les tests du worker couvrent un compte à plusieurs buckets.
 
-## v3.1.5 (13 septembre 2026)
+## 3.1.5 (2026-09-13)
 
 ### Sécurité
 - **Un clone n'exécute plus jamais les hooks qu'il transporte.** Depuis la 3.1.0, les hooks git globaux posés par /start exécutaient le `.hooks/pre-commit` et le `.hooks/pre-push` versionnés de n'importe quel dépôt, y compris un dépôt fraîchement cloné pour être examiné. Ils ne s'exécutent plus qu'après un accord donné dans ce clone précis (`git config hypervibe.hooks true`, posé par /add-test, jamais transporté par un clone) ; sans accord, le hook se signale et ne fait rien. /start, /add-test et /update-hypervibe referment la porte sur une machine déjà équipée. Signalé en privé par un relecteur extérieur.
@@ -806,7 +879,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Une recette exécute le scénario du chaînage (clone approuvé ou non, rafraîchissement d'un ancien hook), et le contrôle de dépendances signale un clone équipé dont l'accord manque.
 
-## v3.1.4 (11 septembre 2026)
+## 3.1.4 (2026-09-11)
 
 ### Améliorations
 - **Le garde-fou regarde la commande, pas son costume** : `sudo`, un chemin absolu, `command`, `env`, `time`, un sous-shell, un bloc `if ... then`, la charge d'un `sh -c`, une version épinglée (`wrangler@latest`) ne cachent plus une commande aux règles. Les formes équivalentes d'actions déjà gardées sont fermées aussi (`vercel deploy --target production`, `pnpm --filter web db:push`, `git checkout .`, `git clean --force`, `git add -Av`), et quatre faux positifs disparaissent : lire le script de suppression avec `cat` ou `grep`, `vercel build --prod`, `wrangler deploy --dry-run`, et l'alias `--destructive` que run-sql acceptait déjà.
@@ -817,7 +890,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - La recette de sécurité exécute ce qu'elle valide : l'empreinte de la clé de signature est recalculée depuis la clé, run-sql et le script de suppression sont lancés à sec, le fail-open du hook est exercé. Un fichier RELEASE.md décrit la procédure de release. Ces points viennent d'une relecture extérieure de la 3.0.4.
 
-## v3.1.3 (10 septembre 2026)
+## 3.1.3 (2026-09-10)
 
 ### Améliorations
 - **Cartes (/add-map)** : les cartes passent à MapLibre version 6, qui corrige une faille de sécurité critique présente dans toute la version 5. Une petite étape au lancement sert désormais le moteur de carte depuis votre propre site, indispensable pour que les rues, les noms de lieux et vos tracés s'affichent.
@@ -829,14 +902,14 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - Sous Windows, une version de bibliothèque pouvait se retrouver figée par erreur et ne plus recevoir de correctifs : c'est corrigé.
 - Trois nouvelles recettes vérifient ces points à chaque version.
 
-## v3.1.2 (9 septembre 2026)
+## 3.1.2 (2026-09-09)
 
 ### Améliorations
 - **Une sauvegarde dit maintenant quand elle est trouée.** Quand `/save-project` n'arrive pas à récupérer une partie de vos fichiers stockés en ligne, son compte rendu final l'annonce, au lieu de conclure à une réussite complète. Il nomme les étapes incomplètes et le nombre de fichiers manquants. Une archive trouée doit se découvrir le jour où on la fabrique, pas le jour où on en a besoin.
 - **Plus de suppression sur une sauvegarde incomplète.** `/delete-project` propose une sauvegarde avant d'effacer un projet. Si celle-ci revient incomplète, la commande s'arrête désormais et vous demande quoi faire, en montrant ce qui manque. Auparavant elle continuait : ce qui manquait à la sauvegarde était supprimé pour de bon.
 - **Une dépendance inutile en moins dans vos projets Stripe.** `/add-stripe` n'installe plus la bibliothèque Stripe destinée au navigateur. Vos paiements passent par une page hébergée par Stripe, qui ne s'en sert jamais. Un paquet de moins à embarquer, et une source de moins de ruptures au fil de ses versions.
 
-## v3.1.1 (9 septembre 2026)
+## 3.1.1 (2026-09-09)
 
 ### Améliorations
 - **Le cahier de recette explique son propre nom.** Le document produit par `/add-test` s'ouvre désormais sur une définition du mot « recette » (il vient de *recevoir* : le moment où celui qui a commandé un logiciel l'accepte, avec ou sans réserves). Le terme est celui que votre client ou votre service informatique emploiera ; autant le connaître avant qu'on vous le demande.
@@ -846,7 +919,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Le contrôle de sécurité des garde-fous vérifie désormais l'emplacement des préfixes d'exception plutôt que leur nombre : ajouter une exception légitime ne fait plus échouer la vérification.
 
-## v3.1.0 (9 septembre 2026)
+## 3.1.0 (2026-09-09)
 
 ### Nouveautés
 - **Skill `/add-test`** : donne à un projet des tests automatisés (vitest) et un cahier de recette lisible par n'importe qui (`docs/recette.md`, une ligne par fonctionnalité : ce qu'elle fait, comment on le vérifie, qui valide). Chaque procédure de l'API a son test, chaque page son scénario, et un garde-fou refuse de publier tant qu'une fonctionnalité n'a pas sa vérification : avant chaque envoi depuis votre ordinateur, et sur GitHub pour tout le monde.
@@ -859,12 +932,12 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Les hooks git globaux enchaînent désormais vers ceux du dépôt ; nouveau contrôle `tests` dans la détection des dépendances ; gabarits de tests (configuration vitest, appelant tRPC, contrôle de recette, action GitHub).
 
-## v3.0.5 (7 septembre 2026)
+## 3.0.5 (2026-09-07)
 
 ### Correctifs
 - **Installation dans Claude Desktop** : le téléversement du plugin échouait avec le message « SKILL.md description cannot contain XML tags ». La description de la commande `/add-domain` contenait des chevrons que le contrôle de Claude Desktop prend pour des balises. Elle est reformulée, sans rien changer à ce que fait la commande. L'installation par la marketplace n'était pas concernée.
 
-## v3.0.4 (5 septembre 2026)
+## 3.0.4 (2026-09-05)
 
 ### Améliorations
 - **Formulaire de contact** : ajouter un formulaire n'installe plus une version de la bibliothèque de validation incompatible avec le reste du projet. Sur les projets créés par `/bootstrap`, cette incompatibilité pouvait casser la vérification des variables d'environnement, et donc le déploiement.
@@ -873,13 +946,13 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Version d'entretien : les deux correctifs viennent de la veille hebdomadaire des dépendances. Aucune nouvelle commande, aucun changement de comportement pour les projets existants.
 
-## v3.0.3 (5 septembre 2026)
+## 3.0.3 (2026-09-05)
 
 ### Améliorations
 - **Comptes Vercel à plusieurs espaces de travail** : la création d'un projet ne s'interrompt plus si votre compte Vercel contient plusieurs espaces (un compte personnel et un ou plusieurs espaces d'équipe). Jusqu'ici, l'outil de Vercel refusait de choisir tout seul et s'arrêtait brutalement en plein milieu, laissant un projet à moitié construit.
 - **Le bon espace est retrouvé automatiquement** : celui que vos autres projets utilisent déjà. Et si le choix reste réellement ambigu, la question vous est posée en clair plutôt que devinée : décider entre votre compte personnel et l'espace de votre entreprise vous appartient.
 
-## v3.0.2 (4 septembre 2026)
+## 3.0.2 (2026-09-04)
 
 ### Améliorations
 - **Releases signées** : chaque version publiée sur GitHub porte désormais une signature cryptographique (le tag et le commit), vérifiable sans faire confiance ni au site ni au badge de GitHub. La page de sécurité publie la clé et la commande pour vérifier, dit ce que la signature couvre (le code source) et ce qu'elle ne couvre pas (l'archive reconstruite par le site), et prévoit la rotation de la clé. Les versions jusqu'à la 3.0.1 sont antérieures à la clé et ne sont pas signées.
@@ -887,7 +960,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - La recette de sécurité vérifie que la page publie bien la clé et la commande de vérification (trois contrôles de plus, 43 au total).
 
-## v3.0.1 (3 septembre 2026)
+## 3.0.1 (2026-09-03)
 
 ### Améliorations
 - **Le garde-fou voit à travers `npx` et `pnpm dlx`** : une mise en production directe (`vercel --prod`) demandait confirmation, mais passait telle quelle derrière un lanceur. Les deux formes demandent maintenant votre accord, comme `git commit --all`, oublié jusqu'ici.
@@ -903,7 +976,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - La page sécurité dit désormais ce que détient le worker partagé, et ce que vaut vraiment le refus de SQL destructeur sur un hôte sans hooks. Chacune de ces phrases est vérifiée par la recette avant publication.
 - Ces correctifs répondent à une relecture externe et détaillée de la version 2.9.5, faite sur le code publié.
 
-## v3.0.0 (30 août 2026)
+## 3.0.0 (2026-08-30)
 
 ### Ce qui change pour vous
 
@@ -923,7 +996,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - Le worker des agents n'embarque plus aucune bibliothèque de fournisseur, il parle au modèle directement.
 - Le coût de chaque appel vient du fournisseur lui-même, il n'est plus recalculé depuis une grille de prix à tenir à jour.
 
-## v2.10.2 (27 août 2026)
+## 2.10.2 (2026-08-27)
 
 ### Améliorations
 
@@ -940,7 +1013,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 
 - Nettoyage de ponctuation dans la commande de tâches planifiées.
 
-## v2.10.1 (27 août 2026)
+## 2.10.1 (2026-08-27)
 
 ### Améliorations
 
@@ -950,7 +1023,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 
 - Un contrôle automatique vérifie qu'une nouvelle commande arrive avec sa documentation dans les deux langues, et une description courte, avant d'être publiée. C'est ce qui a manqué à la version précédente.
 
-## v2.10.0 (27 août 2026)
+## 2.10.0 (2026-08-27)
 
 ### Nouveautés
 
@@ -968,7 +1041,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 
 - Deux nouvelles recettes de vérification tournent à chaque version : le choix des modèles selon le budget, et l'étanchéité des clés d'API.
 
-## v2.9.5 (25 août 2026)
+## 2.9.5 (2026-08-25)
 
 ### Améliorations
 - **Manifeste des ressources : ancrage automatique à la racine** : quel que soit le dossier visé, le manifeste s'écrit et se lit à la racine du dépôt du projet. Un monorepo à plusieurs apps garde un seul manifeste qui liste tout ; dans un dossier qui regroupe plusieurs dépôts, chacun a le sien.
@@ -976,7 +1049,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - **Adoption d'un projet existant** : elle lit les identifiants du sous-dossier visé et de la racine (utile en monorepo), et reconnaît les bases dont l'adresse de connexion passe par un pooler.
 - **Mise à jour du plugin** : la proposition d'adoption repère les dossiers qui regroupent plusieurs projets et propose d'adopter chacun, en distinguant monorepo et regroupement de dépôts.
 
-## v2.9.4 (25 août 2026)
+## 2.9.4 (2026-08-25)
 
 ### Nouveautés
 - **Manifeste des ressources** : chaque projet garde désormais la liste exacte de ce qu'il possède dans le cloud (base de données, stockage, domaine, tâches planifiées...) dans un petit fichier versionné avec le code, rempli automatiquement à la création de chaque ressource. Les sauvegardes et la suppression s'appuient dessus au lieu de deviner par ressemblance de noms.
@@ -989,7 +1062,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Ajustements de l'onboarding /start et de la synchronisation des règles gérées.
 
-## v2.9.3 (21 août 2026)
+## 2.9.3 (2026-08-21)
 
 ### Correctifs
 
@@ -1001,20 +1074,20 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 
 - Les vérifications automatiques sont désormais lancées à chaque publication, et un seul échec arrête la mise en ligne. Six d'entre elles sont nouvelles et arriment la page sécurité au code : un téléchargement qui apparaîtrait ailleurs que dans les trois endroits documentés fera échouer la recette, et la formule fautive ne peut plus revenir sans qu'on s'en aperçoive.
 
-## v2.9.2 (21 août 2026)
+## 2.9.2 (2026-08-21)
 
 ### Correctifs
 
 - **Le garde-fou ne refuse plus les instructions du plugin lui-même.** Six commandes (dont `/bootstrap`, trois fois) prescrivaient encore `git add .`, que le garde-fou livré en 2.9.0 refuse : Claude se faisait bloquer par sa propre consigne en plein flux. Elles indexent désormais les fichiers par leur nom. La conversion en monorepo, qui déplace tout l'arbre, est le seul cas où le balayage est légitime : elle le dit explicitement par un préfixe, après avoir vérifié qu'aucun travail étranger n'est en attente.
 - **`git -C <dossier>` ne contourne plus rien.** Les options globales de git décalaient la sous-commande et faisaient passer `git -C x add -A` ou `git -C x push` sous le radar. Elles sont neutralisées avant l'analyse.
 
-## v2.9.1 (21 août 2026)
+## 2.9.1 (2026-08-21)
 
 ### Correctifs
 
 - **La vérification du téléchargement ne bloque plus une mise à jour légitime.** Introduite en 2.9.0, elle comparait l'archive reçue à l'empreinte annoncée par le site. Or cette annonce est mise en cache dix minutes : juste après une nouvelle version, elle décrivait encore la précédente, et la mise à jour concluait à tort que le fichier était altéré. Elle ne compare désormais que lorsque le site parle bien de la version qui vient d'être téléchargée, et le site rafraîchit son annonce dès la publication. Refuser une mise à jour valide était la pire des deux erreurs.
 
-## v2.9.0 (21 août 2026)
+## 2.9.0 (2026-08-21)
 
 ### Nouveautés
 
@@ -1034,12 +1107,12 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 
 - Une suite de recettes (`node scripts/tests/run-all.mjs`) vérifie les garde-fous dans les deux sens, la mécanique des blocs de règles, les barrières des agents générés, et que chaque affirmation de la page sécurité est toujours vraie.
 
-## v2.8.5 (14 août 2026)
+## 2.8.5 (2026-08-14)
 
 ### Coulisses
 - **Modèle d'agent** : les trois outils livrés avec `/add-agent` (requête en base, appel HTTP, envoi d'email) déclaraient leur type en pointant vers un chemin interne du SDK Anthropic, un chemin que l'éditeur peut réorganiser d'une version à l'autre sans préavis. Ils utilisent désormais la surface publique du SDK, comme le faisait déjà la boucle principale de l'agent. Rien ne change à l'usage : les agents générés se comportent à l'identique, ils encaisseront simplement les prochaines mises à jour du SDK sans casser.
 
-## v2.8.4 (13 août 2026)
+## 2.8.4 (2026-08-13)
 
 ### Améliorations
 - **Choix du service d'email à l'installation** : `/start` vous demande maintenant lequel des deux services vous voulez utiliser, Resend ou Brevo, puis vous accompagne jusqu'au bout sur celui que vous avez choisi (création de la clé, rangement au coffre, vérification). Auparavant il n'installait que Resend.
@@ -1049,7 +1122,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Le canal d'alerte de l'horloge partagée accepte les deux services et retient celui de votre installation. Les installations existantes gardent exactement leur comportement.
 
-## v2.8.3 (12 août 2026)
+## 2.8.3 (2026-08-12)
 
 ### Corrections
 
@@ -1059,18 +1132,18 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - **Suivi des quotas** : sur un compte membre de plusieurs organisations, la formule affichée pouvait être celle d'une autre que la tienne. Elle se déduit maintenant des projets réellement lus.
 - **Suppression de projet et sauvegardes automatiques** profitent de la même correction : elles regardaient au mauvais endroit, et pouvaient laisser des ressources derrière elles ou surveiller un compte vide.
 
-## v2.8.2 (12 août 2026)
+## 2.8.2 (2026-08-12)
 
 ### Améliorations
 - **La chasse aux surcoûts sait maintenant interroger votre base directement.** Lire le code dit ce qui *peut* coûter cher, pas ce qui tourne vraiment. Quand ce que `/optimize` trouve dans le code n'explique pas ce que votre base consomme, il arrête de lire et lui demande combien de fois chaque requête a réellement été exécutée. Ce qu'il cherche est une cadence : une requête appelée des milliers de fois par heure alors que rien dans le code ne le demande. Deux réserves qu'il vous dira de lui-même, sans quoi le chiffre induit en erreur : le compteur ne couvre que la période depuis le dernier réveil de la base, et le haut du classement est occupé par l'entretien interne de la base, pas par votre application.
 - **L'audit écologique ne propose plus une commande qui n'existe pas.** À la fin, `/eco-audit` proposait de publier vos corrections avec une commande absente du plugin. Il propose désormais de publier comme votre projet publie réellement.
 
-## v2.8.1 (8 août 2026)
+## 2.8.1 (2026-08-08)
 
 ### Améliorations
 - **Documentation de `/optimize`** : la nouvelle commande a désormais sa fiche complète sur le site, en français et en anglais, comme les autres. Elle explique ce que la commande cherche, ce que vous obtenez, et surtout le point le moins intuitif : ce n'est pas la taille de votre base de données qui coûte, c'est le nombre de fois qu'on la lit.
 
-## v2.8.0 (8 août 2026)
+## 2.8.0 (2026-08-08)
 
 ### Nouveautés
 - **`/optimize`** : une nouvelle commande qui cherche ce qui coûte cher dans ton application, côté serveur. Elle croise ton code avec la consommation réelle de tes services, classe les causes par coût mesuré, et te propose les correctifs un par un, avec leur niveau de confiance et leur dangerosité. Rien n'est modifié sans ton accord.
@@ -1080,7 +1153,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - **`/add-db`** explique désormais comment écrire une requête qui ne coûte rien : ne demander que les colonnes réellement affichées, borner les listes, et éviter les rafraîchissements en boucle qui ne s'arrêtent jamais. Ces règles sont écrites dans la mémoire du projet, donc elles s'appliquent à chaque fois que tu y travailles.
 - **`/security`** rend son rapport plus concret, avec un exemple complet de ce à quoi ressemble une faille expliquée en français courant, conséquence et correctif compris.
 
-## v2.7.9 (7 août 2026)
+## 2.7.9 (2026-08-07)
 
 ### Nouveautés
 - **Vérification du stockage** : `/add-storage` teste maintenant votre bucket pour de vrai avant d'annoncer que le stockage fonctionne. Il liste quelques fichiers, signe une URL, et vous dit précisément quoi corriger si quelque chose cloche (clés refusées, bucket introuvable, mauvaise région).
@@ -1094,12 +1167,12 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - Table de tarification complétée pour le modèle Claude Fable 5.
 - Les briques dont la version est volontairement figée (cartes, planificateur de tâches, TypeScript) portent maintenant dans le code la raison du gel et la condition pour le lever.
 
-## v2.7.8 (6 août 2026)
+## 2.7.8 (2026-08-06)
 
 ### Améliorations
 - **Création d'une routine** : quand la mission peut tourner aussi bien sur l'ordinateur que dans le cloud, le plugin ne tranche plus en silence. Il pose la question et recommande l'ordinateur par défaut : une routine locale hérite de tout ce qui marche déjà chez toi (coffre-fort de clés, fichiers du projet, outils installés, comptes connectés), alors qu'une routine cloud repart de zéro et oblige à redéposer des clés de son côté. Le cloud n'est proposé que pour le cas qui le justifie vraiment : une mission qui doit tourner ordinateur éteint.
 
-## v2.7.7 (5 août 2026)
+## 2.7.7 (2026-08-05)
 
 ### Nouveautés
 - **`/update-hypervibe`** : met Hypervibe à jour sans quitter votre conversation. La commande commence par regarder comment vous avez installé le plugin. Si vous l'avez ajouté par une commande, Claude Code le tient déjà à jour tout seul : elle vous le dit et vous donne la commande native, plutôt que d'agir dans son dos. Si vous aviez téléversé le zip dans Claude Desktop, elle compare votre version à la dernière publiée, télécharge la nouvelle, vérifie qu'il s'agit bien d'un plugin complet avant de toucher à votre installation, puis la remplace en gardant l'ancienne en sauvegarde juste à côté.
@@ -1107,7 +1180,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Une mise à jour qui échoue ne vous laisse jamais sans plugin : la version précédente est remise en place d'elle-même, et la commande vous dit ce qui a échoué. L'archive téléchargée est aussi inspectée avant d'être déballée, pour qu'aucun fichier ne puisse s'écrire ailleurs que dans le dossier du plugin.
 
-## v2.7.6 (5 août 2026)
+## 2.7.6 (2026-08-05)
 
 ### Nouveautés
 - **Trois services de plus dans votre politique de confidentialité** : le fournisseur de cartes, le service qui achemine les notifications push, et la redirection d'emails d'un nom de domaine. Tous les trois voient passer des données de vos visiteurs et n'étaient jamais mentionnés.
@@ -1121,7 +1194,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Le registre des sous-traitants distingue ce qui se détecte automatiquement de ce qui se déclare à la main.
 
-## v2.7.5 (5 août 2026)
+## 2.7.5 (2026-08-05)
 
 ### Améliorations
 
@@ -1135,7 +1208,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 
 - L'audit RGPD reconnaît Render quel que soit le type de service hébergé : le sous-traitant est le même.
 
-## v2.7.4 (3 août 2026)
+## 2.7.4 (2026-08-03)
 
 ### Correctifs
 - **Les commits ne sont plus bloqués quand votre nom d'utilisateur Windows contient une espace** : le contrôle anti-fuite de secrets installé par `/start` ne trouvait plus sa configuration, et refusait alors *tous* les commits, sur *tous* vos projets. Relancez `/start` pour réparer une machine déjà touchée.
@@ -1145,7 +1218,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Merci à Manuel Ferreira pour deux rapports de bug précis, reproduits à l'identique.
 
-## v2.7.3 (2 août 2026)
+## 2.7.3 (2026-08-02)
 
 ### Corrections
 - **Suppression de projet : les fichiers stockés étaient oubliés.** `/delete-project` annonçait "aucun espace de stockage" pour absolument tous les projets, à cause d'un accès Cloudflare qui échouait en silence. Les espaces de stockage survivaient donc à la suppression, et continuaient d'être facturés. Ils sont désormais retrouvés dans les deux juridictions (mondiale et européenne), avec leur contenu annoncé ("543 fichiers, 84 Mo") avant que vous validiez.
@@ -1157,7 +1230,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - **Une vérification qui échoue ne se lit plus comme "rien à supprimer"** : coffre verrouillé, accès expiré, le problème est annoncé clairement avant que vous validiez la suppression.
 - **Migration vers le stockage européen simplifiée** (`/add-storage`) : procédure deux fois plus courte, sans copie aller-retour inutile. Deux pièges documentés au passage : la clé d'accès est à régénérer, et l'adresse publique des fichiers change.
 
-## v2.7.2 (2 août 2026)
+## 2.7.2 (2026-08-02)
 
 ### Améliorations
 - **Paiements Stripe** : la version d'API n'est plus figée dans le plugin, elle est lue dans le SDK au moment de l'installation. Les projets créés avec `/add-stripe` compilent de nouveau, quelle que soit la date à laquelle vous les créez.
@@ -1170,12 +1243,12 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Les types du SDK Anthropic sont pris sur sa surface publique et non plus sur un chemin interne : les agents générés ne cassent plus quand le paquet réorganise ses fichiers.
 
-## v2.7.1 (1er août 2026)
+## 2.7.1 (2026-08-01)
 
 ### Corrections
 - **Fenêtre de saisie des clés** : en français, le message de confirmation affiché une fois la clé enregistrée pouvait se lire comme une consigne à exécuter vous-même plutôt que comme une confirmation que c'était fait. Les phrases concernées ont été reformulées, à la fin de l'enregistrement comme à l'ouverture du coffre-fort.
 
-## v2.7.0 (1er août 2026)
+## 2.7.0 (2026-08-01)
 
 ### Nouveautés
 - **Vos clés d'accès ne passent plus par la conversation** : dès qu'une clé ou un mot de passe est nécessaire, une petite fenêtre s'ouvre sur votre ordinateur pour la saisie. La valeur part ensuite soit dans votre coffre-fort, soit dans les réglages de votre projet. Plus rien n'est écrit dans le fil de discussion, qui lui reste consultable longtemps après.
@@ -1189,7 +1262,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Nouvelle brique interne de collecte des secrets, qui remplace la précédente, et correction de chemins de modèles dans l'ajout de comptes utilisateurs.
 
-## v2.6.4 (31 juillet 2026)
+## 2.6.4 (2026-07-31)
 
 ### Améliorations
 - **Claude te parle dans ta langue dès la première question** : jusqu'ici, lancer une commande seule (par exemple `/bootstrap`, sans rien écrire d'autre) faisait démarrer Claude en anglais, faute d'indice sur ta langue. Il se base désormais sur l'ensemble de la conversation et, à défaut, sur la langue de ton ordinateur. Le changement porte sur toutes les commandes du plugin.
@@ -1201,12 +1274,12 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Consigne de langue harmonisée sur les 82 commandes du plugin, y compris les commandes internes appelées par les autres.
 
-## v2.6.3 (30 juillet 2026)
+## 2.6.3 (2026-07-30)
 
 ### Améliorations
 - **Documentation de `/save-config`** : la commande de sauvegarde de ta configuration a désormais sa fiche complète, en français et en anglais, avec ce qu'elle copie exactement, ce qu'elle ne copie jamais, et la marche à suivre le jour où tu dois tout remonter sur une machine neuve. Elle est rangée dans la catégorie Outils.
 
-## v2.6.2 (30 juillet 2026)
+## 2.6.2 (2026-07-30)
 
 ### Nouveautés
 - **Sauvegarde de ta configuration** : la nouvelle commande `/save-config` met à l'abri tout ce que Claude sait de toi et de tes projets (tes règles, tes skills, sa mémoire, tes plugins) dans un dépôt GitHub privé qui t'appartient. Elle archive aussi ton historique de conversations et l'état de ta barre de gauche dans ton cloud (Dropbox, OneDrive, iCloud, Google Drive, Nextcloud). Tes clés n'en font jamais partie : elles restent dans ton coffre. Au passage, elle te propose de programmer cette sauvegarde tous les jours, pour ne plus jamais y penser.
@@ -1217,7 +1290,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Le fichier de réglages est sauvegardé avec les valeurs de son bloc `env` masquées : c'est l'endroit où une clé API atterrit par accident, et le dépôt de sauvegarde part sur GitHub.
 
-## v2.6.1 (30 juillet 2026)
+## 2.6.1 (2026-07-30)
 
 ### Corrections
 - **Cartes** : les cartes ajoutées avec `/add-map` ne s'affichaient plus et faisaient planter la page avec un message d'erreur. En cause, une nouvelle version de MapLibre (la brique qui dessine les cartes) publiée le 22 juillet, devenue incompatible avec la couche React utilisée par le plugin. L'installation s'appuie désormais sur la dernière version stable compatible. Un projet déjà touché se répare en relançant `/add-map`. Le piège est documenté pour qu'il ne revienne pas.
@@ -1225,7 +1298,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Améliorations
 - **Création de projet** : `/bootstrap` ne décide plus tout seul de créer un dossier `DEV` à la racine du disque. Il regarde d'abord où vous rangez déjà vos projets, y compris sur le Bureau ou dans OneDrive, et vous demande confirmation quand plusieurs emplacements sont possibles. Fini le projet créé dans un dossier introuvable.
 
-## v2.6.0 (25 juillet 2026)
+## 2.6.0 (2026-07-25)
 
 ### Nouveautés
 - **Vérification de déploiement** : Claude peut désormais attendre proprement qu'une mise en ligne Vercel se termine, et te dire si elle est prête, en échec ou trop longue. Avant, l'attente mourait au bout de deux minutes et il fallait aller vérifier à la main.
@@ -1239,7 +1312,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - Connexion Vercel mutualisée entre les outils internes, avec repli automatique quand le jeton d'accès a expiré.
 - Dépendances du modèle d'agent mises à jour.
 
-## v2.5.5 (23 juillet 2026)
+## 2.5.5 (2026-07-23)
 
 ### Nouveautés
 - **`/add-routine`** : confier une mission récurrente à votre propre Claude (un brief chaque matin, une analyse le vendredi, une veille qui vous alerte). Aucun code, aucune infrastructure : la routine tourne sur votre compte Claude, au rythme que vous choisissez.
@@ -1249,7 +1322,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 - **`/add-automation`** oriente maintenant vers ces deux nouvelles portes : une mission récurrente pour vous part en routine Claude, une chaîne déclenchée par un événement part en workflow, et les traitements lourds ou continus restent sur un vrai worker (Cloudflare ou Render).
 - **`/save-project`** : les sauvegardes récupèrent enfin le contenu de votre stockage de fichiers dans tous les cas (lecture directe avec les clés de votre projet, sans dépendre d'un outil en ligne de commande), et le téléchargement est nettement plus rapide. La sauvegarde de la base de données fonctionne à nouveau avec les versions récentes du pilote Neon. Surtout, une sauvegarde qui se retrouverait vide s'annonce désormais comme une erreur au lieu de passer pour un succès.
 
-## v2.5.4 (16 juillet 2026)
+## 2.5.4 (2026-07-16)
 
 ### Améliorations
 - **Le coffre-fort fait autorité sur les réglages de ton ordinateur** : si une ancienne clé d'accès traînait encore dans les réglages de ta machine (comme en posaient les versions d'avant le coffre-fort), elle pouvait passer devant le coffre sans rien dire. Résultat possible : Hypervibe installait les tâches de fond sur le mauvais compte Cloudflare, ou branchait les sauvegardes sur la mauvaise base de données, sans afficher la moindre erreur. Le coffre est désormais consulté en premier, et une vieille clé restée en place est ignorée, puis signalée pour que tu puisses la retirer.
@@ -1258,7 +1331,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Une clé lue plusieurs fois au cours d'une même commande n'est plus redemandée au coffre à chaque fois : elle est gardée en mémoire le temps de la commande. Les opérations qui en consultent plusieurs (sauvegardes, alertes de quota) s'en trouvent accélérées.
 
-## v2.5.3 (16 juillet 2026)
+## 2.5.3 (2026-07-16)
 
 ### Améliorations
 - **Suppression de projet (`/delete-project`)** : la confirmation finale, où l'on retape le nom du projet, échouait et bloquait la skill. Elle se fait désormais par une simple réponse dans le chat. La double vérification avant toute suppression reste inchangée.
@@ -1267,7 +1340,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Nettoyage de la documentation interne de la mise en place de l'email : elle décrivait encore une ligne de commande Resend abandonnée depuis, alors que la clé est lue dans le coffre-fort et que tout passe par l'API. Aucun changement de comportement.
 
-## v2.5.2 (5 juillet 2026)
+## 2.5.2 (2026-07-05)
 
 ### Nouveautés
 - **Garde-fou anti-collision de noms** : avant de créer un projet, Hypervibe vérifie que le nom choisi ne se confond pas avec un projet déjà présent sur tes comptes (Neon, Vercel, dossiers voisins, horloge partagée des tâches de fond). Si un nom risque de rendre une suppression future ambiguë (par exemple créer « bistro » alors que « bistro-chic » existe déjà), il te prévient et propose des variantes sûres. Objectif : qu’un `/delete-project` n’emporte jamais le mauvais projet.
@@ -1279,7 +1352,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Fonction de correspondance de noms mutualisée entre les skills, ajustements internes de l’enregistrement des tâches planifiées.
 
-## v2.5.1 (5 juillet 2026)
+## 2.5.1 (2026-07-05)
 
 ### Nouveautés
 - **Commande `/migrate-workers`** : si vous venez d'une version antérieure à la 2.5, tapez `/migrate-workers` après la mise à jour et Claude regroupe automatiquement vos anciens mécanismes de fond (sauvegardes, alertes de quota, tâches planifiées) dans la nouvelle horloge partagée unifiée. Il vérifie que tout fonctionne par un vrai test avant de retirer quoi que ce soit, et ne supprime rien sans votre accord. Sans effet si vous n'avez rien à migrer.
@@ -1287,7 +1360,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Améliorations
 - **/start** vous signale désormais s'il détecte d'anciens mécanismes de fond encore en place, et vous invite à lancer `/migrate-workers`.
 
-## v2.5.0 (5 juillet 2026)
+## 2.5.0 (2026-07-05)
 
 ### Nouveautés
 - **Routines Claude** : les missions récurrentes personnelles (« briefe-moi chaque matin », « analyse ma semaine le vendredi ») peuvent désormais être confiées directement à votre Claude, sans aucune infrastructure. `/add-automation` et `/add-agent` proposent automatiquement cette voie légère quand elle convient.
@@ -1303,7 +1376,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Nouveau module interne partagé (worker unifié testé de bout en bout, 51 tests), nettoyage de cinq anciens scripts.
 
-## v2.4.2 (4 juillet 2026)
+## 2.4.2 (2026-07-04)
 
 ### Améliorations
 - **Sites multilingues mieux référencés** : la commande `/add-i18n` génère désormais un balisage SEO correct page par page. Chaque page obtient sa propre URL canonique et ses variantes de langue (hreflang), au lieu d'un balisage global hérité du gabarit qui faisait pointer toutes les pages vers l'accueil (les moteurs voyaient alors chaque page comme un doublon de la page d'accueil). Un nouvel utilitaire `localeAlternates()` pose ces balises directement dans chaque page.
@@ -1311,7 +1384,7 @@ Une version de correction, centrée sur la base de données : plus sûre, plus d
 ### Coulisses
 - Refonte du script d'installation i18n pour appliquer ce nouveau modèle de balisage par page.
 
-## v2.4.1 (2 juillet 2026)
+## 2.4.1 (2026-07-02)
 
 ### Améliorations
 - **Audit de sécurité (/security)** : la checklist couvre quatre nouvelles familles de failles, parmi les plus fréquentes dans les apps construites vite : l'accès aux données d'un autre utilisateur en changeant un identifiant dans la requête (IDOR), les webhooks non authentifiés (un faux "paiement reçu" Stripe devient impossible), le CSRF sur les routes personnalisées, et le SSRF (empêcher votre serveur d'appeler des adresses internes via une URL fournie par un utilisateur). L'audit vérifie aussi que la version de Next.js n'est pas touchée par une faille critique connue.

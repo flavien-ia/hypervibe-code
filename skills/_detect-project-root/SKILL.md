@@ -3,7 +3,7 @@ name: _detect-project-root
 description: Internal helper to detect the basic structure of the current project (project name, monorepo vs single app, web directory path, Next.js detection). Returns a minimal set of 4 variables that most add-* skills need at the very beginning of their execution. Idempotent and fast. Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Detect Project Root - Internal helper
@@ -24,12 +24,12 @@ A 4-variable snapshot:
 
 | Variable | Possible values | Used by |
 |---|---|---|
-| `PROJECT_NAME` | `my-app`, `hypervibe`, etc. | Everything: R2 bucket names, workers, monorepo packages, `render.yaml`, etc. |
-| `WEB_DIR` | `.` (single app) or `apps/web` (monorepo) | add-db, add-cron, add-auth, _create-*-worker |
-| `IS_MONOREPO` | `yes` / `no` | add-automation, add-db, _create-cloudflare-worker, _create-render-worker |
+| `PROJECT_NAME` | `my-app`, `hypervibe`, etc. | Everything: storage bucket names, workers, monorepo packages, etc. |
+| `WEB_DIR` | `.` (single app) or `apps/web` (monorepo) | add-db, add-cron, add-auth |
+| `IS_MONOREPO` | `yes` / `no` | add-automation, add-db |
 | `IS_NEXTJS` | `yes` / `no` | All add-* skills (to refuse if the project is not Next.js) |
 
-**This is intentionally minimal.** Specific checks like `HAS_DB`, `HAS_AUTH`, `HAS_RESEND` remain inline in the skills that need them - they are contextual and shouldn't pollute every skill's context.
+**This is intentionally minimal.** Specific checks like `HAS_DB`, `HAS_AUTH`, `HOST_LINKED` remain inline in the skills that need them - they are contextual and shouldn't pollute every skill's context.
 
 ---
 
@@ -118,7 +118,6 @@ These checks remain inline in the skills that need them, because they are contex
 
 - `HAS_REAL_DB` - **mandatory robust check** (used by `add-auth`, `add-backup-db`, and any skill that needs a real cloud DB): (1) `DATABASE_URL` present in `.env`, AND (2) its value does not point to local and is not a placeholder - reject if the value matches `@localhost:` / `@127\.0\.0\.1:` / `placeholder` / `//postgres:postgres@` / `YOUR_DB` (bootstrapped T3 projects ship a default like `postgresql://postgres:password@localhost:5432/test` that passes Zod validation but is not wired up), AND (3) a `drizzle.config.ts`/`.js` exists (root, `apps/web/`, or `packages/db/`). NEVER rely on `grep DATABASE_URL .env` alone - guaranteed false positives.
 - `HAS_AUTH` - check `src/server/auth.ts` → only used by `add-google-auth`, `add-github-auth`
-- `HAS_RESEND` / `HAS_BREVO` - check API key presence → only used by `add-domain`
-- `VERCEL_LINKED` - check `.vercel/project.json` → only used by `_setup-github-deploy`, `add-domain`, `_push-env-vars`
+- `HOST_LINKED` - a site recorded in the project's manifest or linked in its folder: `node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" host` (no network) or `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" find` (checked at the host) → only used by `add-domain`, `_push-env-vars`
 
 Do not try to add these to `_detect-project-root`. The helper stays minimal.

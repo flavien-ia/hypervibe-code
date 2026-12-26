@@ -13,6 +13,7 @@
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { missingScript } from "./plugin-check.mjs";
 import { spawnSync } from "node:child_process";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -43,8 +44,8 @@ if (locales.length === 0) {
 }
 
 const updateScript = join(__dirname, "update-privacy-policy.mjs");
-if (!existsSync(updateScript)) {
-  console.error("[privacy-policy-i18n-posthook] update-privacy-policy.mjs missing");
+if (missingScript(updateScript)) {
+  console.error(`[privacy-policy-i18n-posthook] ${missingScript(updateScript)}`);
   process.exit(1);
 }
 

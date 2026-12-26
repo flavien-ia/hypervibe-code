@@ -26,7 +26,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 //       "https://api.maptiler.com/maps/streets/style.json?key=<KEY>"
 //   • Stadia Maps (200K loads/mois free en dev, signup) :
 //       "https://tiles.stadiamaps.com/styles/osm_bright.json"
-//   • Self-host PMTiles sur Cloudflare R2 (~$3/mois) :
+//   • Self-host PMTiles sur le stockage de fichiers du projet (quelques euros par mois) :
 //       voir docs/self-host-tiles.md
 // ───────────────────────────────────────────────────────────────────────────
 const TILE_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";

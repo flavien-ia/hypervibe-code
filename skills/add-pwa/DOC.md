@@ -10,9 +10,9 @@ Turns your site into an installable app (PWA) on phone and computer, without goi
 
 ## How it works
 
-1. **Check**: if the PWA is already in place, Hypervibe offers a menu (regenerate the icons, change the name or colors, reinstall pieces).
+1. **Check**: if the PWA is already in place, Hypervibe Code offers a menu (regenerate the icons, change the name or colors, reinstall pieces).
 
-2. **Project detection**: Hypervibe checks that it is a Next.js project and that the favicon (`icon.svg`, created by `/bootstrap`) is present, because the app icons derive from it.
+2. **Project detection**: Hypervibe checks that it is a Next.js project and whether the favicon (`icon.svg`, created by `/bootstrap`) is present, because the app icons derive from it. When it is missing, Hypervibe asks for a square logo, or draws one from the project's initials and colors.
 
 3. **Serwist installation**: the library that handles the "service worker" (the invisible component that makes the app installable and gives it an offline cache).
 

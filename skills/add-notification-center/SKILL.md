@@ -2,7 +2,7 @@
 name: add-notification-center
 description: "Adds an in-app notification center to a Next.js app: a bell in the navigation bar, with a badge showing the number of unread notifications, a dropdown panel that lists the notifications, and read/unread state. Creates the `notification` table, the `notifyUser` server helper, the tRPC router, and the bell component. Independent of /add-push-notification (no required order): if push is present, the `notifyUser` helper also sends a system notification. Depends on /add-db and /add-auth (users mode)."
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Notification Center: in-app bell (badge + list)
@@ -16,6 +16,11 @@ You add an **in-app notification center**: a bell with a badge showing the numbe
 - Show progress as a short natural-language checklist (in-progress and done states).
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0: Re-run? (idempotence)
 
@@ -78,7 +83,7 @@ Templates/scripts path: `${CLAUDE_SKILL_DIR}/../../templates/notif-center/`.
 1. Copy `templates/notif-center/notification-bell.tsx` to `<WEB_DIR>/src/components/`. Adapt the colors (the badge is `bg-red-500` by default; tokens `border-border`/`bg-background`/`text-muted-foreground` to adjust to the palette if needed).
 2. Mount `<NotificationBell />` in the **header / navigation bar** of the logged-in areas. Locate the header component (`src/components/layout/header.tsx`, `navbar.tsx`, or similar) and place it near the user actions (avatar, menu). If the placement is not obvious, ask the user where they want the bell.
 
-**Freshness model (do not "improve" it by shortening the interval)**: the badge updates through three channels — (a) real time, via the service-worker broadcast `hv:new-notification` that the bell listens to (fires when `/add-push-notification` is installed; a no-op otherwise), (b) `refetchOnWindowFocus` when the user comes back to the tab, (c) a 5-minute polling **safety net**. Never set `refetchInterval` below 300_000: a shorter poll keeps the Neon database awake around the clock for every active tab (it only autosuspends after 5 min without a query), which burns the free plan's 100 monthly compute hours. If the user asks for a snappier badge, the answer is installing `/add-push-notification`, not shortening the poll.
+**Freshness model (do not "improve" it by shortening the interval)**: the badge updates through three channels: (a) real time, via the service-worker broadcast `hv:new-notification` that the bell listens to (fires when `/add-push-notification` is installed; a no-op otherwise), (b) `refetchOnWindowFocus` when the user comes back to the tab, (c) a 5-minute polling **safety net**. Never set `refetchInterval` below 300_000: a shorter poll keeps the database awake around the clock for every active tab (it only goes to sleep after a while without a query: `limits.idleAfterSeconds` in `db.mjs limits`), which burns the free plan's monthly compute hours (`limits.perDatabase.computeHours`). If the user asks for a snappier badge, the answer is installing `/add-push-notification`, not shortening the poll.
 
 ---
 

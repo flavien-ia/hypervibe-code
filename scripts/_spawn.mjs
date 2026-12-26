@@ -14,8 +14,8 @@
 //
 //   runNode(script, args)   one of the plugin's own scripts, through the
 //                           running Node binary. Never a shell, anywhere.
-//   runCli(cmd, args)       a CLI installed on the machine (vercel, pnpm,
-//                           wrangler, gh). On Windows those are .cmd shims,
+//   runCli(cmd, args)       a CLI installed on the machine (the host's, pnpm,
+//                           the forge's, a module's). On Windows those are .cmd shims,
 //                           which need a shell to start; the command line is
 //                           assembled HERE, every argument quoted, and given
 //                           to the shell as ONE string. Elsewhere: no shell.

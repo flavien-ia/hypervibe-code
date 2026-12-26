@@ -3,7 +3,7 @@ name: _generate-secret
 description: Internal helper to generate a cryptographically secure random secret (API key, JWT secret, webhook secret, CRON_SECRET, etc.). Delegates to the bundled scripts/generate-secret.mjs. Shell-safe by default. Invoked by skills that need a fresh secret (add-auth AUTH_SECRET, add-cron CRON_SECRET, webhook secrets). Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Generate Secret - Internal helper
@@ -38,7 +38,7 @@ Output: the secret on stdout, no trailing newline. Capture it with `SECRET=$(nod
 
 - `CRON_SECRET` → `node ...generate-secret.mjs` (hex, 32 bytes = 64 hex chars)
 - `AUTH_SECRET` (NextAuth) → `node ...generate-secret.mjs --format base64url`
-- Random admin password for production → `admin-password.mjs rotate` (see `_hash-password`): it generates it, writes it in a file of the user's downloads folder and pushes only its hash, so the password never appears in the conversation
+- The admin's password for production → never generated: its owner chooses it in the masked window (`admin-password.mjs choose`, see `_hash-password`), and only its hash reaches the project
 
 ## Rules
 

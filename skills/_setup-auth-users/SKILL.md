@@ -3,7 +3,7 @@ name: _setup-auth-users
 description: Internal helper - sets up NextAuth in user-credentials mode (DB-backed email+password auth with signup, signin, account page with delete, and optional forgot/reset password if email is configured). Invoked by add-auth when the user chose the "system for users" option. Also offers OAuth add-ons (Google, GitHub) after the baseline is in place. Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Setup Auth - User-credentials mode
@@ -32,34 +32,36 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/setup-auth-users.mjs" \
   --web-dir "<WEB_DIR>"
 ```
 
-The script runs 15 sub-steps: preflight (refuses if `auth.ts` exists), email detection (via `_check-deps email`), install `next-auth@beta` + `@auth/drizzle-adapter`, AUTH_SECRET generation, schema patch (imports `text/integer/primaryKey/index` + `AdapterAccount` type, append 4 NextAuth tables + optional `password_reset_tokens` if email), drizzle-kit push, write `password.ts`, write `auth.ts` (marker `// hypervibe:auth-modes users`, `Session.user.id` non-nullable via module augmentation), creation of `rate-limit.ts` + `rateLimitedProcedure` if missing (standalone case), adding `protectedProcedure` to `trpc.ts` if missing, write tRPC router (variant chosen based on `emailOk` × provider: `auth-router.ts` / `auth-router-with-reset-resend.ts` / `auth-router-with-reset-brevo.ts`), register `authRouter` in `root.ts`, write the API route (NextAuth's own handlers; the limit on sign-in attempts lives in `authorize()` of `auth.ts`, 5 per address in 15 minutes, and a refusal reaches the form as `code: "too_many_attempts"`), write pages (signin/signup/dashboard/account + forgot-password/reset-password if email), push AUTH_SECRET.
+The script runs 16 sub-steps: preflight (refuses if `auth.ts` exists), email detection (via `_check-deps email`), install `next-auth@beta` + `@auth/drizzle-adapter`, AUTH_SECRET generation, schema patch (imports `text/integer/primaryKey/index` + `AdapterAccount` type, append 4 NextAuth tables + optional `password_reset_tokens` if email), drizzle-kit push, write `password.ts`, write `auth.ts` (marker `// hypervibe:auth-modes users`, `Session.user.id` non-nullable via module augmentation), creation of `rate-limit.ts` + `rateLimitedProcedure` if missing (standalone case), adding `protectedProcedure` to `trpc.ts` if missing, write tRPC router (`auth-router.ts` without email; with email, the reset router the sender's module ships, asked to the email facade by role), register `authRouter` in `root.ts`, write the API route (NextAuth's own handlers; the limit on sign-in attempts lives in `authorize()` of `auth.ts`, 5 per address in 15 minutes, and a refusal reaches the form as `code: "too_many_attempts"`), write pages (signin/signup/dashboard/account + forgot-password/reset-password if email; on a multilingual site, under `src/app/[locale]/`, translated, with their texts added to `messages/`), push AUTH_SECRET.
 
 ### During execution
 
 The script prints live:
 - `▸ <step>` then `✅ <result>` / `⚠️ <warning>` (notably if `rate-limit.ts` is created in standalone)
-- At the end, a structured **handoff banner** (15/15 sub-steps expected)
+- At the end, a structured **handoff banner** (16/16 sub-steps expected)
 - On the last line on success, a parseable JSON object:
   ```json
-  {"success":true,"authMode":"users","emailReset":bool,"emailProvider":"resend|brevo|none","envVars":["AUTH_SECRET"]}
+  {"success":true,"authMode":"users","emailReset":bool,"emailProvider":"<the sender>|none","signInAddress":"not-needed","envVars":["AUTH_SECRET"]}
   ```
 
 ### On success
 
-Capture `emailReset` and `emailProvider` from the JSON for the summary. Move on to Step 2.
+The script's last sub-step gives the sign-in the site's address where the site's host does not tell it by itself (`AUTH_URL` at the host, for production only, with the address read at the host: `scripts/_auth-url.mjs`; nothing is written on a host that does, the default stack among them), and `signInAddress` says how it went. Without it, the sign-in library answers an error 500 to every sign-in and every sign-up in production. `not-needed`: nothing to give. `written` or `present`: the next deployment reads it. `no-address`: the site was never put online; where the harness's own command puts it online (`publish.mjs`), the address is given by itself before the next publication; where a push deploys, run `node "${CLAUDE_SKILL_DIR}/../../scripts/_auth-url.mjs" --write --project-dir "<WEB_DIR>"` after the first deployment, then deploy again. `unknown-host` or `failed`: the warning above gives the gesture. Never write `AUTH_URL` in `.env`, and never set `AUTH_TRUST_HOST` nor `trustHost`. **Once the sign-in is online, read that it answers** before saying anyone can sign in: `node "${CLAUDE_SKILL_DIR}/../../scripts/_auth-url.mjs" --check --project-dir "<WEB_DIR>"` (the script that put the site online already did where its answer carries `signIn`); `ok: false` gives the gesture in `next`.
+
+Capture `emailReset` and `emailProvider` from the JSON for the summary. With `emailReset: true`, the reset email of `src/server/api/routers/auth.ts` (its subject and two bodies, marked in the file) is written in French: when the project's pages are in another language, translate those three strings into it, the link variables left as they are. Move on to Step 2.
 
 ### On failure
 
 1. Read the error just above the handoff banner.
 2. Identify the failed step (`❌ Failed at: <step>`). Open `setup-auth-users.mjs` and look at the matching function.
 3. Diagnose:
-   - `preflight` failed → `auth.ts` exists (re-config) → go back to the Step 0 menu of `add-auth`. Or a collision on a UI file / `password.ts` (delete manually if you want).
+   - `preflight` failed → `auth.ts` exists (re-config) → go back to the Step 0 menu of `add-auth`. Or a collision on `password.ts` or on a page (one that already answers the address, under `src/app/` or `src/app/[locale]/`, a route group included; the message names it): show it to the user, never delete it yourself without their word. `detectEmail` failed the same way: a forgot-password or reset-password page already exists, and nothing was installed.
    - `installDeps` failed → pnpm/network error → manual retry: `cd <WEB_DIR> && pnpm add next-auth@beta @auth/drizzle-adapter`.
    - `patchSchema` failed → T3 reorganized the schema or `createTable` not found → fix manually and rerun.
    - `pushSchema` failed with **"Schema patched on disk but NOT pushed"** → the drift check found data in the live database that `schema.ts` does not declare (the list is printed just above). Show it to the user in plain words; the usual fix is to declare those columns in `schema.ts`, otherwise get an explicit go to drop them. Then `cd <WEB_DIR> && npx drizzle-kit push` (never `--force`).
-   - `pushSchema` failed otherwise → DATABASE_URL placeholder or Neon down → fix `.env`, run `node "${CLAUDE_SKILL_DIR}/../../scripts/neon/schema-drift.mjs"` from `<WEB_DIR>`, then `cd <WEB_DIR> && npx drizzle-kit push` by hand (`--force` only if the check said exit 0).
+   - `pushSchema` failed otherwise → DATABASE_URL placeholder or the database down → fix `.env`, run `node "${CLAUDE_SKILL_DIR}/../../scripts/db/schema-drift.mjs"` from `<WEB_DIR>`, then `cd <WEB_DIR> && npx drizzle-kit push` by hand (`--force` only if the check said exit 0).
    - `writeAuthRouter` / `writeAuthTs` / other `write*` failed → filesystem permission (rare).
-   - `pushEnvVars` failed → all the code is in place, only AUTH_SECRET didn't land → rerun manually with the value visible in the logs.
+   - `pushEnvVars` failed → all the code is in place, only AUTH_SECRET didn't land → run the command the script gives: it reads AUTH_SECRET in `.env` and pushes it without ever showing it (`grep '^AUTH_SECRET=' .env | node <push-env-vars.mjs> --target=all --stdin`). Never look for the value in a log, never display it.
 4. Continue manually.
 
 ---
@@ -98,12 +100,13 @@ Invoke `_update-claude-md` with:
     Pages: `/signin`, `/signup`, `/dashboard` (post-signin landing), `/account` (account deletion, the current password asked and checked on the server).
     {{IF_EMAIL_OK}}Forgot password pages: `/forgot-password` + `/reset-password` (scrypt-hashed tokens in table `password_reset_token`, 1h expiry, single use).{{/IF_EMAIL_OK}}
 
-    tRPC `auth` router: `signup`, `deleteAccount`{{IF_EMAIL_OK}}, `requestPasswordReset`, `resetPassword`{{/IF_EMAIL_OK}}. All rate-limited by IP.
+    tRPC `auth` router: `signup`, `deleteAccount`{{IF_EMAIL_OK}}, `requestPasswordReset`, `resetPassword`{{/IF_EMAIL_OK}}. All rate-limited by the visitor's address, read where the project's host gives it (`src/lib/client-ip.ts`); the sign-in and the reset request are also counted per account.
 
-    To add a user directly (troubleshooting): the user types the password in the masked window, never in the conversation (`node "<plugin>/scripts/vault/launch.mjs" collect-env --keys "NEW_USER_PASSWORD:secret" --project-dir <app folder> --file .env.user-password`), its hash is `node "<plugin>/scripts/env-value.mjs" --project-dir <app folder> --file .env.user-password NEW_USER_PASSWORD | node "<plugin>/scripts/hash-password.mjs"` (output = `salt:hash`), then delete `.env.user-password` and `INSERT INTO <prefix>_user (id, email, password_hash, name) VALUES (gen_random_uuid()::text, '<email>', '<salt:hash>', '<name>')`.
+    To add a user directly (troubleshooting): the user types the password in the masked window, never in the conversation (`node "<plugin>/scripts/vault/launch.mjs" collect-env --keys "NEW_USER_PASSWORD:secret" --project-dir <app folder> --file .env.user-password`), its hash is `node "<plugin>/scripts/env-value.mjs" --project-dir <app folder> --file .env.user-password NEW_USER_PASSWORD | node "<plugin>/scripts/hash-password.mjs"` (output = `salt:hash`), then delete `.env.user-password` and `INSERT INTO <prefix>_user (id, email, password_hash, name) VALUES (gen_random_uuid()::text, lower('<email>'), '<salt:hash>', '<name>')`.
     ```
 - `env-vars`:
   - `- \`AUTH_SECRET\` - NextAuth session secret`
+  - only when `signInAddress` is `written` or `present`: `- \`AUTH_URL\` - the site's address, for the sign-in: at the host only, for production only, never in .env. Without it every sign-in online answers an error 500. /add-domain keeps it in step with the site's address; \`node "<path>/scripts/_auth-url.mjs" --check --project-dir <app folder>\` reads whether the sign-in answers online`
 
 (Substitute `{{IF_EMAIL_OK}}...{{/IF_EMAIL_OK}}` based on `emailReset` from the Step 1 JSON - if `false`, remove the segments between the markers; if `true`, keep the content without the markers.)
 

@@ -1,5 +1,9 @@
 {
-  "comment": "Lookup table pour détecter des services tiers (hors stack Hypervibe standard) connectés à un projet. Le matching se fait par regex sur le NOM de la variable d'env (pas la valeur). Lors d'un /delete-project, ces services sont flaggés et l'utilisateur doit nettoyer manuellement (URL fournie). Maintenir cette liste à jour quand un nouveau service tiers commun apparaît.",
+  "comment": "Lookup table pour détecter des services tiers (hors stack Hypervibe standard) connectés à un projet. Le matching se fait par regex sur le NOM de la variable d'env (pas la valeur). Lors d'un /delete-project, ces services sont flaggés et l'utilisateur doit nettoyer manuellement (URL fournie). Maintenir cette liste à jour quand un nouveau service tiers commun apparaît. Les clés des forges ne s'écrivent pas dans cette liste : chaque module de forge déclare les noms de sa clé et la page où on la révoque (meta.secret), et forgeKey n'en donne que les mots, {forge} tenant lieu du nom de la forge.",
+  "forgeKey": {
+    "label": "Clé de {forge} (jeton d'accès personnel)",
+    "instructions": "Ouvre la page indiquée : la liste de tes clés {forge}. Si une clé est dédiée à ce projet (son nom contient celui du projet), révoque-la. Si elle sert aussi à d'autres projets, n'y touche pas."
+  },
   "services": [
     {
       "pattern": "^OPENAI_",
@@ -98,13 +102,6 @@
       "label": "Printify (print-on-demand)",
       "actionUrl": "https://printify.com/app/api",
       "instructions": "Va sur printify.com → API. Vérifie les apps connectées à ce projet."
-    },
-    {
-      "pattern": "^GITHUB_TOKEN$|^GITHUB_PAT$",
-      "service": "GitHub PAT",
-      "label": "GitHub Personal Access Token (PAT)",
-      "actionUrl": "https://github.com/settings/tokens",
-      "instructions": "Va sur github.com → Settings → Developer settings → Personal access tokens. Si un PAT est dédié à ce projet (nom contient le projet), révoque-le."
     }
   ]
 }

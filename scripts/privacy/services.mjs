@@ -13,6 +13,14 @@
 // - LOCAL_VARS / LOCAL_VAR_PATTERNS: the project's own settings, which point at no third party.
 // - NOT_PROCESSORS: hosts a project reaches without handing them anyone's personal data.
 //
+// Since the stack was split into modules (lot 8, step 7c), the database, the file storage, the site's host and
+// the email sender (lot 8, step 7c) are not here: their modules name them (scripts/db,
+// scripts/storage, scripts/host, scripts/email), and
+// rgpd-audit.mjs asks them. The host's
+// own products a project may add (web analytics, performance measurement) are its module's too
+// (meta.annexes, their signs and their entry). The providers that sit behind a
+// seam are named as little as the audit needs: the ratchet of the seam counts every mention.
+//
 // A registry entry added for one project (update-privacy-policy.mjs --entry) carries its own
 // signs in `detect`, in the same shape as SERVICES: the next audit recognises it.
 
@@ -22,15 +30,8 @@
 // account id shared with the provider's other products). They are explained once it is detected.
 /** @type {Array<{ key: string, label: string, always?: string, all?: Signs[], alsoEnv?: string[] } & Signs>} */
 export const SERVICES = [
-  { key: "vercel", label: "Vercel (hosting)", always: "The project is hosted on Vercel (the plugin's default host)", envPrefixes: ["VERCEL_"], hosts: ["vercel.app"] },
-  {
-    key: "neon",
-    label: "Neon (database)",
-    all: [{ deps: ["drizzle-orm"] }, { deps: ["@neondatabase/serverless", "postgres"] }],
-    hosts: ["neon.tech"],
-  },
   { key: "google-oauth", label: "Google sign-in", code: ["GoogleProvider", "next-auth/providers/google"], env: ["AUTH_GOOGLE_ID", "AUTH_GOOGLE_SECRET"] },
-  { key: "github-oauth", label: "GitHub sign-in", code: ["GitHubProvider", "next-auth/providers/github"], env: ["AUTH_GITHUB_ID", "AUTH_GITHUB_SECRET"] },
+  { key: "github-oauth", label: "GitHub sign-in", code: ["GitHubProvider", "next-auth/providers/github"], envPrefixes: ["AUTH_GITHUB_"] },
   {
     key: "stripe",
     label: "Stripe (payments)",
@@ -39,17 +40,6 @@ export const SERVICES = [
     envPrefixes: ["STRIPE_", "NEXT_PUBLIC_STRIPE_"],
     hosts: ["stripe.com"],
   },
-  { key: "resend", label: "Resend (email)", deps: ["resend"], envPrefixes: ["RESEND_"], hosts: ["resend.com"] },
-  { key: "brevo", label: "Brevo (email)", deps: ["@getbrevo/brevo", "@sendinblue/client"], envPrefixes: ["BREVO_"], hosts: ["brevo.com", "sendinblue.com"] },
-  {
-    key: "cloudflare-r2",
-    label: "Cloudflare R2 (file storage)",
-    all: [{ deps: ["@aws-sdk/client-s3"] }, { envPrefixes: ["R2_"] }],
-    alsoEnv: ["CLOUDFLARE_ACCOUNT_ID"],
-    hosts: ["r2.cloudflarestorage.com"],
-  },
-  { key: "vercel-analytics", label: "Vercel Web Analytics", deps: ["@vercel/analytics"], code: ["@vercel/analytics"] },
-  { key: "vercel-speed-insights", label: "Vercel Speed Insights", deps: ["@vercel/speed-insights"], code: ["@vercel/speed-insights"] },
   {
     key: "google-analytics",
     label: "Google Analytics",
@@ -61,7 +51,6 @@ export const SERVICES = [
   { key: "anthropic", label: "Anthropic (AI models)", deps: ["@anthropic-ai/sdk"], code: ["@anthropic-ai/sdk"], env: ["ANTHROPIC_API_KEY"], hosts: ["anthropic.com"] },
   { key: "openfreemap", label: "OpenFreeMap (map tiles)", deps: ["maplibre-gl"], code: ["maplibre-gl"], hosts: ["openfreemap.org"] },
   { key: "web-push", label: "Browser push services", deps: ["web-push"], code: ["web-push"], envPrefixes: ["VAPID_", "NEXT_PUBLIC_VAPID_"] },
-  { key: "render", label: "Render (background services)", files: ["render.yaml"], envPrefixes: ["RENDER_"] },
   {
     key: "sentry",
     label: "Sentry (error monitoring)",
@@ -75,7 +64,6 @@ export const SERVICES = [
     key: "upstash",
     label: "Upstash (Redis)",
     depPrefixes: ["@upstash/"],
-    deps: ["@vercel/kv"],
     envPrefixes: ["UPSTASH_", "KV_REST_API_"],
     env: ["KV_URL"],
     hosts: ["upstash.io"],
@@ -114,10 +102,6 @@ export const SDKS = {
     contentful: "Contentful",
     auth0: "Auth0",
     "react-google-recaptcha": "Google reCAPTCHA",
-    "@marsidev/react-turnstile": "Cloudflare Turnstile",
-    "@vercel/blob": "Vercel Blob (file storage)",
-    "@vercel/postgres": "Vercel Postgres",
-    "@vercel/edge-config": "Vercel Edge Config",
     "@react-google-maps/api": "Google Maps",
     "@notionhq/client": "Notion",
     "@calcom/embed-react": "Cal.com",
@@ -125,7 +109,6 @@ export const SDKS = {
   prefixes: {
     "@ai-sdk/": "an AI model provider (the package name says which)",
     "@langchain/": "LangChain (and the providers it calls)",
-    "@supabase/": "Supabase",
     "@firebase/": "Google Firebase",
     "@google-cloud/": "Google Cloud",
     "@googlemaps/": "Google Maps",
@@ -180,7 +163,9 @@ export const LOCAL_VARS = new Set([
   "NODE_ENV",
   "PORT",
 ]);
-export const LOCAL_VAR_PATTERNS = [/^ADMIN_/, /_HASH(_[A-Z]+)?$/, /^NEXT_PUBLIC_(SITE|APP|BASE)_/];
+// The file storage settings (S3_*) are the storage module's, like DATABASE_URL is the database's;
+// rgpd-audit.mjs asks the module for the older names.
+export const LOCAL_VAR_PATTERNS = [/^ADMIN_/, /_HASH(_[A-Z]+)?$/, /^NEXT_PUBLIC_(SITE|APP|BASE)_/, /^S3_/];
 
 /** A variable name that looks like the key, secret or address of a remote service. */
 export const SERVICE_VAR = /(_API_KEY|_KEY|_TOKEN|_SECRET|_DSN|_URL|_URI|_ENDPOINT|_HOST|_CLIENT_ID|_APP_ID|_PROJECT_ID|_ACCOUNT_ID|_WEBHOOK[A-Z_]*)$/;
@@ -278,7 +263,7 @@ export const notProcessor = (host) => NOT_PROCESSORS.find((n) => hostMatches(hos
 
 // With its scheme, or protocol-relative (`"//cdn.example/a.js"`, the classic form of a tag
 // pasted from a provider's documentation) right after a quote or a parenthesis, which a
-// comment's `// ` never is (outside review, 3.3.0).
+// comment's `// ` never is (3.3.0).
 const URL_IN_CODE = /(?:https?:|(?<=["'`(]))\/\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)/gi;
 
 /** The text of a source file without its comments (a `//` after a colon, a quote or a parenthesis

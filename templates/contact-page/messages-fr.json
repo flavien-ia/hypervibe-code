@@ -12,6 +12,7 @@
       "emailInvalid": "Email invalide",
       "messageRequired": "Message requis",
       "rateLimit": "Trop de tentatives, réessaie dans quelques minutes.",
+      "humanCheck": "La vérification anti-robot n’a pas abouti, réessaie.",
       "generic": "Une erreur est survenue, réessaie dans un instant."
     }
   }

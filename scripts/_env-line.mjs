@@ -6,7 +6,7 @@
 // comment). Then through dotenv-expand, whatever the quotes: a `$` followed by a name or a brace
 // is replaced by that variable's value (`pa$$w0rd` is read `pa$`, `x$y` is read `x`), and only
 // `\$` keeps a dollar, read back `$` (measured with @next/env 15.5.26 and 16.3.4 on 10/10/2026,
-// outside review, 3.4.8). The harness's tools honour that on both sides:
+// 3.4.8). The harness's tools honour that on both sides:
 //   - reading: a line piped from a .env (`grep '^KEY=' .env | node push-env-vars.mjs --stdin`)
 //     carries the value the site reads, never the raw text after `=`: KEY="abc" is abc, and
 //     KEY=abc # note is abc. Until 3.4.5 the quotes reached the hosting with the value;
@@ -65,13 +65,21 @@ export function dotenvLine(key, value) {
   throw new Error(`${key}: this value cannot be written on a .env line so that the site reads it back unchanged (it mixes every kind of quote, or a line break with a double quote).`);
 }
 
+/** The site's own addresses, the names rgpd-audit.mjs reads as the project's own. A machine keeps
+ *  its development address in them: a pull from the hosting (pull-env-vars.mjs --write-to-local)
+ *  never merges the site's online address into .env.local, which Next reads before .env, or every
+ *  trial on this machine (its links, its sign-in and payment returns) would come back to the site
+ *  online (decision 3 of the final review for a person, decision 23 for an organisation's
+ *  collaborator). */
+export const SITE_ADDRESSES = Object.freeze(["NEXT_PUBLIC_APP_URL", "NEXT_PUBLIC_SITE_URL", "NEXT_PUBLIC_BASE_URL", "AUTH_URL", "NEXTAUTH_URL"]);
+
 // ─── Launched as a script, or imported ────────────────────────────────────────
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

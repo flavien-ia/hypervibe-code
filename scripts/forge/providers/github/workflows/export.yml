@@ -1,0 +1,41 @@
+name: Database export
+
+# Exports the project's database on a schedule (its data, in the format of /save-project) with a key
+# that can only read it, into the place the project keeps its exports, and keeps the latest ones.
+# When a run fails, the forge tells of it by itself.
+#
+# Written and updated by the harness (its database facade: export-setup). The script is the
+# harness's own ({{SCRIPTS}}/{{SCRIPT}}), and imports only what the repository carries next to it.
+# The schedule is in UTC unless a timezone is named under it.
+#
+# Repository secrets it reads (set by the harness, never by hand in this file):
+{{SECRETS}}
+
+on:
+  schedule:
+    - cron: "{{SCHEDULE}}"
+{{TIMEZONE}}  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One export at a time; an export never cancels the one before.
+concurrency:
+  group: db-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Nothing is installed: the forge's machines carry Node, and the script asks for nothing else.
+      - uses: actions/checkout@v5
+        with:
+          # The run's key is not left in the copy: nothing here pushes.
+          persist-credentials: false
+
+      - name: Export the database
+        env:
+{{ENV}}
+        run: node {{SCRIPTS}}/{{SCRIPT}}

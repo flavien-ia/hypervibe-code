@@ -11,13 +11,13 @@ Connects your site to **Google Search Console** and reads the real Google data: 
 
 ## How it works
 
-1. **Domain check**: Hypervibe looks at your site's production domain. If it's still on `*.vercel.app`, it recommends `/add-domain` first (GSC accepts Vercel URLs but their value is limited, no DNS control, no real brand).
+1. **Domain check**: Hypervibe Code looks at your site's production domain. If it's still on `*.vercel.app`, it recommends `/add-domain` first (GSC accepts Vercel URLs but their value is limited, no DNS control, no real brand).
 
 2. **Checking (or installing) the GSC connector**: the first time, Hypervibe walks you through connecting Google Search Console to Claude Code. It's a one-time setup per machine (about 10 min), fully guided click by click: you create a "service account" in Google Cloud (a type of technical account designed for this), you add it as an owner of your Search Console, and that's it. Once this setup is in place, Hypervibe can add properties, verify DNS, submit sitemaps, and more, without you having to go back into Search Console yourself.
 
 3. **Declaring the GSC property**: if your site is not yet declared in GSC, Hypervibe guides you to add a **domain property** (the most complete version, which covers all sub-URLs):
-  - You retrieve a TXT record to add to your Cloudflare DNS
-  - Hypervibe can do it for you via the Cloudflare token (`/start`)
+  - Google gives a TXT record to add where your domain's DNS is served
+  - Hypervibe sets it for you when that is at the zone host (Cloudflare by default, connected by `/start-hypervibe-code`) or at a registrar it can drive, otherwise it gives it to you to add; it never has you wait for a record that could not be written
   - Google verifies the property within a few minutes
 
 4. **Sitemap submission**: Hypervibe automatically submits your site's sitemap to GSC.

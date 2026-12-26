@@ -7,7 +7,7 @@
 //   - Linux:   append the same to ~/.bashrc
 //
 // `pnpm setup` is idempotent - re-running is a no-op if PNPM_HOME and PATH are
-// already configured. If a CLI like `resend` was installed via `pnpm add -g`
+// already configured. If a CLI was installed via `pnpm add -g`
 // but is "command not found" in a fresh shell, this script fixes the underlying
 // PATH config (one-time fix per machine).
 //

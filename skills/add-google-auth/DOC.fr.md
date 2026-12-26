@@ -9,7 +9,7 @@ Active la **connexion via Google** sur votre app. Vos utilisateurs peuvent s'ide
 
 ## Comment ça se passe
 
-1. **Vérification** : Hypervibe vérifie que NextAuth en mode utilisateurs est déjà en place. Si non, elle vous redirige vers `/add-auth`, pas de panique, vous reviendrez ici après.
+1. **Vérification** : Hypervibe Code vérifie que NextAuth en mode utilisateurs est déjà en place. Si non, elle vous redirige vers `/add-auth`, pas de panique, vous reviendrez ici après.
 
 2. **Création d'un projet Google Cloud** : Hypervibe vous guide pas-à-pas dans la console Google Cloud (console.cloud.google.com). Vous créez un nouveau projet (ou en sélectionnez un existant). C'est rapide.
 

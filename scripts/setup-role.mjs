@@ -5,7 +5,7 @@
 //   - Postgres enum `user_role` with the requested role names
 //   - `roles user_role[]` column on the existing `users` table (default = signup default)
 //   - src/lib/roles.ts (constants + helpers: hasRole, getRoles)
-//   - auth.ts patched to expose `roles` in JWT + session callbacks
+//   - auth.ts patched to read `roles` again at every read of the session (_role-auth.mjs)
 //   - signup procedure patched to assign the default role to new accounts
 //   - tRPC adminUsers router for the user management page
 //   - /admin/(protected)/users/page.tsx admin page (single + multi-role mode)
@@ -39,9 +39,12 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from "node
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { render } from "./_render.mjs";
-import { ensureAdminMiddleware, ensureRequireAdmin } from "./admin-gate.mjs";
+import { BARRIER_REASONS, ensureAdminMiddleware, ensureRequireAdmin } from "./admin-gate.mjs";
 import { ensureToolsInPath } from "./_ensure-tools-path.mjs";
-import { checkBeforeForcePush } from "./neon/schema-drift.mjs";
+import { adminDir, pagesBase } from "./_app-pages.mjs";
+import { exposeRoles } from "./_role-auth.mjs";
+import { pnpmEnv } from "./_pnpm-store.mjs";
+import { checkBeforeForcePush } from "./db/schema-drift.mjs";
 
 ensureToolsInPath();
 
@@ -153,7 +156,7 @@ process.on("uncaughtException", (e) => {
 function run(cmd, cwd, opts = {}) {
   const cmdStr = Array.isArray(cmd) ? cmd.join(" ") : cmd;
   const res = spawnSync(cmdStr, {
-    cwd, stdio: opts.capture ? "pipe" : "inherit", shell: true, encoding: "utf8",
+    cwd, stdio: opts.capture ? "pipe" : "inherit", shell: true, encoding: "utf8", env: pnpmEnv(cmdStr, cwd),
   });
   if (res.status !== 0 && !opts.allowFail) {
     if (opts.capture) {
@@ -317,7 +320,7 @@ async function patchSchema() {
 async function pushSchema() {
   log("Pushing schema with drizzle-kit");
   // Roles land on a users table that holds real accounts: say what the push
-  // would destroy before letting --force through (scripts/neon/schema-drift.mjs).
+  // would destroy before letting --force through (scripts/db/schema-drift.mjs).
   const drift = await checkBeforeForcePush({ dir: WEB_DIR });
   if (drift.status !== "safe") console.log(drift.text);
   if (drift.block) {
@@ -337,29 +340,30 @@ async function pushSchema() {
 // ─── Step 4: backfill existing users ──────────────────────────────────
 async function backfillRoles() {
   log(`Backfilling existing users with role "${BACKFILL_ROLE}"`);
-  // The schema default already handles new rows. For existing rows that may have
-  // an empty/null roles array, force them to the backfill role.
-  // We do it via a tiny inline Node script using the project's `db` export so we
-  // don't have to re-implement the DATABASE_URL resolution.
+  // The push has just given every existing row the default role (the column is NOT NULL with a
+  // default): the accounts to move to another role are those that hold exactly that one. The
+  // table is the project's own object, prefix included, and the connection is the project's.
+  const wanted = BACKFILL_ROLE === DEFAULT_ROLE ? "" : ` OR "roles" = ARRAY['${DEFAULT_ROLE}']::user_role[]`;
+  const where = `"roles" IS NULL OR cardinality("roles") = 0${wanted}`;
   const script = `
 import { sql } from "drizzle-orm";
 import { db } from "~/server/db";
-const out = await db.execute(sql\`
-  UPDATE "user" SET roles = ARRAY['${BACKFILL_ROLE}']::user_role[]
-  WHERE roles IS NULL OR cardinality(roles) = 0
-\`);
-console.log(JSON.stringify({ rowsAffected: out.rowsAffected ?? out.rowCount ?? null }));
+import { users } from "~/server/db/schema";
+const out = await db.update(users).set({ roles: sql\`ARRAY['${BACKFILL_ROLE}']::user_role[]\` }).where(sql\`${where}\`);
+console.log(JSON.stringify({ rowsAffected: out.rowsAffected ?? out.rowCount ?? out.count ?? null }));
+process.exit(0);
 `.trim();
   const tmpFile = join(WEB_DIR, ".hypervibe-backfill-roles.mts");
   writeFileSync(tmpFile, script);
   try {
-    const res = capture(`npx tsx "${tmpFile}"`, WEB_DIR);
+    // The project's connection reads its variables in .env, which tsx does not load by itself.
+    const envFile = existsSync(join(WEB_DIR, ".env")) ? "--env-file=.env " : "";
+    const res = capture(`npx tsx ${envFile}"${tmpFile}"`, WEB_DIR);
     if (res.status !== 0) {
       warn(
-        "Backfill UPDATE failed via tsx. New signups will use the default, " +
-          "but pre-existing users may have an empty roles array. " +
-          "You can rerun the UPDATE manually:\n" +
-          `   UPDATE "user" SET roles = ARRAY['${BACKFILL_ROLE}']::user_role[] WHERE roles IS NULL OR cardinality(roles) = 0;`,
+        `Backfill UPDATE failed via tsx: the accounts that existed before have the role "${DEFAULT_ROLE}" (the column's default), not "${BACKFILL_ROLE}". ` +
+          "Rerun it from a throwaway tsx script in the web folder (npx tsx --env-file=.env), on the project's own `users` table object:\n" +
+          `   await db.update(users).set({ roles: ["${BACKFILL_ROLE}"] }).where(sql\`${where}\`);`,
       );
     } else {
       ok(`Backfill done (${(res.stdout || "").trim()})`);
@@ -395,59 +399,18 @@ function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 async function patchAuthTs() {
   log("Patching src/server/auth.ts (expose roles in JWT + session)");
   const authPath = join(WEB_DIR, "src/server/auth.ts");
-  let auth = readFileSync(authPath, "utf8");
-
-  // 1. Update the Session module augmentation to include roles
-  if (/roles:\s*string\[\]/.test(auth)) {
-    warn("auth.ts already exposes roles in the Session type : skipping module augmentation patch.");
-  } else {
-    auth = auth.replace(
-      /interface Session extends DefaultSession\s*\{\s*user:\s*\{([^}]*)\}/,
-      (match, userBody) => {
-        const trimmed = userBody.trimEnd();
-        const sep = trimmed.endsWith(";") || trimmed.endsWith(",") ? "\n      " : ";\n      ";
-        return `interface Session extends DefaultSession {\n    user: {${trimmed}${sep}roles: string[];\n    }`;
-      },
+  // Read again at every read of the session, never kept from the sign-in (_role-auth.mjs).
+  const { text, missing } = exposeRoles(readFileSync(authPath, "utf8"));
+  if (missing.length) {
+    warn(
+      `The roles could not be wired into src/server/auth.ts, which was left as it is: not recognised: ${missing.join("; ")}. ` +
+        "Until it is done by hand, session.user.roles does not exist and hasRole() answers false. In the jwt callback, after the account is read and checked, " +
+        "set token.roles from the account read at that moment (never only at sign-in); in the session callback, copy it to session.user.roles; add `roles: string[]` to the Session type.",
     );
+    return;
   }
-
-  // 2. Include roles in the authorize() return (find the users-mode path)
-  // The users-mode authorize returns an object with id/email/name/image : we add roles.
-  if (/return\s*\{\s*id:\s*user\.id,/.test(auth) && !/roles:\s*user\.roles/.test(auth)) {
-    auth = auth.replace(
-      /return\s*\{\s*id:\s*user\.id,([\s\S]*?)\};/,
-      (match, body) => {
-        if (/roles:\s*user\.roles/.test(body)) return match;
-        const trimmedBody = body.trimEnd();
-        return `return {\n          id: user.id,${trimmedBody}\n          roles: user.roles ?? [],\n        };`;
-      },
-    );
-  }
-
-  // 3. jwt callback: persist roles
-  if (!/token\.roles\s*=/.test(auth)) {
-    auth = auth.replace(
-      /jwt\(\{\s*token,\s*user\s*\}\)\s*\{([\s\S]*?)return token;\s*\}/,
-      (match, body) => {
-        if (/token\.roles\s*=/.test(body)) return match;
-        return `jwt({ token, user }) {${body.trimEnd()}\n      if (user) token.roles = (user as { roles?: string[] }).roles ?? [];\n      return token;\n    }`;
-      },
-    );
-  }
-
-  // 4. session callback: expose roles to session.user
-  if (!/session\.user\.roles\s*=/.test(auth)) {
-    auth = auth.replace(
-      /session\(\{\s*session,\s*token\s*\}\)\s*\{([\s\S]*?)return session;\s*\}/,
-      (match, body) => {
-        if (/session\.user\.roles\s*=/.test(body)) return match;
-        return `session({ session, token }) {${body.trimEnd()}\n      if (session.user) session.user.roles = (token.roles as string[]) ?? [];\n      return session;\n    }`;
-      },
-    );
-  }
-
-  writeFileSync(authPath, auth);
-  ok("auth.ts patched (Session.user.roles + JWT + session callbacks)");
+  writeFileSync(authPath, text);
+  ok("auth.ts patched (Session.user.roles, read again at every read of the session)");
 }
 
 // ─── Step 7: patch signup router to assign default role ───────────────
@@ -525,44 +488,37 @@ async function registerAdminRouter() {
 }
 
 // ─── Step 10: write admin page ────────────────────────────────────────
+/** The protected pages of the admin space: beside its sign-in page, else the folder that exists. */
+function protectedDir() {
+  const dirs = [adminDir(WEB_DIR), `${pagesBase(WEB_DIR)}/admin`].map((d) => `${d}/(protected)`);
+  return dirs.find((d) => existsSync(join(WEB_DIR, d))) ?? dirs[0];
+}
+
 async function writeAdminPage() {
   if (!CREATE_ADMIN_PAGE) {
     ok("Admin page skipped");
     return;
   }
-  log("Writing src/app/admin/(protected)/users/page.tsx");
-  // Detect the right path: with i18n, app is under [locale]
-  const candidates = [
-    "src/app/admin/(protected)/users/page.tsx",
-    "src/app/[locale]/admin/(protected)/users/page.tsx",
-  ];
-  let chosenDest = null;
-  for (const rel of candidates) {
-    const adminDir = join(WEB_DIR, rel.replace(/\/users\/page\.tsx$/, ""));
-    if (existsSync(adminDir)) {
-      chosenDest = join(WEB_DIR, rel);
-      break;
-    }
-  }
-  if (!chosenDest) {
-    // Default to no-locale path, create the parent dir
-    chosenDest = join(WEB_DIR, candidates[0]);
-    warn(
-      "Could not find an existing admin/(protected)/ directory. Creating the page at " +
-        candidates[0] + ". If your project uses i18n, move it under [locale]/ manually.",
-    );
+  // Beside the admin's sign-in page; without one, where the site's pages live: under
+  // src/app/[locale]/ on a multilingual site (_app-pages.mjs).
+  const rel = `${protectedDir()}/users/page.tsx`;
+  log(`Writing ${rel}`);
+  const chosenDest = join(WEB_DIR, rel);
+  if (!existsSync(dirname(dirname(chosenDest)))) {
+    warn(`Could not find an existing admin/(protected)/ directory. Creating the page at ${rel}.`);
   }
   mkdirSync(dirname(chosenDest), { recursive: true });
   // A server page that calls requireAdmin() on its first line, and the interactive table beside it
   // (3.4.17): the layout's check alone let the page's content leave in the body of its redirect.
   writeFileSync(chosenDest, render("role/pages/users-page.tsx", {}));
   writeFileSync(join(dirname(chosenDest), "users-table.tsx"), render("role/pages/users-table.tsx", {}));
-  ok(`Admin page written: ${chosenDest.replace(WEB_DIR + "/", "")} (+ users-table.tsx)`);
+  ok(`Admin page written: ${rel} (+ users-table.tsx)`);
   // The helper the page imports, for a project whose admin space predates it; and the first barrier
   // in front of the admin space, never written over a middleware the project already has.
   if (ensureRequireAdmin(WEB_DIR) === "written") ok("src/server/require-admin.ts written (the check every admin page calls first)");
   const gate = ensureAdminMiddleware(WEB_DIR);
   if (gate.status === "written") ok(`Middleware written: ${gate.file}`);
+  else if (gate.status === "skipped") warn(`No middleware written (${gate.reason}): ${BARRIER_REASONS[gate.reason]}. The page stays protected by requireAdmin().`);
   else if (gate.status === "existing") {
     warn(
       `The project already has a middleware (${gate.file}): left as it is, without the admin gate. ` +
@@ -584,8 +540,8 @@ async function patchAdminSidebar() {
     "src/components/admin/sidebar.tsx",
     "src/components/admin/admin-sidebar.tsx",
     "src/components/admin/menu.tsx",
-    "src/app/admin/(protected)/_sidebar.tsx",
-    "src/app/admin/(protected)/sidebar.tsx",
+    `${protectedDir()}/_sidebar.tsx`,
+    `${protectedDir()}/sidebar.tsx`,
   ];
   let found = null;
   for (const rel of candidates) {

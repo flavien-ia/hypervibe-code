@@ -8,7 +8,7 @@
 // terminal), it's a child of `launchd` and inherits an EMPTY shell environment.
 // Bash subshells spawned by Claude Code (via `spawnSync`, `bash -c`, etc.)
 // inherit that empty env - they NEVER source `~/.zshrc` because they are
-// non-login non-interactive shells. Result: env vars set by `/start` (which
+// non-login non-interactive shells. Result: env vars set by `/start-hypervibe-code` (which
 // writes `export X=...` to `~/.zshrc`) are invisible to our scripts even
 // after the user "restarts Claude Code".
 //
@@ -42,39 +42,33 @@
 // MODULE USAGE
 // ------------
 //   import { readUserEnv } from "./_read-user-env.mjs";
-//   const value = readUserEnv("NEON_API_KEY"); // string | null
+//   const value = readUserEnv("SOME_VARIABLE"); // string | null
 
 import { execSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 
-// Migrated global keys now live in the Bitwarden vault. Map the legacy env-var name
+// Migrated global keys now live in the vault. Map the legacy env-var name
 // to its vault item/field so EVERY existing readUserEnv("X") call becomes vault-aware
 // without touching each caller.
 //
 // For these names THE VAULT WINS over the environment. Before the env→vault migration,
-// /start persisted them as User-scope env vars (`setx` on Windows, `export` in ~/.zshrc).
+// /start-hypervibe-code persisted them as User-scope env vars (`setx` on Windows, `export` in ~/.zshrc).
 // A leftover one belongs to the user's OLD personal account, so letting it shadow the
 // vault silently provisions the WRONG account: the shared worker lands on a personal
-// Cloudflare, backups point at a personal Neon, and nothing errors out. Callers such as
-// shared-worker/ensure.mjs and shared-worker/register.mjs read these through
-// readUserEnv() without attempting the vault themselves, so this ordering is the only
-// thing standing between them and the wrong account.
+// Cloudflare, backups point at a personal database account, and nothing errors out. A caller
+// that reads these through readUserEnv() does not attempt the vault itself (wrangler-env-init.mjs), so this ordering is the only thing standing between it and
+// the wrong account.
 const VAULT_MAP = {
   CLOUDFLARE_API_TOKEN: ["CLOUDFLARE", "api_token"],
   CF_API_TOKEN: ["CLOUDFLARE", "api_token"],
-  NEON_API_KEY: ["NEON", "api_key"],
-  RESEND_API_KEY: ["RESEND", "api_key"],
-  BREVO_API_KEY: ["BREVO", "api_key"],
-  HOSTINGER_API_TOKEN: ["HOSTINGER", "api_token"],
 };
 
-// Per-process memo. Reading the vault costs a spawn (node → bw), and now that it comes
+// Per-process memo. Reading the vault costs a spawn (node → the vault's CLI), and now that it comes
 // FIRST for mapped names, a run that reads several of them would pay it every time
-// (shared-worker/register.mjs alone reads CLOUDFLARE_API_TOKEN twice, plus NEON_API_KEY
-// and BREVO_API_KEY). A key cannot change mid-process, so caching the answer - null
-// included - is safe and keeps the reordering free.
+// (one script may read the same name twice, and several of them). A key cannot change mid-process,
+// so caching the answer - null included - is safe and keeps the reordering free.
 const vaultMemo = new Map();
 // Set when the vault answered "locked/expired" rather than "absent": it HAS the value,
 // we just cannot read it right now. That distinction decides whether falling back to the
@@ -88,7 +82,7 @@ function tryVault(item, field) {
 
   let value = null;
   try {
-    // vault.mjs is sync (spawnSync bw) and exits non-zero if locked/absent → caught here.
+    // vault.mjs is sync (it spawns the vault's CLI) and exits non-zero if locked/absent → caught here.
     const url = new URL("./vault/vault.mjs", import.meta.url);
     const out = execSync(
       `node "${fileURLToPathSafe(url)}" get ${item} ${field}`,
@@ -214,7 +208,7 @@ function readFromShellRc(varName, os) {
       // Match: `export VAR=value`, `export VAR="value"`, `export VAR='value'`
       // - `^\s*` allows leading whitespace
       // - We grab the LAST occurrence (in case the user set the var multiple
-      //   times by re-running /start), since shells use last-wins semantics
+      //   times by re-running /start-hypervibe-code), since shells use last-wins semantics
       const re = new RegExp(
         `^\\s*export\\s+${escapeRe(varName)}\\s*=\\s*(.+?)\\s*$`,
         "gm",
@@ -248,9 +242,9 @@ function stripQuotes(s) {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

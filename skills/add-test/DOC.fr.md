@@ -13,11 +13,11 @@ Donne à votre projet des **tests automatisés** et un **cahier de recette** lis
 
 ## Comment ça se passe
 
-1. **Vérification** : si le projet a déjà ses tests et son cahier, Hypervibe vous propose un menu (compléter la recette après une nouvelle fonctionnalité, la lancer, réinstaller le garde-fou).
+1. **Vérification** : si le projet a déjà ses tests et son cahier, Hypervibe Code vous propose un menu (compléter la recette après une nouvelle fonctionnalité, la lancer, réinstaller le garde-fou).
 
 2. **Installation de vitest**, le lanceur de tests : rapide (quelques secondes, pas de navigateur), et configuré pour que les modules du serveur se chargent sans vraie base ni vraies clés.
 
-3. **Inventaire** : Hypervibe liste chaque fonctionnalité du serveur (chaque procédure tRPC) et chaque page de votre application, et relit votre cahier des charges (`cahier-des-charges.md`, si vous avez choisi le cahier des charges complet dans `/bootstrap`) pour les règles métier.
+3. **Inventaire** : Hypervibe liste chaque fonctionnalité du serveur (chaque procédure tRPC) et chaque page de votre application, et relit votre cahier des charges (`cahier-des-charges.md`, si `/spec` l'a écrit) pour les règles métier.
 
 4. **Le cahier de recette** (`docs/recette.md`) : une ligne par fonctionnalité. Ce qu'elle fait, comment on la vérifie, le résultat attendu, si c'est un test ou une personne qui vérifie, et son statut. Écrit en mots métier, pas en code. Les pages ont un scénario qu'un humain peut suivre dans un navigateur.
 
@@ -25,7 +25,7 @@ Donne à votre projet des **tests automatisés** et un **cahier de recette** lis
 
 6. **Vert, puis complet** : les tests passent, et le contrôle confirme que chaque procédure a son test et chaque page sa ligne.
 
-7. **Le garde-fou** : un hook lance les tests et le contrôle **avant chaque publication** depuis votre ordinateur, et une action GitHub fait la même chose pour tout le monde, à chaque push. Une publication refusée dit exactement ce qui manque.
+7. **Le garde-fou** : un hook lance les tests et le contrôle **avant chaque publication** depuis votre ordinateur, et un automatisme du dépôt fait la même chose pour tout le monde, à chaque push. Une publication refusée dit exactement ce qui manque.
 
 8. **La règle dans `CLAUDE.md`** : désormais, ajouter une fonctionnalité, c'est ajouter sa ligne et son test. Claude Code relit cette règle à chaque session et le fait de lui-même.
 
@@ -36,13 +36,13 @@ Donne à votre projet des **tests automatisés** et un **cahier de recette** lis
 - `vitest.config.ts` et les commandes `pnpm test` / `pnpm recette`
 - `scripts/check-recette.mjs` : le contrôle (versionné, il tourne sur chaque machine et en intégration continue)
 - `.hooks/pre-push` : le garde-fou avant publication (versionné aussi, pour que chaque collaborateur l'ait ; il ne s'exécute que dans un clone qui l'a activé, ce que cette commande fait pour le vôtre, parce qu'un clone n'exécute jamais de lui-même les hooks qu'il transporte)
-- `.github/workflows/tests.yml` : le même garde-fou sur GitHub, visible de tous
+- l'automatisme du même garde-fou dans le dépôt, là où la forge du projet garde ses automatismes (par exemple `.github/workflows/tests.yml` chez GitHub, la forge par défaut, `.gitlab/ci/tests.yml` chez GitLab, ou `.forgejo/workflows/tests.yml` chez Forgejo), visible de tous
 - Deux lignes dans `CLAUDE.md` qui rendent la règle permanente
 
 ## Prérequis
 
 - Le projet doit être en Next.js (typiquement initialisé par `/bootstrap`)
-- `/start` fait sur la machine (il installe les hooks git globaux sur lesquels le garde-fou s'appuie) ; sinon le garde-fou est installé pour ce dépôt seulement
+- `/start-hypervibe-code` fait sur la machine (il installe les hooks git globaux sur lesquels le garde-fou s'appuie) ; sinon le garde-fou est installé pour ce dépôt seulement
 
 ## Conseils
 

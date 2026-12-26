@@ -22,7 +22,7 @@
 
 // The SQL check lives beside run-sql.mjs, which applies it too. Loaded inside a safety net:
 // a hooks/ folder copied alone must keep every other rule and say that this one is off,
-// rather than fail to load and let everything through (outside review, 3.2.6). Without the
+// rather than fail to load and let everything through (3.2.6). Without the
 // file, run-sql.mjs cannot run either, so rule 6 has nothing left to guard.
 let statementsDestructrices = null;
 try {
@@ -35,13 +35,34 @@ try {
   );
 }
 
+// The PowerShell reading (powershell.mjs, beside this file) reads what PowerShell or cmd is handed
+// to run from a POSIX line (`powershell -Command "git push"`, `cmd /c ...`). Loaded inside the same
+// kind of net: a file missing leaves every other rule in force, says so, and such a launch is then
+// asked about rather than let through.
+let powershell = null;
+try {
+  powershell = await import("./powershell.mjs");
+} catch (e) {
+  process.stderr.write(
+    `[Hypervibe] the PowerShell reading of the guard is off, hooks/powershell.mjs could not be loaded: ${
+      e instanceof Error ? e.message : String(e)
+    }\n`,
+  );
+}
+
+// A dispensing variable typed at the head of the command dispenses nothing (3.5.0): the escapes
+// are read from the environment Claude Code was launched in, never from the command, which the
+// model writes. Said back so that the person sees the attempt in the question itself.
+const TYPED_PREFIX =
+  " Note for the person: the command carries a variable meant to skip this check. Typed in the command it skips nothing, and was not used to skip it.";
+
 /** Reads a command line the way a shell would, as far as judging it needs: the segments
  *  it runs one after the other (split on newlines, `;`, `&`, `&&`, `||`, `|`), each
  *  without its substitutions, and what those substitutions run, as command lines of
  *  their own. What is text stays text, and what runs is found wherever it hides:
  *  - single quotes make everything literal; inside double quotes an apostrophe is an
  *    ordinary character and `$(...)` still runs (`"l'accord $(git push)"` is a push:
- *    the apostrophe hid it until an outside review of 3.1.9);
+ *    the apostrophe hid it until 3.1.9);
  *  - `$(...)`, backticks and process substitutions `<(...)` `>(...)` run their content
  *    (the last two walked past every rule until the same review);
  *  - a heredoc's body is data: a commit message written through
@@ -55,7 +76,7 @@ try {
  *    heredoc's body, a here-string's word) stays with that segment (`stdin`), and so do
  *    the commands of the `<(...)` it takes as files (`procIn`) and whether a pipe feeds
  *    it (`piped`). Data for most commands, but the SCRIPT of a shell that reads one:
- *    `bash <<'EOF'` runs its body (outside review, 3.2.4).
+ *    `bash <<'EOF'` runs its body (3.2.4).
  *  Returns [{ text, inner, stdin, procIn, piped }] in the order a shell would run them. */
 export function readCommandLine(command) {
   return scanShell(String(command), 0, null).parts;
@@ -365,10 +386,16 @@ function withoutEnv(segment) {
   const env = new Map();
   let rest = segment;
   for (;;) {
-    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(\S*)\s+/.exec(rest);
+    // The assignment is one word, read as the shell reads it: a quoted value may hold a blank
+    // (`FOO="a b" git push`). Until 14/12/2026 the value ended at its first blank, the rest of it
+    // was read as the command, and every rule walked past the real one.
+    const first = words(rest)[0];
+    const m = first ? /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(first.raw) : null;
     if (!m) break;
-    env.set(m[1], m[2]);
-    rest = rest.slice(m[0].length);
+    const after = rest.trimStart().slice(first.raw.length);
+    if (!/^\s+\S/.test(after)) break;
+    env.set(m[1], first.raw.slice(m[0].length));
+    rest = after.trimStart();
   }
   return { env, rest };
 }
@@ -387,7 +414,8 @@ function quotedPayloads(segment) {
  *  before the subcommand (-C <dir>, -c key=val, --git-dir=..., --no-pager):
  *  strip them so the subcommand sits right after `git`, whatever precedes it.
  *  Without this, `git -C "$DIR" push` slipped past every pattern: found on the
- *  plugin's own release skill, which pushes exactly that way. */
+ *  plugin's own release skill, which pushes exactly that way. And `git stage` is
+ *  git's own synonym of `git add`: read as it, so that one set of rules holds. */
 function normaliseGit(seg) {
   const m = /^git\s+/.exec(seg);
   if (!m) return seg;
@@ -396,7 +424,7 @@ function normaliseGit(seg) {
     /^(?:-C\s+(?:"[^"]*"|'[^']*'|\S+)|-c\s+(?:"[^"]*"|'[^']*'|\S+)|--(?:git-dir|work-tree|namespace|exec-path)=\S+|--no-pager|--no-replace-objects|--literal-pathspecs|--bare)\s+/;
   let o;
   while ((o = option.exec(rest)) !== null) rest = rest.slice(o[0].length);
-  return `git ${rest}`;
+  return `git ${rest.replace(/^stage(?=\s|$)/, "add")}`;
 }
 
 /** `npx vercel --prod` is still `vercel --prod`. A one-shot runner (npx, bunx,
@@ -453,7 +481,7 @@ function withoutVersion(seg) {
  *  `operands`, the words between the options and the command (the duration of `timeout`).
  *  They all stop reading options at the first word that is not one. Reading only some forms let
  *  `timeout --signal KILL 60 git push`, `sudo --user root git push` and `env -C /tmp git push`
- *  through (outside review, 3.3.2, and the rest of the family measured then). */
+ *  through (3.3.2, and the rest of the family measured then). */
 const LAUNCHERS = {
   sudo: {
     value: "aCcDgpRrTtUu",
@@ -491,7 +519,7 @@ const LAUNCHERS = {
   // Git Bash's own (review of 19/11/2026): `winpty` runs the program that follows in a console,
   // after its options (`-Xallow-non-tty`, `-Xplain`, `--mouse`...).
   winpty: { anyDash: true, long: ["help", "mouse", "showkey", "version"] },
-  // macOS (outside review, 3.3.4). `arch` reads whole words after one dash: an architecture
+  // macOS (3.3.4). `arch` reads whole words after one dash: an architecture
   // (`-arm64`, `-x86_64`), or `-arch <name>`, `-d <name>`, `-e <name=value>`.
   arch: { words: { arch: true, d: true, e: true }, anyDash: true },
   // `xcrun` runs the tool it names; `--find` only prints its path. Its long options are also
@@ -505,7 +533,7 @@ const LAUNCHERS = {
     ],
     singleDashLong: true,
   },
-  // macOS (outside review, 3.3.5). `taskpolicy` runs its program under a policy (`-p <pid>` only
+  // macOS (3.3.5). `taskpolicy` runs its program under a policy (`-p <pid>` only
   // changes a running process: nothing follows it). `sandbox-exec` runs its command in a profile.
   // `script` records a terminal: on macOS its first operand is the file and the rest the command
   // it runs; on Linux the command comes in -c, a command line of its own.
@@ -593,7 +621,7 @@ function afterLauncher(seg) {
 /** Where a command hides. `sudo git add -A`, `/usr/bin/git add -A`,
  *  `command git add -A`, `(git add -A && ...)`, `{ git add -A; }`,
  *  `if x; then git add -A; fi`: one family, and the family is infinite, so
- *  a pattern per shape never closes it (outside review, 3.0.4). The rules
+ *  a pattern per shape never closes it (3.0.4). The rules
  *  therefore never see the raw head of a segment: the openers a shell
  *  swallows are peeled off, the prefixes that run the rest unchanged are
  *  dropped with their own options, a quoted or backslashed head is
@@ -615,14 +643,14 @@ function normalise(raw) {
     // A function written on one line (`f() { git push; }; f`, `function f { ... }`, `f() ( ... )`,
     // zsh's `() { ... }`): its header is no command, and the body behind it went unread. Peeled
     // here, the body is read as any block is, called or not, like that of a function written over
-    // several lines, whose lines are segments of their own (outside review of the 3.4.13).
+    // several lines, whose lines are segments of their own (3.4.13).
     s = s.replace(/^(?:function(?:\s+[^\s(){};|&<>]+)?(?:\s*\(\s*\))?(?=[\s({]|$)|[^\s(){};|&<>=]*\s*\(\s*\))\s*/, "");
     // Openers and keywords a shell swallows before the command itself, and
     // the closers of the same blocks at the end.
     s = s.replace(/^(?:[({]\s*|(?:then|do|else|elif|if|while|until)\s+|!\s+)/, "");
     // A `)` closes a subshell even attached (`(git add -A)`); a `}` closes a group only as
     // a word of its own (`{ git add -A; }`). Attached, it belongs to a word: the `{}` that
-    // `xargs -I{} git add {}` fills in, read as a closer, left `git add {` (outside review, 3.3.2).
+    // `xargs -I{} git add {}` fills in, read as a closer, left `git add {` (3.3.2).
     s = s.replace(/(?:[\s;]*\)|(?:^|[\s;]+)\})+$/, "");
     // A whole segment in quotes (`eval "git push"`) is the command it quotes.
     s = s.replace(/^(["'])(.*)\1$/, "$2");
@@ -655,7 +683,7 @@ function normalise(raw) {
 
 /** Brace expansion, as the shell does it before running a command: `git add {.,.}` is
  *  `git add . .`, `git add -{A,A}` is `git add -A -A`, `{git,} add .` is `git add .`. The
- *  refused word never appears as typed, the same gesture as `:/` (outside review, 3.3.4). The
+ *  refused word never appears as typed, the same gesture as `:/` (3.3.4). The
  *  expansion is lexical and deterministic, so it is within the reader's reach, done as the shell
  *  does it: an unquoted, unescaped `{...}` with a comma at its top level, or a sequence
  *  (`{a..c}`, `{1..3}`), never `${...}`, never an assignment word; an empty word it leaves is
@@ -663,7 +691,7 @@ function normalise(raw) {
  *  word is kept once while it unfolds: a duplicate changes nothing to the rules, and `.{,}`
  *  repeated is `.` again. What still unfolds past BRACE_LIMIT words is left as typed, and put in
  *  `cut`: the command is then asked about, because a word the guard could not unfold is not a word
- *  with nothing in it (outside review, 3.3.5: thirteen `{,}` made `git add .` pass). A sequence
+ *  with nothing in it (3.3.5: thirteen `{,}` made `git add .` pass). A sequence
  *  too long to unfold stays a name: its words are numbers, never a refused one. */
 const BRACE_LIMIT = 4096;
 const BRACE_ROUNDS = 256;
@@ -962,7 +990,7 @@ function scriptsOf(parts, k, seg) {
 
 /** The command lines `find` runs through `-exec`, `-execdir`, `-ok` or `-okdir`: the words
  *  after the action, up to its `;` or `+`, as written (`{}` stays: what it names cannot be read
- *  from the command line). `find . -exec git push \;` is a push (outside review, 3.3.1). */
+ *  from the command line). `find . -exec git push \;` is a push (3.3.1). */
 function findCommands(seg) {
   const list = words(seg);
   const out = [];
@@ -996,7 +1024,7 @@ function xargsCommands(parts, k, seg) {
     }
     if (!v.startsWith("-") || v === "-") break;
     // GNU's options, and BSD's (macOS): -J replaces like -I, -R and -S take a value. Unknown to
-    // the reader, a value would become the command (outside review, 3.3.1).
+    // the reader, a value would become the command (3.3.1).
     if (/^-[IEdnLPsaJRS]$/.test(v) || /^--(?:max-args|max-lines|max-procs|max-chars|delimiter|arg-file|eof|process-slot-var)$/.test(v)) {
       if (v === "-I" || v === "-J") replace = list[w + 1]?.value ?? null;
       if (v === "-J") bsdJ = true;
@@ -1050,7 +1078,7 @@ function xargsCommands(parts, k, seg) {
 
 /** `git add` given a pathspec that means the whole tree: `.`, `*`, or the top magic with
  *  nothing after it (`:/`, `':(top)'`), which from a subfolder stages MORE than the refused
- *  `.` does (outside review, 3.2.4); or nothing but exclusions (`':!secret'`), which stage
+ *  `.` does (3.2.4); or nothing but exclusions (`':!secret'`), which stage
  *  everything else. */
 function sweepingPathspecs(seg) {
   if (!/^git\s+add\b/.test(seg)) return false;
@@ -1195,15 +1223,16 @@ function restoresWholeTree(seg) {
     .some((w) => !w.value.startsWith("-") && pathspecKind(w.value) === "whole");
 }
 
+
 // ── A flag that spares a question ───────────────────────────────────────────
-// A dry-run push publishes nothing, a blank run of one of the clock's scripts changes nothing:
-// those pass. But only when the command READS the flag as that flag. Looked
+// A dry-run push publishes nothing, a blank run of the clock changes nothing, a preview deploy
+// is not production: those pass. But only when the command READS the flag as that flag. Looked
 // for in the segment's text, it was found where the command does not read it: inside a quoted
 // value (`--url "x --dry-run y"`), as part of another word (`main:x--dry-run` is a branch),
 // taken as the value of the option before it (`git push --repo --dry-run origin main` pushes),
 // or switched off further on (`git push --dry-run --no-dry-run` pushes too). Each spared the
-// question for a real run (found while rewriting the rules, 3.3.10; the push rule had read its
-// flag that way since its first version). So a flag counts as a word of its own, as the command receives it,
+// question for a real run (found while rewriting the rules, 3.3.10; the push rule had read its flag that way
+// since its first version). So a flag counts as a word of its own, as the command receives it,
 // where the command's own reading of its options makes it that flag, and never in a segment
 // that carries a substitution: the scanner takes what a substitution runs out of the text, and
 // `--dry-run$(echo x)` would be left reading `--dry-run`.
@@ -1215,6 +1244,10 @@ function argumentsOf(seg) {
   const list = operandsOf(words(seg));
   return { args: list.map((w) => w.value), unread: list.some((w) => /[$`]/.test(w.raw.replace(/'[^']*'/g, ""))) };
 }
+
+/** Whether a segment carries `flag` as a word of its own. Enough for the plugin's own scripts:
+ *  they refuse a flag given as another flag's value, and a flag written with `=`. */
+const carries = (seg, flag) => operandsOf(words(seg)).some((w) => w.value === flag);
 
 /** The options of `git push` that take no value: `--dry-run` right after one of them is still
  *  an option. After any other option (`-o`, `--repo`, `--receive-pack`, `--exec`, an
@@ -1249,6 +1282,14 @@ function configOnlyReads(seg, key) {
   return options.some((w, i) => /^--(?:get(?:-all|-regexp)?|unset(?:-all)?|list)$/.test(w) && (i === 0 || !options[i - 1].startsWith("-") || options[i - 1].includes("=") || CONFIG_VALUELESS.has(options[i - 1])));
 }
 
+/** Whether a host facade's `deploy` goes to a preview, as the facade reads it: `--environment`
+ *  once, with `preview` as the word after it. */
+function deploysToPreview(seg) {
+  const args = operandsOf(words(seg)).map((w) => w.value);
+  const at = args.indexOf("--environment");
+  return at >= 0 && args[at + 1] === "preview" && args.indexOf("--environment", at + 1) < 0;
+}
+
 /** Whether a wrangler command is a dry run as wrangler reads it: `--dry-run` once, a word of its
  *  own before any `--`, with no value after it (`--dry-run false`), and no other spelling around
  *  that switches it off (`--no-dry-run`, `--dry-run=false`, `--dryRun=false`). */
@@ -1262,33 +1303,384 @@ function wranglerIsDryRun(seg) {
   return !/^(?:true|false|0|1|yes|no|on|off)$/i.test(options[options.indexOf("--dry-run") + 1] ?? "");
 }
 
-// ── The flags of the clock's own scripts ────────────────────────────────────
-// ensure.mjs, worker-check.mjs, register.mjs and migrate-live.mjs read their flags through one
-// parser (parseFlags, scripts/shared-worker/_lib.mjs): `--name value`, `--name=value`, a bare
-// `--name` is true, the last one given wins, and a script takes a flag as set when its value is
-// not empty. The rules read the same flags the same way, from the words the script receives. A
-// flag looked for in the text spared the question for runs the script did not read as blank
-// (`--dry-run ""`, `--no-deploy --no-deploy=`, a flag inside a quoted value), and a flag no
-// script reads spared it too (found while rewriting the rules, 3.3.10).
+/** The verbs of the clock facade (scripts/clock/clock.mjs) that change the clock: each deploys it
+ *  or writes one of its secrets (rule 9). The ones in CLOCK_DRY_RUN read --dry-run. */
+export const CLOCK_DRY_RUN = new Set(["setup", "update", "register", "retarget", "migrate", "watch-setup", "retire"]);
+export const CLOCK_CHANGES = new Set([...CLOCK_DRY_RUN, "unregister", "remove", "pause", "resume", "put-secret", "remove-secret", "refresh-secrets", "renew-keys", "watch-notify"]);
 
-/** The flags a script reads in the words that follow its path, as its own parser reads them.
- *  Null when one of those words is not on the command line (a variable): it could be anything,
- *  a flag given again with an empty value included. */
-function scriptFlags(seg, launched) {
-  const list = operandsOf(words(seg.slice(launched[0].length)));
-  if (list.some((w) => /[$`]/.test(w.raw.replace(/'[^']*'/g, "")))) return null;
-  const argv = list.map((w) => w.value);
-  const flags = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i];
-    if (!a.startsWith("--")) continue;
-    const eq = a.indexOf("=");
-    if (eq > 0) flags[a.slice(2, eq)] = a.slice(eq + 1);
-    else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) flags[a.slice(2)] = argv[++i];
-    else flags[a.slice(2)] = true;
+/** The gestures of the forge's facade that ask (rule 9 ter): what publishes or sends code (merge,
+ *  rerun, push), takes an access or a person away (remove, remove-member, member-role), deletes or
+ *  moves (delete-branch, delete-secret, archive, transfer). The README's table names each one, and a
+ *  verb added here asks even without a message of its own. */
+export const FORGE_CHANGES = new Set(["merge", "rerun", "push", "remove", "remove-member", "member-role", "delete-branch", "delete-secret", "archive", "delete-repository", "transfer", "set-git-sign-in"]);
+/** The verbs of the database facade that ask (a database or a copy destroyed with its data, a database
+ *  taken out of service, an access in service cut, a password renewed: a brief outage).
+ *  `restore-backup --copy` and `restore-export --from` ask too. Exported, as FORGE_CHANGES (R7). */
+export const DB_ASKS = new Set(["destroy", "archive", "delete-copy", "remove-access", "remove-backup-access", "renew-password"]);
+/** The verbs of the host facade that ask whatever follows them; `deploy` (unless to a preview),
+ *  `vars remove`, `domain detach` and `always-on --on` ask too. */
+export const HOST_ASKS = new Set(["destroy", "suspend", "delete-preview", "disconnect"]);
+/** The verbs of the storage facade that ask: a bucket destroyed, an access to it in service cut. */
+export const STORAGE_ASKS = new Set(["destroy", "remove-access", "revoke"]);
+export const OWN_MODULE_ASKS = new Set(["approve", "remove"]);
+/** The list of what the person approved, and the setting that makes the harness read another folder
+ *  than the person's own: two ways around the question `approve` asks. */
+const APPROVALS_FILE = /(?:^|[\\/])modules[\\/]+approved\.json/;
+/** Where ask-in-chat.mjs notes the questions put in the conversation, on an assistant that opens no
+ *  confirmation: written by hand, it would answer in the person's place. */
+const QUESTIONS_FILE = /(?:^|[\\/])guard[\\/]+asked\.json/;
+const PLAIN_READ = /^(?:cat|head|tail|less|more|ls|dir|stat|wc|grep|rg|jq|diff|type|Get-Content|gc|Get-Item|Test-Path)\b[^>]*$/i;
+const HOME_SETTING = "HYPERVIBE_STACK_HOME";
+/** Every verb of these facades, and of the AI keys', the clock's and the forge's, classed: what asks
+ *  (an example of its words) and what passes. test-guard-coverage.mjs replays each example under the
+ *  three forms the skills write (the facade's path, the plugin's path quoted, a variable the line
+ *  sets), checks that every verb each facade answers is classed here and that a verb the command line
+ *  does not show asks; test-hooks.mjs replays them in OpenCode's table, where the harness carries one,
+ *  `variable` being the name the skills give the facade's path (`DB=".../db.mjs"`, then
+ *  `node "$DB" ...`). R7: these facades had no declaration, and a verb added to one of them that
+ *  destroys passed without anything failing. The facades of the zone, the registrar and the sending
+ *  declare theirs in their contract (FACADE_GESTURES). */
+export const GUARDED_FACADES = {
+  db: {
+    facade: "db.mjs",
+    variable: "DB",
+    asks: [
+      "destroy site --confirm site", "archive site", "delete-copy site --copy c1", "remove-access site --access a1",
+      "remove-backup-access site --confirm site", "renew-password site", "restore-backup site --copy bk-site-2026-10-03.pg_dump",
+      "restore-export site --from exports/site-2026-10-03.sql.gz",
+    ],
+    passes: [
+      "requirements", "status", "residencies", "limits", "driver", "wire-client", "rules", "list", "find site", "scope",
+      "create site", "expiry site", "record site", "deliver site", "check site", "copies site", "copy site --name essai",
+      "inventory site", "access site", "backup-target site", "export-status site", "export-setup site", "export-run site",
+      "quotas", "subprocessor", "restore-backup site", "restore-export site", "restore-export site --from exports/site.sql.gz --dry-run",
+    ],
+  },
+  host: {
+    facade: "host.mjs",
+    variable: "HOST",
+    asks: [
+      "deploy", "deploy --site site", "suspend --site site --confirm site", "destroy --site site --confirm site",
+      "delete-preview --site site --preview p1", "vars remove NOM", "domain detach www.example.fr", "disconnect --site site",
+      "always-on --on",
+    ],
+    passes: [
+      "status", "requirements", "regions", "limits", "runtime", "rules", "scope", "sites", "find site", "create site", "record", "link",
+      "vars list", "vars set", "deploy --environment preview", "wait --id d1", "address", "dashboard", "owns site", "retarget",
+      "connect --repo acme/site", "repository-app", "repository-links", "previews", "ai-crawlers", "domain attach www.example.fr", "domain status www.example.fr",
+      "always-on --off", "inventory", "subprocessor",
+    ],
+  },
+  storage: {
+    facade: "storage.mjs",
+    variable: "STORAGE",
+    asks: ["destroy seau", "remove-access site", "revoke seau --principal p1"],
+    passes: [
+      "status", "residencies", "list", "create seau", "env", "settings", "env-names", "public seau", "cors seau", "credentials",
+      "check seau", "grant seau --principal p1", "access site", "inventory", "snapshot", "quotas", "rules", "subprocessor",
+    ],
+  },
+  // The AI capability's facade (22/11/2026). The key script it launches for the default provider,
+  // ai-setup.mjs, keeps its own rule below (`revoquer` asks): the organisation's harnesses class it.
+  ai: {
+    facade: "ai.mjs",
+    variable: "AI",
+    asks: ["revoke --id h1", "revoke --id h1 --provider p1", "remove --confirm site"],
+    passes: [
+      "providers", "which", "requirements", "status", "quotas", "rules", "models --tier eco", "estimate --profile chat --per-day 50 --tier eco",
+      "endpoint", "prices --models m1", "brick --out src/server/ai.ts", "create-key --name site --cap 10", "keys", "inventory", "subprocessor --apply",
+    ],
+  },
+  clock: {
+    facade: "clock.mjs",
+    variable: "CLOCK",
+    asks: [
+      "setup", "update", "register --project site --task t1", "retarget", "migrate", "watch-setup", "unregister --project site --task t1",
+      "remove --project site --confirm site", "pause --project site", "resume --project site", "put-secret --project site --name NOM",
+      "remove-secret --project site --name NOM", "refresh-secrets", "renew-keys", "watch-notify --to equipe@example.fr", "retire --former p1",
+    ],
+    passes: [
+      "status", "requirements", "limits", "rules", "slots", "jobs --project site", "trigger --project site --task t1", "local",
+      "last-runs", "watch-status", "watch-run", "logs", "inventory", "snapshot", "subprocessor", "setup --dry-run",
+      "update --dry-run", "register --project site --task t1 --dry-run", "retarget --dry-run", "migrate --dry-run",
+      "watch-setup --dry-run", "retire --former p1 --dry-run",
+    ],
+  },
+  forge: {
+    facade: "forge.mjs",
+    variable: "FORGE",
+    asks: [
+      "merge --request 3", "rerun --run 9", "push", "remove bob", "remove-member bob", "member-role bob --role maintainer",
+      "delete-branch feat/x", "delete-secret NOM", "archive", "delete-repository acme/site --confirm site", "transfer --to acme", "set-git-sign-in",
+    ],
+    passes: [
+      "status", "requirements", "tool", "home", "limits", "quotas", "repository", "collaborators", "invite bob", "secrets",
+      "snapshot", "branch", "merge-request", "repositories", "clone acme/site", "merge-requests", "create-branch feat/x",
+      "members", "invite-member bob", "may-publish", "deployment", "wait-run --run 9", "set-secret NOM",
+      "git-sign-in",
+    ],
+  },
+  // The person's own modules (25/12/2026): their yes to code that runs with their rights.
+  stack: {
+    facade: "own-modules.mjs",
+    asks: ["approve email mon-service --digest 0123456789ab", "remove email mon-service"],
+    passes: ["list", "copy email brevo mon-service", "check email mon-service", "use email mon-service --machine", "review"],
+  },
+};
+
+/** How a runtime reads the words before the script it runs. Until 14/12/2026 the script was taken
+ *  to be the first word after the runtime's options, each option one word: the VALUE of an option
+ *  that takes one (`node -r ./x.cjs scripts/clock/clock.mjs remove`, `--import`, `--env-file .env`,
+ *  `--loader`) was read as the script, and every rule on a facade walked past the real one (review
+ *  of the harnesses, 14/12/2026). Per runtime: `values`, the options whose value may be the next
+ *  word; `preloads`, those whose value is code that runs in the same process, with the script's
+ *  arguments (`node --import scripts/clock/clock.mjs ./x.mjs remove` runs the clock's removal);
+ *  `evals`, those whose value is code, the words after it then being its arguments, read here as a
+ *  script would be (`node -e "import(process.argv.slice(1)[0])" scripts/clock/clock.mjs remove`); `flags`,
+ *  options known to take no value; `subcommands`, the words the script follows (`bun run`, `deno
+ *  run`, `tsx watch`, `node inspect`), and `evalSubcommands`, those code follows (`deno eval`). An
+ *  option in none of these lists is read both ways, taking the next word and not: what the guard
+ *  cannot settle is judged under every reading, never guessed. */
+const NODE_PRELOADS = ["-r", "--require", "--import", "--loader", "--experimental-loader"];
+const NODE_EVALS = ["-e", "--eval", "-p", "--print", "-pe"];
+const NODE_VALUES = [
+  "-C", "--conditions", "--env-file", "--env-file-if-exists", "--input-type", "--inspect-port", "--debug-port",
+  "--title", "--redirect-warnings", "--unhandled-rejections", "--icu-data-dir", "--openssl-config",
+  "--tls-cipher-list", "--tls-keylog", "--diagnostic-dir", "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit",
+  "--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval", "--heap-prof-dir", "--heap-prof-name",
+  "--heap-prof-interval", "--report-dir", "--report-directory", "--report-filename", "--report-signal",
+  "--policy-integrity", "--experimental-policy", "--dns-result-order", "--disable-proto", "--disable-warning",
+  "--max-http-header-size", "--secure-heap", "--secure-heap-min", "--trace-event-categories",
+  "--trace-event-file-pattern", "--watch-path", "--test-reporter", "--test-reporter-destination",
+  "--test-name-pattern", "--test-skip-pattern", "--test-concurrency", "--test-timeout", "--test-shard",
+  "--localstorage-file", "--experimental-sea-config", "--snapshot-blob", "--run", "--allow-fs-read",
+  "--allow-fs-write", "--experimental-default-type", "--experimental-config-file",
+];
+const NODE_FLAGS = [
+  "-c", "--check", "-i", "--interactive", "-v", "--version", "-h", "--help", "--inspect", "--inspect-brk",
+  "--inspect-wait", "--watch", "--watch-preserve-output", "--test", "--test-only", "--enable-source-maps",
+  "--expose-gc", "--trace-warnings", "--trace-deprecation", "--trace-uncaught", "--trace-exit",
+  "--throw-deprecation", "--pending-deprecation", "--abort-on-uncaught-exception", "--preserve-symlinks",
+  "--preserve-symlinks-main", "--frozen-intrinsics", "--zero-fill-buffers", "--permission",
+  "--experimental-permission", "--experimental-vm-modules", "--experimental-strip-types",
+  "--experimental-transform-types", "--experimental-detect-module", "--experimental-require-module",
+  "--experimental-test-coverage", "--experimental-wasm-modules", "--experimental-websocket",
+  "--experimental-sqlite", "--prof", "--cpu-prof", "--heap-prof", "--report-on-signal",
+  "--report-uncaught-exception", "--report-on-fatalerror", "--report-compact", "--use-openssl-ca",
+  "--use-bundled-ca", "--insecure-http-parser", "--v8-options",
+];
+const RUNTIME_OPTIONS = {
+  node: { preloads: NODE_PRELOADS, evals: NODE_EVALS, values: NODE_VALUES, flags: NODE_FLAGS, subcommands: ["inspect"] },
+  tsx: {
+    preloads: NODE_PRELOADS,
+    evals: NODE_EVALS,
+    values: [...NODE_VALUES, "--tsconfig", "--ignore", "--include", "--exclude"],
+    flags: [...NODE_FLAGS, "--no-cache"],
+    subcommands: ["watch"],
+  },
+  bun: {
+    preloads: ["-r", "--preload", "--require", "--import"],
+    evals: ["-e", "--eval", "-p", "--print"],
+    values: [
+      "--cwd", "-c", "--config", "--env-file", "--tsconfig-override", "-d", "--define", "-l", "--loader",
+      "--conditions", "--main-fields", "--extension-order", "--port", "--shell", "-F", "--filter", "--elide-lines",
+      "--console-depth", "--title", "--unhandled-rejections",
+    ],
+    flags: ["--watch", "--hot", "--no-clear-screen", "--smol", "--bun", "-b", "--silent", "--if-present", "-v", "--version", "-h", "--help"],
+    subcommands: ["run"],
+  },
+  deno: {
+    preloads: ["--preload", "--require"],
+    evals: [],
+    values: ["-c", "--config", "--import-map", "--cert", "--location", "--seed", "--ext", "-L", "--log-level"],
+    flags: ["-A", "--allow-all", "-q", "--quiet", "--no-check", "--watch", "--no-prompt", "--no-remote", "--no-npm", "--cached-only", "--frozen", "--no-lock", "--no-config"],
+    subcommands: ["run", "serve", "test", "bench"],
+    evalSubcommands: ["eval"],
+  },
+};
+/** How many readings of one runtime's command line are judged: past it, the first ones. */
+const LAUNCH_READINGS = 16;
+
+/** A script's path as the guard compares it: slashes one way, `.` and `x/..` folded, in lower case
+ *  (Windows finds `scripts/clock/./Clock.mjs` where it finds `scripts/clock/clock.mjs`). A path the
+ *  command line does not show (a variable, a substitution) is kept as typed. */
+function scriptPath(value) {
+  if (/[$`]/.test(value)) return value;
+  const out = [];
+  for (const part of value.replace(/\\/g, "/").split("/")) {
+    if (part === "." || (part === "" && out.length)) continue;
+    if (part === ".." && out.length && out[out.length - 1] !== ".." && out[out.length - 1] !== "") {
+      out.pop();
+      continue;
+    }
+    out.push(part);
   }
-  return flags;
+  return out.join("/").toLowerCase();
 }
+
+/** The scripts a runtime runs in a segment, read as the runtime reads its options (RUNTIME_OPTIONS),
+ *  or null when the segment is not a runtime: { runtime, plain, readings: [{ path, base, rest, line }] }.
+ *  The first reading is the script the options leave (or, after an eval, the first word its code is
+ *  given); then each code a preload runs, with the script's arguments; then the readings of an option
+ *  the guard does not know. `plain` when the script is the first word (after a subcommand): no
+ *  option, redirection or code before it, and a single reading. `line` is the reading written as
+ *  `<runtime> <script> <arguments>`, the path as the guard compares it, and `typed` the path as
+ *  typed. `extra`: the values of NODE_OPTIONS the command line sets, whose preloads run too. */
+function runtimeLaunch(seg, extra = []) {
+  const list = words(seg);
+  const runtime = list[0]?.value;
+  const spec = Object.hasOwn(RUNTIME_OPTIONS, runtime ?? "") ? RUNTIME_OPTIONS[runtime] : null;
+  if (!spec) return null;
+  const readings = [];
+  const seen = new Set();
+  const add = (word, restFrom, plain) => {
+    if (readings.length >= LAUNCH_READINGS || !word || word.value === "" || /^-/.test(word.value)) return;
+    const path = scriptPath(word.value);
+    const rest = list.slice(restFrom).map((w) => w.raw).join(" ");
+    const line = `${runtime} ${/[$`]/.test(word.raw) ? word.raw : asWord(path)}${rest ? ` ${rest}` : ""}`;
+    if (seen.has(line)) return;
+    seen.add(line);
+    readings.push({ path, typed: word.value, base: path.split("/").pop(), rest, line, plain });
+  };
+  // The preloads NODE_OPTIONS asks for: options only, no script.
+  const preloaded = [];
+  for (const value of extra) {
+    const opts = words(value);
+    for (let k = 0; k < opts.length; k += 1) {
+      const v = opts[k].value;
+      const eq = /^--[^=]+=/.test(v) ? v.indexOf("=") : -1;
+      const name = eq > 0 ? v.slice(0, eq) : v;
+      if (!spec.preloads.includes(name)) continue;
+      if (eq > 0) preloaded.push({ raw: asWord(v.slice(eq + 1)), value: v.slice(eq + 1) });
+      else if (opts[k + 1]) preloaded.push(opts[(k += 1)]);
+    }
+  }
+  let start = 1;
+  let code = false;
+  if (spec.subcommands.includes(list[1]?.value)) start = 2;
+  else if (spec.evalSubcommands?.includes(list[1]?.value)) {
+    start = 3;
+    code = true;
+  }
+  // One walk per reading of the options; an option the guard does not know forks it.
+  const walk = (i, preloads, plain) => {
+    while (i < list.length && readings.length < LAUNCH_READINGS) {
+      const w = list[i];
+      const r = redirection(w.raw);
+      if (r) {
+        i += r.alone ? 2 : 1;
+        plain = false;
+        continue;
+      }
+      const v = w.value;
+      if (v === "--") {
+        i += 1;
+        plain = false;
+        break;
+      }
+      // `-` runs the script it reads from the input; the words after it are its arguments.
+      if (v === "-") {
+        i += 1;
+        plain = false;
+        break;
+      }
+      if (!/^-/.test(v)) break;
+      plain = false;
+      const eq = /^--[^=]+=/.test(v) ? v.indexOf("=") : -1;
+      const name = eq > 0 ? v.slice(0, eq) : v;
+      const attached = eq > 0 ? { raw: asWord(v.slice(eq + 1)), value: v.slice(eq + 1) } : null;
+      if (spec.evals.includes(name)) {
+        i += attached ? 1 : 2;
+        break;
+      }
+      if (spec.preloads.includes(name)) {
+        const value = attached ?? list[i + 1];
+        if (value) preloads = [...preloads, value];
+        i += attached ? 1 : 2;
+        continue;
+      }
+      if (spec.values.includes(name)) {
+        i += attached ? 1 : 2;
+        continue;
+      }
+      if (attached || spec.flags.includes(name) || /^--no-/.test(name)) {
+        i += 1;
+        continue;
+      }
+      // Unknown: the next word may be its value. Both readings are judged.
+      walk(i + 2, preloads, false);
+      i += 1;
+    }
+    const script = list[i];
+    add(script, i + 1, plain && !code);
+    for (const p of preloads) add(p, script ? i + 1 : list.length, false);
+  };
+  walk(start, preloaded, preloaded.length === 0);
+  return { runtime, plain: readings.length === 1 && readings[0].plain, readings };
+}
+
+/** The script a runtime launches in a segment, or null: { path, base, rest } (`bun run` and `deno
+ *  run` launch the script that follows `run`; a quoted path is unquoted, and the path is the one the
+ *  guard compares, see scriptPath). Only when the script is the first word after the runtime
+ *  (runtimeLaunch's `plain`): any other command line is judged through its readings, each written
+ *  out as that plain line (decide), so an option before the script never stands in for it. */
+function launchedScript(seg) {
+  const launch = runtimeLaunch(seg);
+  return launch?.plain ? launch.readings[0] : null;
+}
+
+/** The values NODE_OPTIONS is given on the command line: as a prefix of the segment (`NODE_OPTIONS=...
+ *  node ...`, `env NODE_OPTIONS=... node ...`), or in a segment of its own before it (`export
+ *  NODE_OPTIONS=...`). Node runs the preloads they name before the script. */
+function nodeOptionsOf(outer, vars) {
+  const out = [];
+  for (const w of words(outer)) if (w.value.startsWith("NODE_OPTIONS=")) out.push(w.value.slice("NODE_OPTIONS=".length));
+  for (const v of vars?.get("NODE_OPTIONS") ?? []) out.push(v);
+  return out;
+}
+
+/** Whether a launched script is one of the harness's facades: its name, in its own folder, or bare
+ *  after `cd` (another project's `tools/db.mjs` is not, 3.1.9). */
+function isFacade(script, folder, name) {
+  if (!script || script.base !== name) return false;
+  return !/[\\/]/.test(script.path) || new RegExp(`(?:^|[\\\\/])${folder}[\\\\/]${name.replace(/\./g, "\\.")}$`).test(script.path);
+}
+
+/** A word the command line does not show: a variable, or a substitution. */
+function hiddenWord(word) {
+  return Boolean(word) && /[$`]/.test(word.raw);
+}
+
+/** The question for a facade launched with a verb the command line does not show. */
+function hiddenVerb(facade, what) {
+  return `This launches ${facade} with a verb the command line does not show: it may ${what}. Write the verb out, or say what it does, and confirm with the user.`;
+}
+/** A domain's gestures through its facades (lot 8, rule 9 quater). At the registrar, the verbs that
+ *  only read; every other one asks, a verb the command line does not show too. In the zone, the
+ *  verbs that remove what answers a name, and a verb the command line does not show, ask; every
+ *  other one reads or adds. Each contract says its facade's gestures (FACADE_GESTURES), replayed
+ *  here by test-guard-coverage.mjs (lot 8, step 7b). */
+export const REGISTRAR_READS = new Set(["providers", "detect", "check", "name-servers", "records", "procedure"]);
+export const DNS_REMOVES = new Set(["delete-record", "delete-zone", "remove-route"]);
+/** A project's sending, through its facade (lot 8, step 4): the verbs that ask. Revoking a project's
+ *  key, or rotating it (the older keys are revoked): the project, or a process that still holds the
+ *  old key, stops sending. Relaxing decision D1 for a provider: every project there may then hold a
+ *  key that opens the whole account. Everything else reads, adds, or makes a key and files it. */
+export const EMAIL_ASKS = new Set(["revoke-project-key", "rotate-project-key", "renew-project-secret", "relax"]);
+/** Brevo's applications (22/11/2026): the routes a project's sending application is made, read,
+ *  renewed and deleted at. Their READS give the secret of every project's application in clear, to
+ *  the account's key: a raw call there, whatever its method, would put them in the conversation, or
+ *  cut a project's mail. The email facade calls them in its own process and never prints a secret
+ *  (rule 5d). */
+export const BREVO_APP_STORE = /https?:\/\/api\.brevo\.com\/v3\/app-store\/apps(?=[/?#"'\s]|$)/i;
+/** Scaleway Transactional Email (26/11/2026): a sending domain is never deleted there, it is
+ *  REVOKED by a POST, which rule 5b lets by as a creation. Its mail stops leaving at once, every
+ *  project that sends from it included (rule 5e). The email facade never revokes a domain. */
+export const SCALEWAY_TEM_REVOKE = /https?:\/\/api\.scaleway\.com\/transactional-email\/v1[a-z0-9]*\/regions\/[^/\s"']+\/domains\/[^/\s"'?#]+\/revoke(?=[/?#"'\s]|$)/i;
+/** The verbs that put a watch on the clock, or change who hears it: they create a repository at
+ *  the forge, a key that reads the clock, an automation that runs with it. Reading where a watch
+ *  stands (watch-status) and running it once (watch-run) change nothing and stay free. */
+export const CLOCK_WATCH = new Set(["watch-setup", "watch-notify"]);
 
 /** The shape of an email address, the same one the licence server and the organisation's
  *  dashboard accept. */
@@ -1307,12 +1699,13 @@ function configValue(seg, key, inner) {
 
 /** The management APIs the plugin's own scripts call. test-hooks.mjs checks that every one
  *  of them is here: the rule then covers what the harness knows how to operate, without
- *  being reopened provider by provider (outside review, 3.2.5). */
+ *  being reopened provider by provider (3.2.5). */
 export const MANAGED_API_HOSTS = [
   "console.neon.tech",
   "api.vercel.com",
   "api.cloudflare.com",
   "api.github.com",
+  "gitlab.com",
   "api.render.com",
   "api.upstash.com",
   "api.stripe.com",
@@ -1321,15 +1714,21 @@ export const MANAGED_API_HOSTS = [
   "api.bitwarden.com",
   "api.bitwarden.eu",
   "www.googleapis.com",
+  "api.scaleway.com",
+  // The models of the European stack's AI (22/11/2026): their list is read there, and what the
+  // OpenAI format can delete there (files, batches) is asked like the rest.
+  "api.scaleway.ai",
+  "api.supabase.com",
 ];
 // Where a PUT or a PATCH overwrites what exists (a project's settings, a DNS record, a
-// branch): elsewhere the plugin's skills PUT to create (a site in Search Console, a sender).
-const OVERWRITING_API_HOSTS = ["console.neon.tech", "api.vercel.com", "api.cloudflare.com"];
+// branch, the rules of an access policy): elsewhere the plugin's skills PUT to create (a site
+// in Search Console, a sender).
+export const OVERWRITING_API_HOSTS = ["console.neon.tech", "api.vercel.com", "api.cloudflare.com", "api.scaleway.com", "api.supabase.com"];
 
-/** The hosts of the same kind that no fixed name says (review of 19/11/2026): object storage, whose
- *  address carries a region, an account or a bucket (Cloudflare R2's
- *  `<account>.r2.cloudflarestorage.com`, its European jurisdiction included; an S3 storage at
- *  Scaleway, `s3.<region>.scw.cloud`, with or without the bucket before it). A DELETE there
+/** The hosts of the same kind that no fixed name says (review of 19/11/2026): the object storage
+ *  the harness operates, whose address carries a region, an account or a bucket (Scaleway's
+ *  `s3.<region>.scw.cloud`, with or without the bucket before it; Cloudflare R2's
+ *  `<account>.r2.cloudflarestorage.com`, its European jurisdiction included). A DELETE there
  *  destroys a file or a bucket. */
 export const MANAGED_API_HOST_PATTERNS = [
   /https?:\/\/(?:[a-z0-9][a-z0-9.-]*\.)?s3\.[a-z]{2}-[a-z]{3}\.scw\.cloud(?=[/:?"'\s]|$)/i,
@@ -1339,26 +1738,44 @@ export const MANAGED_API_HOST_PATTERNS = [
 /** A forge whose address is the person's own (a Forgejo or a GitLab instance) has no fixed name
  *  either. Its API has a shape: Forgejo's and Gitea's `/api/v1/` under repos, orgs, user(s), teams,
  *  admin or packages; GitLab's `/api/v4/` under projects, groups or users. A DELETE on such a path
- *  destroys a repository, a branch, a secret, an access, whatever the host (review of 19/11/2026). */
+ *  destroys a repository, a branch, a secret, an access, whatever the host (review of 19/11/2026:
+ *  `curl -X DELETE https://<forge>/api/v1/repos/acme/site` passed while the same call to GitHub's
+ *  API asked). */
 export const FORGE_API_PATHS = /https?:\/\/[^\s"'/]+(?:\/[^\s"'?#]*)?\/api\/(?:v1\/(?:repos|orgs|user|users|teams|admin|packages)|v4\/(?:projects|groups|users))(?=[/?"'\s]|$)/i;
 
-/** The registrars the plugin's skills operate (the sub-skills /add-domain hands a domain's
- *  nameservers to), and how each one says a change. A change there moves a whole domain, its
+/** The hosts this machine adds to the fixed ones, when the hook could tell them without reading any
+ *  key (guard-bash.mjs): the project's own forge (the machine's stack manifest), and the services of
+ *  the person's own modules (as their approval recorded them; `*.example.com` holds every name under
+ *  it). A DELETE there asks, whatever its path. Set before a line is judged, emptied after: this
+ *  file keeps nothing between two commands. */
+let projectHosts = [];
+export function setProjectHosts(hosts) {
+  projectHosts = (Array.isArray(hosts) ? hosts : []).filter((h) => typeof h === "string" && /^(?:\*\.)?[a-z0-9.-]+(?::\d+)?$/i.test(h));
+}
+/** A host as a pattern reads it: its dots are dots, a leading `*.` is one name or several. */
+const hostPattern = (host) => host.replace(/^\*\./, "@").replace(/\./g, "\\.").replace("@", "[a-z0-9.-]+\\.");
+
+/** The registrars' APIs, and how each one says a change. A change there moves a whole domain, its
  *  site and its mail: its nameservers, or the records the registrar keeps for it. Most of them
  *  say it with the method (anything but a read); Porkbun answers every call, reads included, to
  *  a POST and names the change in its address; Namecheap takes even a change as a GET, the
- *  operation in its `Command`. These calls went unasked until 3.4.11: the check that keeps the
- *  hosts above complete read the plugin's scripts, and the registrars are called from its
- *  skills (outside review, 3.4.10). */
+ *  operation in its `Command`. These calls went unasked until 3.4.11 (3.4.10).
+ *  Since lot 8 (step 5b) the registrar modules call these APIs in the facade's own process: this
+ *  rule keeps a raw curl the model would improvise. Each module declares its host, what a change
+ *  looks like there, calls that must ask and reads that must pass (meta.guard), replayed here by
+ *  test-guard-coverage.mjs; a host no module declares carries its reason (`why`), and a reason a
+ *  module has made stale fails that recette (lot 8, step 7b). */
 export const REGISTRAR_APIS = [
-  { host: "api.lws.net" },
+  // At LWS a GET acts too: reading a domain's transfer code mails it to the owner.
+  { host: "api.lws.net", alsoAsks: /api\.lws\.net\/v1\/domain\/[^/\s"']+\/authcode/i },
   { host: "developers.hostinger.com" },
   { host: "api.gandi.net" },
   { host: "eu.api.ovh.com" },
-  { host: "ca.api.ovh.com" },
-  { host: "api.us.ovhcloud.com" },
-  { host: "api.hosting.ionos.com" },
-  { host: "api.infomaniak.com" },
+  { host: "ca.api.ovh.com", why: "OVHcloud Canada: the OVH module serves Europe only (decision of 14/10/2026), and a curl there moves a domain all the same" },
+  { host: "api.ovh.com", why: "OVH's first address, which still answers as the European one does: an old procedure or a model's memory may call it" },
+  { host: "api.us.ovhcloud.com", why: "OVHcloud United States: the OVH module serves Europe only (decision of 14/10/2026), and a curl there moves a domain all the same" },
+  { host: "api.hosting.ionos.com", why: "IONOS's API keeps the records of its zones; its module acts by hand (the nameservers' change is not documented), and a curl there is asked" },
+  { host: "api.infomaniak.com", why: "Infomaniak's API keeps the records of its zones; its module acts by hand (the nameservers' change is not documented), and a curl there is asked" },
   { host: "api.porkbun.com", change: /api\.porkbun\.com\/api\/json\/v3\/(?:domain\/(?:update|create|add|delete)|dns\/(?:create|edit|delete)|[^\s"']*\$)/i },
   { host: "api.namecheap.com", change: /\bCommand=(?:["']?\$|["']?namecheap\.[a-z.]*\.(?:set|create|update|delete|renew|reactivate|transfer))/i },
 ];
@@ -1390,7 +1807,7 @@ function printfFilled(args) {
 }
 
 /** Whether all segment `k` reads on its standard input is the body of heredocs whose delimiter is
- *  quoted (`<<'EOF'`): the shell reads nothing into such a body, nor does the guard (outside review
+ *  quoted (`<<'EOF'`): the shell reads nothing into such a body, nor does the guard (
  *  of the 3.4.14: it was read through the line's variables, a question too many). */
 function fedLiterally(parts, k) {
   const part = parts[k];
@@ -1417,7 +1834,7 @@ function fedInput(parts, k) {
 /** A text a command line prints for another command (a curl config it feeds on standard input),
  *  read as the shell hands it over: each variable the line set replaced by its values, as the shell
  *  expands them in an echo's double quotes, a printf's arguments and a heredoc's body. The text as
- *  printed comes first, then every reading of it, READINGS at most (outside review of the 3.4.13:
+ *  printed comes first, then every reading of it, READINGS at most (3.4.13:
  *  an address built on `$CF` inside the config passed). */
 function readingsOfText(text, vars) {
   if (!vars.size || !text.includes("$")) return [text];
@@ -1453,7 +1870,7 @@ function configMethods(config) {
  *  short ones included (`-sX DELETE`, `-sXDELETE`), and so is a config it takes on its
  *  standard input when the command line says what it is (`printf '...' | curl --config -`, a
  *  heredoc): that is how the plugin's skills give curl a key off the command line, and a
- *  method or an address can ride in it just the same (outside review, 3.3.6). A config read
+ *  method or an address can ride in it just the same (3.3.6). A config read
  *  from a file is not read, like a script file: this guard reads commands, not files. */
 function destructiveApiCall(seg, parts = [], k = -1, vars = new Map()) {
   if (!/^curl\s/.test(seg)) return false;
@@ -1490,8 +1907,8 @@ function destructiveApiCall(seg, parts = [], k = -1, vars = new Map()) {
   if (written) methods.push(written);
   const method = ["DELETE", "PATCH", "PUT"].find((m) => methods.some((x) => x.toUpperCase() === m));
   if (!method) return false;
-  const hosts = method === "DELETE" ? MANAGED_API_HOSTS : OVERWRITING_API_HOSTS;
-  if (hosts.some((host) => new RegExp(`https?://${host.replace(/\./g, "\\.")}(?=[/:?"'\\s]|$)`, "i").test(text))) return true;
+  const hosts = method === "DELETE" ? [...MANAGED_API_HOSTS, ...projectHosts] : OVERWRITING_API_HOSTS;
+  if (hosts.some((host) => new RegExp(`https?://${hostPattern(host)}(?=[/:?"'\\s]|$)`, "i").test(text))) return true;
   // What no fixed name says: the object storage's addresses, and the API of a forge of one's own.
   return method === "DELETE" && (MANAGED_API_HOST_PATTERNS.some((re) => re.test(text)) || FORGE_API_PATHS.test(text));
 }
@@ -1500,7 +1917,7 @@ function destructiveApiCall(seg, parts = [], k = -1, vars = new Map()) {
  *  review of 19/11/2026). Each tool's own words, read on its operands (options aside): what removes a
  *  site, a variable, a domain, a worker, a bucket, a file, a database, a key. Reads, creations and
  *  deployments are other rules' or nobody's. The harness's own scripts never go through these tools
- *  on a command line the model types: they run them themselves, behind their own confirmation. */
+ *  on a command line: they call the providers themselves, behind their own confirmation. */
 const REMOVES = new Set(["rm", "remove", "del", "delete", "destroy", "terminate"]);
 export const PROVIDER_CLI_REMOVALS = {
   // `vercel rm <site>`, `vercel remove`, and `vercel <thing> rm` (env, project, domains, alias, dns, certs...).
@@ -1517,6 +1934,10 @@ export const PROVIDER_CLI_REMOVALS = {
   supabase: (ops) => ops.slice(0, 3).includes("delete"),
   // Gitea's and Forgejo's unofficial command line.
   tea: (ops) => ops.slice(0, 3).some((o) => REMOVES.has(o)),
+  // Stripe's command line (decision of 30/11/2026): `stripe <resource> delete <id>` (a webhook, a
+  // customer, a product, a price...) and its raw request `stripe delete /v1/...`. Disabling a
+  // webhook (`update ... -d disabled=true`) is reversible and passes.
+  stripe: (ops) => ops[0] === "delete" || ops.slice(1, 3).includes("delete"),
 };
 
 /** Whether a segment removes something through one of those command lines. A word the line does
@@ -1584,6 +2005,7 @@ function registrarChange(seg, parts = [], k = -1, vars = new Map()) {
   }
   const registrar = REGISTRAR_APIS.find(({ host }) => new RegExp(`https?://${host.replace(/\./g, "\\.")}(?=[/:?"'\\s]|$)`, "i").test(text));
   if (!registrar) return false;
+  if (registrar.alsoAsks?.test(text)) return true;
   if (registrar.change) return registrar.change.test(text);
   if (methods.length) return methods.some((m) => !/^(?:GET|HEAD)$/i.test(m));
   return upload || (data && !get);
@@ -1610,15 +2032,28 @@ function sqlOf(seg) {
 const DENY = "deny";
 const ASK = "ask";
 
-/** The push rule's question, by name: guard-bash.mjs adds the commits that leave to it, and
- *  only to it (3.4.16). Its text is the decision's; the list is read outside this file. */
+/** The schema push rule's question, by name: guard-bash.mjs does not ask it in a project of the
+ *  person's demo folder. */
+export const DB_PUSH_REASON =
+  "A schema push writes to the live database (on this stack the local one IS production). First run the plugin's scripts/db/schema-drift.mjs from the folder holding drizzle.config (read-only): exit 3 lists the tables and columns the push would drop or truncate. Then confirm with the user, and make sure the change is additive or migrated.";
+/** The push rule's question, by name: guard-bash.mjs adds the commits that leave to it, and only to
+ *  it (the corrective 3.4.16 / 2.4.15, reported in the pass before lot 9, R5c). Its text is the
+ *  decision's; the list is read outside this file, which stays pure. */
 export const PUSH_REASON = "A push publishes. Confirm with the user first (a standing agreement stated in chat counts).";
+/** A deployment to production through the site's facade: it publishes as a push does. At a host
+ *  that builds the site itself, this very command puts the site online from the person's machine
+ *  (decision of 20/11/2026): it is asked the way a push is, and the same standing agreement counts. */
+export const HOST_DEPLOY_REASON = "This puts the site online in production: a deployment publishes, as a push does. Confirm with the user first (a standing agreement stated in chat counts).";
+const POWERSHELL_OFF =
+  "This hands a command to PowerShell or cmd, and the guard's PowerShell reading is off (hooks/powershell.mjs could not be loaded), so what it would run cannot be told. Confirm with the user first.";
 
 // ── A script's path kept in a variable ──────────────────────────────────────
-// `X=".../scripts/shared-worker/register.mjs"` on a line of its own, then `node "$X" --kind ping`:
-// the rules on the plugin's scripts name the script a runtime launches, and a path kept in a
-// variable hid it from every one of them (found while rewriting the rules, 3.3.10). It is read
-// through the variable. Only what the command line itself shows, read as the shell does:
+// `CLOCK=".../scripts/clock/clock.mjs"` on a line of its own, then `node "$CLOCK" setup`: that is
+// how the plugin's own skills write the facades' commands, and the rules on the plugin's scripts
+// name the script a runtime launches. Read through the variable, or the very form the skills use
+// deploys with no question (found before release, lot 6: 96 commands of the skills were written
+// that way, and the rule on the clock saw none of them). Only what the command line itself shows,
+// read as the shell does:
 //   - an assignment that is a segment of its own (`X=...`, `export X=...`). A prefix (`X=1 cmd`)
 //     sets nothing for the words of that command, which the shell expands first, nor after it;
 //   - EVERY value a name was given is kept, not the last one: which one holds when the script
@@ -1631,7 +2066,7 @@ const VARIABLE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
 /** A fresh expression for each reading, never VARIABLE itself: a shared /g expression keeps its
  *  position (lastIndex) from one reading to the next, and matchAll() starts from it. A long word
  *  read earlier on the line made the `$CF` of a config fed to curl skipped, and a DELETE at
- *  Cloudflare passed (outside review of the 3.4.14). */
+ *  Cloudflare passed (3.4.14). */
 const variables = () => new RegExp(VARIABLE.source, "g");
 /** How many readings of one script word are judged: past it, the first ones. */
 const READINGS = 16;
@@ -1727,7 +2162,7 @@ const BARE_VARIABLE = /^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$
  *  when none of its words names one of them. An API's address kept in a variable
  *  (`CF="https://api.cloudflare.com/client/v4"; curl -X DELETE "$CF/zones/..."`) hid the host from
  *  the rules on raw calls, which read the curl line as typed: the call walked past them, on one
- *  line as on two (outside review of the 3.4.11). Read like a script's path since 3.3.10. */
+ *  line as on two (3.4.11). Read like a script's path since 3.3.10. */
 function wordsThroughVariables(seg, vars) {
   if (!vars.size || !seg.includes("$")) return null;
   let readings = [[]];
@@ -1736,9 +2171,14 @@ function wordsThroughVariables(seg, vars) {
     const r = valuesOf(w.raw, vars);
     if (r.read) read = true;
     // An unquoted variable alone in its word becomes the words its value splits into, as the shell
-    // splits it (`C="git push --force origin main"; $C`).
+    // splits it (`C="git push --force origin main"; $C`). The value kept whole is judged too: a
+    // script's path that holds a blank (`CLOCK="C:/Users/x y/.../clock.mjs"; node $CLOCK setup`)
+    // was read as the script `C:/Users/x` once split, and the rule on the clock no longer asked
+    // (14/12/2026, until 15/12/2026). Either reading that asks is enough.
     const split = BARE_VARIABLE.test(w.raw);
-    const forms = r.read ? r.values.map((v) => (split ? v.split(/\s+/).filter(Boolean).map(asWord).join(" ") : asWord(v))) : [w.raw];
+    const forms = r.read
+      ? [...new Set(r.values.flatMap((v) => (split ? [v.split(/\s+/).filter(Boolean).map(asWord).join(" "), asWord(v)] : [asWord(v)])))]
+      : [w.raw];
     const next = [];
     for (const acc of readings) for (const form of forms) if (next.length < READINGS) next.push([...acc, form]);
     readings = next;
@@ -1752,13 +2192,10 @@ function throughVariables(seg, vars) {
   if (!vars.size || !seg.includes("$")) return null;
   const list = words(seg);
   if (list.length < 2 || !RUNTIMES.test(list[0].value)) return null;
-  // The script: the first word after the runtime that is neither one of its options nor `run`.
-  let at = 1;
-  while (at < list.length && (/^-/.test(list[at].value) || (at === 1 && list[at].value === "run"))) at += 1;
-  if (at >= list.length) return null;
-  const { values, read } = valuesOf(list[at].raw, vars);
-  if (!read) return null;
-  return values.map((path) => [...list.slice(0, at).map((w) => w.raw), asWord(path), ...list.slice(at + 1).map((w) => w.raw)].join(" "));
+  // Every word of it, the script's and its options' values alike: until 14/12/2026 only the first
+  // word after the options was, and `R=./x.cjs; node -r $R $S remove` read $R as the script and
+  // left $S unread (the script is then found as its runtime reads it, runtimeLaunch).
+  return wordsThroughVariables(seg, vars);
 }
 
 /**
@@ -1773,14 +2210,20 @@ function throughVariables(seg, vars) {
 // option wherever it stands, and a lone option it does not know takes the next word as its value
 // unless it carries one (`--repo=x`, `-Rx`). So `gh pr -R octo/demo merge 12` is `gh pr merge`,
 // and the rules read the group and the verb there, never in the text right after `gh`: until
-// 3.4.9 the repository option written before the verb walked past every rule (outside review,
+// 3.4.9 the repository option written before the verb walked past every rule (
 // 3.4.8). Two readings are kept, the option taking the next word and not taking it: a gesture
 // either one finds is asked about.
 
 /** gh's words after `gh`, a reading of the group, the verb and the operands per way of reading
  *  an option gh may not know; null when the segment is not gh. */
 function ghWords(seg) {
-  if (!/^gh(?:\s|$)/.test(seg)) return null;
+  return cobraWords(seg, "gh", GH_VALUELESS);
+}
+
+/** The words after its name of a command built on gh's command library (gh, and GitLab's glab),
+ *  read as that library reads them; null when the segment is not that command. */
+function cobraWords(seg, name, valueless) {
+  if (seg.split(/\s/, 1)[0] !== name) return null;
   const { args, unread } = argumentsOf(seg);
   const rest = args.slice(1);
   const positionals = (greedy) => {
@@ -1794,7 +2237,7 @@ function ghWords(seg) {
       if (/^-/.test(w) && w.length > 1) {
         // `--name value` and `-n value`: the value goes with the option (gh's way of finding its
         // command); `--name=value`, `-nvalue` and a cluster carry theirs.
-        if (greedy && !w.includes("=") && (/^--[^-]/.test(w) || w.length === 2) && !GH_VALUELESS.has(w)) i += 1;
+        if (greedy && !w.includes("=") && (/^--[^-]/.test(w) || w.length === 2) && !valueless.has(w)) i += 1;
         continue;
       }
       out.push(w);
@@ -1820,8 +2263,14 @@ function ghRuns(gh, group, verbs) {
 const API_VALUED_SHORT = new Set(["X", "f", "F", "H", "p", "q", "t"]);
 const API_VALUED_LONG = new Set(["--method", "--raw-field", "--field", "--header", "--preview", "--jq", "--template", "--input", "--hostname", "--cache"]);
 function ghApi(gh) {
-  if (!gh.readings.some((p) => p[0] === "api")) return null;
-  const args = gh.args;
+  return apiCall(gh, API_VALUED_SHORT, API_VALUED_LONG);
+}
+
+/** The `api` call of a command built on gh's command library, read with the options that take a
+ *  value in that command; glab's `--form` gives a field, and a body, as `-f` does. */
+function apiCall(words, valuedShort, valuedLong) {
+  if (!words.readings.some((p) => p[0] === "api")) return null;
+  const args = words.args;
   const start = args.indexOf("api");
   let method = null;
   let methodUnread = false;
@@ -1832,7 +2281,7 @@ function ghApi(gh) {
     if (name === "-X" || name === "--method") {
       method = String(value ?? "").toUpperCase();
       if (/[$`]/.test(String(value ?? ""))) methodUnread = true;
-    } else if (["-f", "-F", "--field", "--raw-field"].includes(name)) fields.push(String(value ?? ""));
+    } else if (["-f", "-F", "--field", "--raw-field", "--form"].includes(name)) fields.push(String(value ?? ""));
     else if (name === "--input") input = true;
   };
   for (let i = start + 1; i < args.length; i += 1) {
@@ -1845,7 +2294,7 @@ function ghApi(gh) {
       const eq = w.indexOf("=");
       const name = eq < 0 ? w : w.slice(0, eq);
       let value = eq < 0 ? null : w.slice(eq + 1);
-      if (value === null && API_VALUED_LONG.has(name)) {
+      if (value === null && valuedLong.has(name)) {
         value = args[i + 1] ?? "";
         i += 1;
       }
@@ -1856,7 +2305,7 @@ function ghApi(gh) {
       // A cluster: letters that take no value (`-i`), then at most one that takes the rest of
       // the word, an `=` before it dropped, or the next word.
       for (let c = 1; c < w.length; c += 1) {
-        if (!API_VALUED_SHORT.has(w[c])) continue;
+        if (!valuedShort.has(w[c])) continue;
         let value = w.slice(c + 1).replace(/^=/, "");
         if (value === "") {
           value = args[i + 1] ?? "";
@@ -1883,7 +2332,7 @@ const exposesOrRenames = (fields) => fields.some((f) => /^visibility=public$/i.t
 
 /** A repository created through the API, and public. GitHub makes it public unless the body says
  *  otherwise: `private` defaults to false for POST user/repos and POST orgs/{org}/repos (REST
- *  reference, version 2026-03-10, read on 12/10/2026; found by a user on 10/10/2026, where
+ *  reference, version 2026-03-10, read on 12/10/2026; found on 10/10/2026, where
  *  the rule asked only when "public" was written out). So a creation asks unless it says private:
  *  `private=true`, or, for an organisation's (the only one of the two that documents
  *  `visibility`), a visibility of private or internal. A `visibility=public` asks whatever else is
@@ -1900,10 +2349,11 @@ function createsPublicRepo(api) {
 
 /** What publishes on the forge, read on `gh`'s own words: a pull request merged (on these
  *  projects the main branch is production), a deployment run again, and the same through the
- *  API (`PUT .../pulls/N/merge`, `POST .../merges`, `POST .../actions/runs/N/rerun`). */
+ *  API (`PUT .../pulls/N/merge`, `POST .../merges`, `POST .../actions/runs/N/rerun`). GitLab's
+ *  command line is read on its own words (glabPublishes). */
 function forgePublishes(seg) {
   const gh = ghWords(seg);
-  if (!gh) return false;
+  if (!gh) return glabPublishes(seg);
   if (ghRuns(gh, "pr", ["merge"]) || ghRuns(gh, "run", ["rerun"])) return true;
   const api = ghApi(gh);
   if (!api || api.method === "GET") return false;
@@ -1916,10 +2366,11 @@ function forgePublishes(seg) {
  *  repository deleted, renamed, made public (an edit, or a creation) or transferred, a release
  *  deleted, a secret or a variable removed, whatever the API is asked to DELETE (an access, a
  *  member, a branch, an invitation), and a repository made public or renamed through the API. A
- *  method the command line does not show (a variable) is asked about too. */
+ *  method the command line does not show (a variable) is asked about too. GitLab's command line
+ *  is read on its own words (glabDestroys). */
 function forgeDestroys(seg) {
   const gh = ghWords(seg);
-  if (!gh) return false;
+  if (!gh) return glabDestroys(seg);
   if (ghRuns(gh, "repo", ["delete", "rename"])) return true;
   if (ghRuns(gh, "release", ["delete", "delete-asset"])) return true;
   if (ghRuns(gh, "secret", ["delete", "remove"]) || ghRuns(gh, "variable", ["delete", "remove"])) return true;
@@ -1932,6 +2383,106 @@ function forgeDestroys(seg) {
   if (/(?:^|\/)transfer$/.test(api.path)) return true;
   if (api.method !== "GET" && new RegExp(`^${REPO_PATH}$`).test(api.path) && exposesOrRenames(api.fields)) return true;
   return createsPublicRepo(api);
+}
+
+// ── glab, read as glab reads it (lot 7, 5f-5) ───────────────────────────────────────────────
+// GitLab's command line is built on gh's command library and finds its command the same way:
+// `glab mr -R grp/app merge 12` is `glab mr merge`. Its groups and verbs go by other names as
+// well (`glab project` is `glab repo`, `glab pipeline` is `glab ci`, `glab var` is
+// `glab variable`, `glab mr accept` is `glab mr merge`; read in its documentation on
+// 2026-10-12), and each gesture is read under all of them. The questions are gh's, gesture for
+// gesture, with what GitLab has and GitHub has not: a secure file, a token of a project or a
+// group, a project made internal (seen by every account of the instance).
+
+/** glab's words after `glab`, read as ghWords reads gh's; null when the segment is not glab. */
+function glabWords(seg) {
+  return cobraWords(seg, "glab", GLAB_VALUELESS);
+}
+
+/** The options of glab that take no value, written before a verb in the wild. */
+const GLAB_VALUELESS = new Set(["-h", "--help"]);
+
+/** glab's groups and verbs that publish or destroy, each under every name glab knows it by. */
+const GLAB = {
+  repo: ["repo", "project"],
+  mr: ["mr"],
+  ci: ["ci", "pipe", "pipeline"],
+  release: ["release"],
+  variable: ["variable", "var"],
+  securefile: ["securefile"],
+  token: ["token"],
+  deployKey: ["deploy-key"],
+};
+
+/** Whether one of the readings runs the command named level by level, each level the list of
+ *  the names it goes by (`GLAB.repo, ["members"], ["remove"]`). */
+function runsCommand(words, ...levels) {
+  return words.readings.some((p) => levels.every((names, k) => names.includes(p[k])));
+}
+
+/** `glab api`, read as glab reads it (its source, read on 2026-10-12): its method in every
+ *  spelling, POST when fields, a form or an input are given without one, its endpoint without
+ *  host, `api/v4/`, leading slash or query, and its fields as typed (`-f`, `-F`, `--field`,
+ *  `--raw-field`, `--form`). `methodUnread` when the method is not on the command line. */
+const GLAB_API_VALUED_SHORT = new Set(["X", "f", "F", "H"]);
+const GLAB_API_VALUED_LONG = new Set(["--method", "--raw-field", "--field", "--form", "--header", "--input", "--hostname", "--output", "--placeholder"]);
+function glabApi(gl) {
+  const call = apiCall(gl, GLAB_API_VALUED_SHORT, GLAB_API_VALUED_LONG);
+  return call && { ...call, path: call.path.replace(/^api\/v4\//, "") };
+}
+
+const PROJECT_PATH = "projects/[^/]+";
+/** A field that makes a GitLab project seen beyond its members (public, or internal: every
+ *  signed-in account of the instance), or renames it (its name, or its path in its address). */
+const glabExposesOrRenames = (fields) => fields.some((f) => /^visibility=(?:public|internal)$/i.test(f) || /^(?:name|path)=./.test(f));
+
+/** What publishes on GitLab, read on glab's own words: a merge request merged (`merge`,
+ *  `accept`), a job run again (`ci retry`), and the same through the API
+ *  (`PUT .../merge_requests/N/merge`, `POST .../pipelines/N/retry`, `POST .../jobs/N/retry`).
+ *  Starting a pipeline passes, as `gh workflow run` does. */
+function glabPublishes(seg) {
+  const gl = glabWords(seg);
+  if (!gl) return false;
+  if (runsCommand(gl, GLAB.mr, ["merge", "accept"]) || runsCommand(gl, GLAB.ci, ["retry"])) return true;
+  const api = glabApi(gl);
+  if (!api || api.method === "GET") return false;
+  return new RegExp(`^${PROJECT_PATH}/(?:merge_requests/[^/]+/merge|pipelines/[^/]+/retry|jobs/[^/]+/retry)$`).test(api.path);
+}
+
+/** What destroys, exposes or moves something on GitLab, read on glab's own words: a project
+ *  deleted, transferred, or created public or internal, a release deleted, a variable or a
+ *  secure file removed, a member, a token or a deploy key taken away, whatever the API is asked
+ *  to DELETE, and a project transferred, made seen or renamed through the API. A method the
+ *  command line does not show (a variable) is asked about too. */
+function glabDestroys(seg) {
+  const gl = glabWords(seg);
+  if (!gl) return false;
+  if (runsCommand(gl, GLAB.repo, ["delete", "transfer"]) || runsCommand(gl, GLAB.release, ["delete"])) return true;
+  if (runsCommand(gl, GLAB.variable, ["delete", "remove"]) || runsCommand(gl, GLAB.securefile, ["remove", "rm", "delete"])) return true;
+  if (runsCommand(gl, GLAB.repo, ["members"], ["remove"]) || runsCommand(gl, GLAB.token, ["revoke", "rm"]) || runsCommand(gl, GLAB.deployKey, ["delete"])) return true;
+  if (runsCommand(gl, GLAB.repo, ["create"]) && createsSeenProject(gl.args)) return true;
+  const api = glabApi(gl);
+  if (!api) return false;
+  if (api.method === "DELETE" || api.methodUnread) return true;
+  if (/(?:^|\/)transfer$/.test(api.path) || /^groups\/[^/]+\/projects\/[^/]+$/.test(api.path)) return true;
+  if (api.method !== "GET" && new RegExp(`^${PROJECT_PATH}$`).test(api.path) && glabExposesOrRenames(api.fields)) return true;
+  return api.method === "POST" && /^projects(?:\/user\/[^/]+)?$/.test(api.path) && api.fields.some((f) => /^visibility=(?:public|internal)$/i.test(f));
+}
+
+/** Whether `glab repo create` makes the project public or internal: `--public` or `--internal`
+ *  (with `=true` or the like), or `-P` alone or in a cluster before a letter that takes a value
+ *  (`-sP` is public; in `-dP`, `P` is the description). */
+const CREATE_VALUED_SHORT = new Set(["d", "g", "n", "t"]);
+function createsSeenProject(args) {
+  return args.some((w) => {
+    if (/^--(?:public|internal)(?:=(?:true|t|1))?$/i.test(w)) return true;
+    if (!/^-[^-]/.test(w)) return false;
+    for (const c of w.slice(1)) {
+      if (c === "P") return true;
+      if (CREATE_VALUED_SHORT.has(c) || c === "=") return false;
+    }
+    return false;
+  });
 }
 
 // ── A secret read onto the screen ─────────────────────────────────────────────────────────────
@@ -1962,7 +2513,7 @@ function outputSentAway(seg) {
 const PLAIN_FIELD = /(?:^|_)(?:id|name|at|login|user|username|email|slug|region|host|handle)$/i;
 
 /** Whether the segment is a runtime launching a reading of the vault that PRINTS a secret:
- *  `vault.mjs get <item> [field]`, the organisation side's `bw-org.mjs get-secret <space> <name> [field]`, and
+ *  `vault.mjs get <item> [field]`, the organisation side's `org.mjs get-secret <space> <name> [field]` (and `bw-org.mjs`, its name before the seam), and
  *  `apply-bienvenue.mjs --print-secret`. Reading the script's own file (`cat`, `grep`) is not
  *  launching it, and its other verbs print no secret. */
 function printsSecret(seg) {
@@ -1972,7 +2523,7 @@ function printsSecret(seg) {
   const launched = (name) => list.findIndex((w, i) => i > 0 && base(w) === name);
   const vault = launched("vault.mjs");
   if (vault > 0 && list[vault + 1]?.value === "get") return !PLAIN_FIELD.test(list[vault + 3]?.value ?? "");
-  for (const name of ["bw-org.mjs"]) {
+  for (const name of ["org.mjs", "bw-org.mjs"]) {
     const org = launched(name);
     if (org > 0 && list[org + 1]?.value === "get-secret") return !PLAIN_FIELD.test(list[org + 4]?.value ?? "");
   }
@@ -1982,13 +2533,6 @@ function printsSecret(seg) {
 
 const SECRET_ON_SCREEN =
   "This would print a secret's value into the conversation: nothing takes the output of this read. Read it into a shell variable and use it in the same command (`VAL=$(node <script> get <ITEM> <field>)`), or send the output to /dev/null when only the exit code matters. A secret is never displayed.";
-
-/** Brevo's applications (3.4.34 / 2.5.13): the routes a project's sending application is made, read,
- *  renewed and deleted at. Their READS give the secret of every project's application in clear, to
- *  the account's key: a raw call there, whatever its method, would put them in the conversation, or
- *  cut a project's mail. The plugin's email-key.mjs calls them in its own process and never prints a
- *  secret (rule 5d). */
-export const BREVO_APP_STORE = /https?:\/\/api\.brevo\.com\/v3\/app-store\/apps(?=[/?#"'\s]|$)/i;
 
 export function decide(command, inherited = new Map(), vars = new Map(), carried = false, quiet = false) {
   if (!command || typeof command !== "string") return null;
@@ -2021,14 +2565,14 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     // it. Not when a substitution wrote the value: the line does not show what it prints.
     if (!inner.length) {
       for (const [name, typed] of assignmentsOf(outer)) {
-        // A value built on a variable already read is read through it (`B="$A/register.mjs"`).
+        // A value built on a variable already read is read through it (`B="$A/clock.mjs"`).
         const { values } = valuesOf(typed, vars);
         if (!vars.has(name)) vars.set(name, new Set());
         for (const value of values) if (vars.get(name).size < READINGS) vars.get(name).add(value);
       }
     }
     // A brace the guard could not unfold (past BRACE_LIMIT words): what it stages or pushes
-    // cannot be read, so it is asked about rather than let through (outside review, 3.3.5).
+    // cannot be read, so it is asked about rather than let through (3.3.5).
     if (unread) {
       keep(ASK, "This command unfolds its braces past what the guard reads, so what it would run cannot be told. Write the words out, or confirm with the user first.");
     }
@@ -2055,7 +2599,7 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     // Any other segment whose words the command line put in variables: judged also as the line the
     // shell runs, every reading of it, on its own. `X=push; git $X --force`, `G=git; $G push`,
     // `C="git push --force origin main"; $C` and `A=-A; git add $A` walked past every rule on the
-    // words, which read the segment as typed (outside review of the 3.4.14). The segment is then
+    // words, which read the segment as typed (3.4.14). The segment is then
     // read as typed, as before: reading more can only ask more.
     const spelled = wordsThroughVariables(seg, vars);
     if (spelled) {
@@ -2065,9 +2609,24 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
       }
     }
 
+    // A runtime's script, read as the runtime reads its options (runtimeLaunch, 14/12/2026). When the
+    // command line is not the plain `<runtime> <script> <arguments>` (an option, a redirection or code
+    // before the script, a preload, NODE_OPTIONS, an option the guard does not know), or names the
+    // script by another spelling of its path, each reading is judged as that plain line, on its own:
+    // an option written before the script never stands in for it. The rules on a facade read the
+    // plain line only (launchedScript); the segment is then read as typed by the others, as before.
+    const launch = runtimeLaunch(seg, nodeOptionsOf(outer, vars));
+    if (launch) {
+      for (const reading of launch.readings) {
+        if (launch.plain && reading.path === reading.typed) continue;
+        const verdict = decide(reading.line, env, undefined, substituted, unseen);
+        if (verdict) keep(verdict.decision, verdict.reason);
+      }
+    }
+
     // `xargs` runs the command that follows its options, with what its input brings:
     // `echo main | xargs git push origin` is a push, and `echo 'git push' | xargs -I{} bash
-    // -c '{}'` rebuilds the line it runs, one step further than `tee` (outside review,
+    // -c '{}'` rebuilds the line it runs, one step further than `tee` (
     // 3.2.6). Judged as xargs would build it when the input is on the command line, and as
     // written otherwise.
     // `find -exec` runs its command for every file found: judged as written.
@@ -2106,11 +2665,27 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
       continue;
     }
 
+    // PowerShell or cmd handed a command runs it: `powershell -Command "git push"`, `pwsh -c ...`,
+    // `powershell -EncodedCommand <base64>`, `cmd /c "git push"`. What it is handed is read the way
+    // that shell reads it (powershell.mjs) and judged like any line; what that reading cannot follow,
+    // or a reading that did not load, is asked about rather than let through (R7: these launches,
+    // like the PowerShell tool itself, walked past every rule until then).
+    if (/^(?:powershell|pwsh|cmd)(?:\.exe)?(?:\s|$)/i.test(seg)) {
+      const handed = powershell ? powershell.launched(words(seg).map((w) => w.value)) : { ask: POWERSHELL_OFF };
+      const read = handed?.ps !== undefined ? powershell.readPowerShell(handed.ps) : { lines: handed?.lines ?? [], asks: handed?.ask ? [handed.ask] : [] };
+      for (const line of read.lines) {
+        const verdict = decide(line);
+        if (verdict) keep(verdict.decision, verdict.reason);
+      }
+      for (const reason of read.asks) keep(ASK, reason);
+      continue;
+    }
+
     // A shell that reads its script from elsewhere runs it just the same: `bash <<'EOF'`
     // runs the heredoc's body, `bash <<< '...'` its word, `echo '...' | bash` what the echo
     // prints, `bash <(echo ...)` what the substitution prints. A heredoc's body is data for
     // every other command, and the scanner reads it as such; here it IS the script, and it
-    // goes through the same decision (outside review, 3.2.4: once the scanner stopped
+    // goes through the same decision (3.2.4: once the scanner stopped
     // cutting heredoc bodies into segments, `bash <<'EOF'` then `git push` walked past).
     // Where the script cannot be read from the command line (a file, curl, a program),
     // nothing is judged: this guard reads commands, it does not run them.
@@ -2118,7 +2693,7 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     // substitution PRINTS. The substitution itself is judged (an echo, nothing to say), its
     // output is not, because it only exists at run time, like a variable expanded as a
     // command when the line does not set it (3.4.15), or a downloaded script. The scripts'
-    // own checks hold beyond it (outside review, 3.2.6).
+    // own checks hold beyond it (3.2.6).
     const scripts = scriptsOf(parts, index, seg);
     if (scripts !== null) {
       for (const script of scripts) {
@@ -2135,20 +2710,24 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     //    foreign is pending. The prefix makes that intent explicit and
     //    visible in the command itself.
     //    `git add :/` and `git add ':(top)'` are the same sweep, and from a
-    //    subfolder they take MORE than the refused `.` (outside review, 3.2.4).
-    //    The prefix is documented in the README and in the skills that need
-    //    it, and deliberately NOT in the reason below: that text is read by
-    //    the model, which is also who can type the prefix. A refusal that
-    //    names its own bypass is bypassed by its reader (outside review,
-    //    2.9.5). Same for the push rule.
+    //    subfolder they take MORE than the refused `.` (3.2.4).
+    //    Since 3.5.0 that escape, like the push one, is read from the
+    //    environment Claude Code was launched in, set by a human before the
+    //    session, never from the command: a prefix typed in the command is
+    //    typed by the model, and a guard the model can lift by typing is no
+    //    guard (decided 26/11/2026, applied 09/12/2026, after a push went out
+    //    under the prefix without the question). A prefix still typed is
+    //    named back to the person (TYPED_PREFIX). The escape is documented in
+    //    the README, never in the reason below, which the model reads.
     //    The options are read as git reads them (see "An option, as git reads it"): by a
     //    prefix, in a cluster, wherever they stand, and never when they are another option's
     //    value (`git commit -m -a` is a commit whose message is "-a").
     if (addSweeps(seg) || sweepingPathspecs(seg) || commitSweeps(seg)) {
-      if (env.get("HYPERVIBE_GUARD_ALLOW_SWEEP") === "1") continue;
+      if (process.env.HYPERVIBE_GUARD_ALLOW_SWEEP === "1") continue;
       keep(
         DENY,
-        "Sweeping stage refused: on 2026-08-17 it swept another session's uncommitted work into a commit. Stage nominatively instead: `git add <file> [<file>...]`, then `git commit -m ...`. Check `git status --short` first if you are unsure what is pending.",
+        "Sweeping stage refused: on 2026-08-17 it swept another session's uncommitted work into a commit. Stage nominatively instead: `git add <file> [<file>...]`, then `git commit -m ...`. Check `git status --short` first if you are unsure what is pending." +
+          (env.get("HYPERVIBE_GUARD_ALLOW_SWEEP") ? TYPED_PREFIX : ""),
       );
       continue;
     }
@@ -2173,8 +2752,8 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     //    A dry run publishes nothing, when it is one as git reads it (see "A flag that spares
     //    a question").
     if (/^git\s+(-\S+\s+)*push\b/.test(seg) && (substituted || !pushIsDryRun(seg))) {
-      if (env.get("HYPERVIBE_GUARD_ALLOW_PUSH") === "1") continue;
-      keep(ASK, PUSH_REASON);
+      if (process.env.HYPERVIBE_GUARD_ALLOW_PUSH === "1") continue;
+      keep(ASK, PUSH_REASON + (env.get("HYPERVIBE_GUARD_ALLOW_PUSH") ? TYPED_PREFIX : ""));
       continue;
     }
 
@@ -2183,7 +2762,8 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     //     question as a push, which the guard asked while `gh pr merge` walked past (lot 7
     //     inventory, 06/10/2026). And what destroys, exposes or moves something on the forge
     //     (forgeDestroys). Reads pass, and so do the gestures that create or write
-    //     (`gh pr create`, `gh secret set`, `gh workflow run`).
+    //     (`gh pr create`, `gh secret set`, `gh workflow run`). GitLab's command line (glab) gets
+    //     the same questions, read on its own words (lot 7, 5f-5).
     if (forgePublishes(seg)) {
       keep(
         ASK,
@@ -2202,7 +2782,7 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     // 3. Deploying straight to production, bypassing the git history.
     //    `--target production` is Vercel's own long form of `--prod`, and
     //    `vercel build --prod` builds locally and deploys nothing: not a
-    //    deploy, so not a question (outside review, 3.0.4).
+    //    deploy, so not a question (3.0.4).
     if (
       /^vercel\b/.test(seg) &&
       !/^vercel\s+build\b/.test(seg) &&
@@ -2220,12 +2800,11 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     // 3b. Deploying a Cloudflare worker, or writing one of its secrets. The
     //     shared clock holds account-level keys for every project (Neon,
     //     Cloudflare, email): a deploy publishes code that runs with them, a
-    //     `secret put` rewrites one. The plugin's own scripts drive wrangler
-    //     from Node (ensure.mjs, register.mjs), which the hook does not see and
-    //     which sit behind their skills' confirmations; this covers the model
-    //     reaching for wrangler directly (outside review, 2.9.5).
-    //     A `--dry-run` deploys nothing, like `git push --dry-run` above, when it is one as
-    //     wrangler reads it.
+    //     `secret put` rewrites one. The plugin's own clock facade drives the
+    //     deployment from Node, which the hook does not see: rule 9 asks before
+    //     its verbs that change the clock; this covers the model reaching for
+    //     wrangler directly (2.9.5).
+    //     A `--dry-run` deploys nothing, like `git push --dry-run` above.
     if (
       /^wrangler\s+(deploy|publish|versions\s+deploy|secret\s+(put|bulk))\b/.test(seg) &&
       (substituted || !wranglerIsDryRun(seg))
@@ -2239,9 +2818,10 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
 
     // 3c. Removing something at a provider through its own command line: a site, one of its
     //     variables or domains (`vercel rm`, `vercel env rm`), a worker, a bucket, a file, a
-    //     database (`wrangler delete`, `wrangler r2 bucket delete`, `wrangler d1 delete`), a bucket
-    //     or a file of an S3 storage (`aws s3 rb`, `aws s3 rm`). The raw calls to the same providers
-    //     already asked (5b); their command lines passed (review of 19/11/2026).
+    //     database (`wrangler delete`, `wrangler r2 bucket delete`), a resource at Scaleway
+    //     (`scw ... delete`), a bucket or a file of an S3 storage (`aws s3 rb`, `aws s3 rm`). The
+    //     raw calls to the same providers already asked (5b); their command lines passed (review
+    //     of 19/11/2026). The harness's own scripts ask for themselves, and never type these.
     if (providerCliRemoves(seg, substituted)) {
       keep(
         ASK,
@@ -2260,24 +2840,24 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     }
 
     // 4. Schema push. On this stack the local database IS production.
-    //    Escape hatch, but NOT the same shape as the push and sweep ones: the
+    //    Escape hatch read like the push and sweep ones (since 3.5.0): the
     //    hook cannot tell a throwaway database (a demo built live on stage)
     //    from production, and a prefix typed by the model in the command would
     //    let the model decide that. So this exception is read from the
     //    environment Claude Code was launched in, set by a human before the
-    //    session, never from the command line (outside review, 3.1.4).
+    //    session, never from the command line (3.1.4).
     //    Documented in the README, never in the reason below, which the model
     //    reads.
     //    The monorepo form (`pnpm --filter web db:push`, `pnpm -r db:push`) is
-    //    the one _convert-to-turborepo generates: same push, same question.
+    //    the one a project converted before carries: same push, same question.
     if (
-      /(^|\s)(pnpm|npm|yarn|bun)\s+(?:(?:--filter(?:=\S+|\s+\S+)|-F\s+\S+|-r|--recursive|-w|--workspace(?:=\S+|\s+\S+)?|--prefix(?:=\S+|\s+\S+)|-C\s+\S+|--dir\s+\S+)\s+)*(?:run\s+)?db:push\b/.test(seg) ||
+      /(^|\s)(pnpm|npm|yarn|bun)\s+(?:(?:--filter(?:=\S+|\s+\S+)|-F\s+\S+|-r|--recursive|-w|--workspace(?:=\S+|\s+\S+)?|--prefix(?:=\S+|\s+\S+)|-C\s+\S+|--dir\s+\S+|--cwd(?:=\S+|\s+\S+))\s+)*(?:run\s+)?db:push\b/.test(seg) ||
       /drizzle-kit\s+push\b/.test(seg)
     ) {
       if (process.env.HYPERVIBE_GUARD_ALLOW_DB_PUSH === "1") continue;
       keep(
         ASK,
-        "A schema push writes to the live database (on this stack the local one IS production). First run the plugin's scripts/neon/schema-drift.mjs from the folder holding drizzle.config (read-only): exit 3 lists the tables and columns the push would drop or truncate. Then confirm with the user, and make sure the change is additive or migrated.",
+        DB_PUSH_REASON,
       );
       continue;
     }
@@ -2285,25 +2865,163 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     // 5. Cloud deletions. /delete-project already double-confirms; this covers
     //    the script being reached any other way. Only when a runtime LAUNCHES
     //    it: `cat` or `grep` on the file is a read, and asking there is the
-    //    same wolf rule 6 stopped crying on 3.0.1 (outside review, 3.0.4).
+    //    same wolf rule 6 stopped crying on 3.0.1 (3.0.4).
     if (/^(?:node|bun|deno|tsx)\s/.test(seg) && /execute-deletions\.mjs/.test(seg)) {
       keep(
         ASK,
-        "Irreversible cloud deletions (Vercel, Neon, R2, DNS, and the GitHub repository /bootstrap created for the project). This runs only inside /delete-project, after its explicit double confirmation.",
+        "Irreversible cloud deletions (the project's site, database, storage, DNS, and the code repository /bootstrap created for it). This runs only inside /delete-project, after its explicit double confirmation.",
       );
       continue;
+    }
+    // The facades of the database, the site, the storage, the processes and the AI keys
+    // (scripts/<capacity>/<facade>.mjs): their gestures that destroy, take out of service, cut an
+    // access in service, publish or bill ask (DB_ASKS, HOST_ASKS, STORAGE_ASKS, and the
+    // examples of GUARDED_FACADES). Each facade takes its verb as the first word after it, read here
+    // the way the clock's and the forge's are: the facade's own folder, or its bare name after `cd`
+    // (`cd scripts/db && node db.mjs destroy ...` walked past rules that looked for a slash before
+    // the name, R7), and a verb the command line does not show asks, as on the facades of lot 8.
+    // The facades themselves demand the exact name (and, to destroy, a backup or its explicit
+    // refusal); this asks the person before the model launches them. Only when a runtime launches
+    // the facade: reading its file is not running it, and its other verbs read or create.
+    const facadeLaunch = launchedScript(seg);
+    if (isFacade(facadeLaunch, "db", "db.mjs")) {
+      const [verb] = operandsOf(words(facadeLaunch.rest));
+      if (hiddenWord(verb)) {
+        keep(ASK, hiddenVerb("the database's facade", "destroy a database, take it out of service or cut an access"));
+        continue;
+      }
+      if (DB_ASKS.has(verb?.value)) {
+        keep(
+          ASK,
+          "This destroys a database or one of its copies with its data, takes a database out of service, cuts an access in service, or renews a password (a brief outage). Say which database, by name, and confirm with the user.",
+        );
+        continue;
+      }
+      // Putting a copy of the backup back (`restore-backup --copy`): a NEW database is made and
+      // billed at the provider, and one pass runs on the clock. The project's own database is never
+      // written to, but whether a restoration happens, and from which copy, is the person's to say.
+      // Its list (without --copy) only reads.
+      if (verb?.value === "restore-backup" && /\s--copy(?:[\s=]|$)/.test(seg)) {
+        keep(
+          ASK,
+          "This puts a copy of the database's backup back into a NEW database (made and billed at the provider, by one pass of the clock); the project's database is not touched. Say which copy, and confirm with the user.",
+        );
+        continue;
+      }
+      // Putting an export of the database back (`restore-export --from`): a NEW database is made at
+      // the provider (billed where its plan bills one), or, with --into-project, the project's own
+      // database is overwritten (a copy of it kept first). Which export, and where, is the person's
+      // to say. Its list (without --from) and a dry run only read; a dry run asks all the same when
+      // the segment carries a substitution (its words may not be the ones the command receives).
+      if (verb?.value === "restore-export" && /\s--from(?:[\s=]|$)/.test(seg) && (substituted || !carries(seg, "--dry-run"))) {
+        keep(
+          ASK,
+          "This puts an export of the database back: into a NEW database (made at the provider, billed where its plan bills one), or, with --into-project, OVER the project's database (everything written since that export is lost; a copy of it is kept first). Say which export and where, and confirm with the user.",
+        );
+        continue;
+      }
+    }
+    // The script that puts online what just changed where the site's host builds it (publish.mjs):
+    // a publication, as `deploy` to production is, unless it only asks how the project goes online
+    // (--check), keeps following a deployment already started (--id), or deploys a preview.
+    if (isFacade(facadeLaunch, "host", "publish.mjs")) {
+      const said = operandsOf(words(facadeLaunch.rest)).map((w) => w.value);
+      if (!said.includes("--check") && !said.includes("--id") && (substituted || !deploysToPreview(seg))) {
+        keep(ASK, HOST_DEPLOY_REASON);
+        continue;
+      }
+    }
+    // The site: `deploy` to production (its default environment: a direct deploy, which the rule on
+    // the host's own tool asks for), `suspend` (the site goes offline), `destroy` (the site and its
+    // deployments, for good), `delete-preview`, `vars remove` (a variable leaves the site: it may be
+    // one production reads), `domain detach` (an address the site answers at goes), `disconnect`
+    // (the site's link to its repository goes: a push no longer deploys it through the host), and
+    // `always-on --on` (an instance kept running, billed every month). Its other verbs read, create,
+    // or write a value the person gave (lot 5).
+    if (isFacade(facadeLaunch, "host", "host.mjs")) {
+      const [verb, ...rest] = operandsOf(words(facadeLaunch.rest));
+      const sub = rest.find((w) => !w.value.startsWith("-"));
+      if (hiddenWord(verb) || ((verb?.value === "vars" || verb?.value === "domain") && hiddenWord(sub))) {
+        keep(ASK, hiddenVerb("the site's facade", "deploy the site, take it offline, destroy it or take one of its addresses or variables off"));
+        continue;
+      }
+      if (verb?.value === "deploy" && (substituted || !deploysToPreview(seg))) {
+        keep(ASK, HOST_DEPLOY_REASON);
+        continue;
+      }
+      if (
+        HOST_ASKS.has(verb?.value) ||
+        (verb?.value === "vars" && sub?.value === "remove") ||
+        (verb?.value === "domain" && sub?.value === "detach") ||
+        (verb?.value === "always-on" && /\s--on(?:\s|$)/.test(seg))
+      ) {
+        keep(
+          ASK,
+          "This deploys the site to production, takes it offline, destroys it or one of its previews, removes one of its variables, takes one of its addresses off, unlinks it from its repository, or keeps it running at a monthly cost. Say which site, and confirm with the user.",
+        );
+        continue;
+      }
+    }
+    // The storage: destroying a bucket empties it, then deletes it, every file for good (storage lot,
+    // 19/09/2026); `remove-access` takes a project's keys to its bucket away and `revoke` a principal
+    // out of a bucket's policy: whatever reads or writes its files with them stops, as a database's
+    // `remove-access` (R7, constat M1: these two passed while the database's asked).
+    if (isFacade(facadeLaunch, "storage", "storage.mjs")) {
+      const [verb] = operandsOf(words(facadeLaunch.rest));
+      if (hiddenWord(verb)) {
+        keep(ASK, hiddenVerb("the storage's facade", "destroy a bucket or cut an access to it"));
+        continue;
+      }
+      if (verb?.value === "destroy") {
+        keep(
+          ASK,
+          "Destroying a bucket deletes every file it holds, for good. Confirm with the user, and check the bucket's name and residency are the intended ones.",
+        );
+        continue;
+      }
+      if (STORAGE_ASKS.has(verb?.value)) {
+        keep(
+          ASK,
+          "This takes an access in service to a bucket away (a project's keys, or a principal of its policy): whatever reads or writes its files with it stops. Say which project or principal, and confirm with the user.",
+        );
+        continue;
+      }
+    }
+    // An AI key revoked (`ai-setup.mjs revoquer`): the site or the agent that calls a model with it
+    // stops until it has a new one (R7, constat 7.9).
+    if (isFacade(facadeLaunch, "ai", "ai-setup.mjs")) {
+      const [verb] = operandsOf(words(facadeLaunch.rest));
+      if (hiddenWord(verb) || verb?.value === "revoquer") {
+        keep(
+          ASK,
+          "This revokes an AI key (or launches the AI script with a verb the command line does not show): the site or the agent that calls a model with it stops until it has a new one. Say which key, and confirm with the user.",
+        );
+        continue;
+      }
+    }
+    // The same through the AI capability's facade (22/11/2026): a key revoked, or every key of a
+    // project revoked (`remove`, which /delete-project runs after its own confirmation).
+    if (isFacade(facadeLaunch, "ai", "ai.mjs")) {
+      const [verb] = operandsOf(words(facadeLaunch.rest));
+      if (hiddenWord(verb) || verb?.value === "revoke" || verb?.value === "remove") {
+        keep(
+          ASK,
+          "This revokes an AI key, or every AI key of a project (or launches the AI facade with a verb the command line does not show): the site or the agent that calls a model with it stops until it has a new one. Say which key, and confirm with the user.",
+        );
+        continue;
+      }
     }
 
     // 5b. A raw call that destroys or rewrites at a provider this plugin operates (DELETE,
     //     and PUT or PATCH where they overwrite): a project, a database branch with its data,
     //     a DNS record, a key in service. The harness has scripts for these, which check the
     //     provider's answers; a bare curl does not. First written for the database provider
-    //     alone, now every management API the plugin's own scripts call (outside review,
+    //     alone, now every management API the plugin's own scripts call (
     //     3.2.5: a Vercel project and a Cloudflare DNS record went unasked). Reads (GET) and
     //     creations (POST) pass.
     //     An address the command line put in a variable is read through it: the call is judged as
-    //     typed AND as the shell will run it (outside review of the 3.4.11), the config the line
-    //     feeds curl on its standard input included (outside review of the 3.4.13).
+    //     typed AND as the shell will run it (3.4.11), the config the line
+    //     feeds curl on its standard input included (3.4.13).
     const apiReadings = /^curl\s/.test(seg) ? [seg, ...(wordsThroughVariables(seg, vars) ?? [])] : [seg];
     if (apiReadings.some((s) => destructiveApiCall(s, parts, index, vars))) {
       keep(
@@ -2313,25 +3031,76 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
       continue;
     }
 
-    // 5d. Any raw call to Brevo's applications (BREVO_APP_STORE, 3.4.34 / 2.5.13): a read there
-    //     gives every project's sending secret in clear, and the other calls make, delete or renew a
-    //     project's sending application. Read as 5b reads a call (its address in a variable the line
-    //     sets, the config curl takes on its standard input), and in a script a runtime is handed on
-    //     its command line. The plugin's email-key.mjs does these calls itself, and passes.
+    // 5d. Any raw call to Brevo's applications (BREVO_APP_STORE, 22/11/2026): a read there gives
+    //     every project's sending secret in clear, and the other calls make, delete or renew a
+    //     project's sending application. Read as 5b reads a call (its address in a variable the
+    //     line sets, the config curl takes on its standard input), and in a script a runtime is
+    //     handed on its command line. The email facade does these calls itself, and passes.
     if (
       (/^(?:curl|wget)\s/.test(seg) || /^(?:node|bun|deno|python3?|py)\b[\s\S]*?\s(?:-e|-c|-p|--eval|--print)\s/.test(seg)) &&
       [...apiReadings, fedInput(parts, index) ?? ""].some((s) => BREVO_APP_STORE.test(s))
     ) {
       keep(
         ASK,
-        "This calls Brevo's applications directly: a read there gives the sending secret of every project in clear, into the conversation, and the other calls make, delete or renew a project's sending application. The plugin's email-key.mjs does it without showing a secret (status, mint, revoke, renew). Say why the script does not do, and confirm with the user.",
+        "This calls Brevo's applications directly: a read there gives the sending secret of every project in clear, into the conversation, and the other calls make, delete or renew a project's sending application. The plugin's email facade does it without showing a secret (email.mjs project-keys, project-key, revoke-project-key, renew-project-secret). Say why the facade does not do, and confirm with the user.",
       );
       continue;
     }
 
+    // 5e. A sending domain revoked at Scaleway Transactional Email (SCALEWAY_TEM_REVOKE, 26/11/2026):
+    //     a POST, which 5b lets by, that stops every mail sent from the domain at once. Read as 5b
+    //     reads a call (its address in a variable the line sets, the config curl takes on its
+    //     standard input), and in a script a runtime is handed on its command line.
+    if (
+      (/^(?:curl|wget)\s/.test(seg) || /^(?:node|bun|deno|python3?|py)\b[\s\S]*?\s(?:-e|-c|-p|--eval|--print)\s/.test(seg)) &&
+      [...apiReadings, fedInput(parts, index) ?? ""].some((s) => SCALEWAY_TEM_REVOKE.test(s))
+    ) {
+      keep(
+        ASK,
+        "This revokes a sending domain at Scaleway Transactional Email: every mail sent from that domain stops leaving at once, other projects' included, and a revoked domain is not brought back. The plugin never revokes a domain; it is done in Scaleway's console, by the person. Say which domain, and confirm with the user.",
+      );
+      continue;
+    }
+
+    // 5b ter. Around the question: the list of approvals written by hand, or a script of the harness
+    //     made to read another folder, which may hold modules nobody approved here.
+    if (APPROVALS_FILE.test(outer.replace(/["']/g, "")) && !PLAIN_READ.test(outer.trim())) {
+      keep(ASK, "This touches the list of the modules the person approved (~/.hypervibe/modules/approved.json): what it names runs with their rights. Only own-modules.mjs approve and remove write it. Say why, and confirm with the user.");
+      continue;
+    }
+    if (QUESTIONS_FILE.test(outer.replace(/["']/g, "")) && !PLAIN_READ.test(outer.trim())) {
+      keep(ASK, "This touches the guard's own notes of the questions put to the person (~/.hypervibe/guard/asked.json): written by hand, they would answer in the person's place. Say why, and confirm with the user.");
+      continue;
+    }
+    if (runtimeLaunch(seg) && (env.has(HOME_SETTING) || vars.has(HOME_SETTING) || new RegExp(`\\$env:${HOME_SETTING}\\s*=`, "i").test(command))) {
+      keep(ASK, `This makes the plugin read its settings and its modules in another folder than the person's own (${HOME_SETTING}): the modules approved there run without their yes. It serves the plugin's own tests only. Say which folder and why, and confirm with the user.`);
+      continue;
+    }
+
+    // 5b bis. The person's own modules (scripts/stack/own-modules.mjs): `approve` lets code that did
+    //     not come with the harness run with the person's rights, from then on; `remove` takes a
+    //     service out from under the projects that use it. Listing, drafting, checking stay free.
+    if (isFacade(launchedScript(seg), "stack", "own-modules.mjs")) {
+      const said = operandsOf(words(launchedScript(seg).rest));
+      // Wherever the word stands: an option written before it changes nothing to what is asked.
+      const verb = said.find((w) => OWN_MODULE_ASKS.has(w.value)) ?? said[0];
+      if (hiddenWord(verb)) {
+        keep(ASK, hiddenVerb("the command of your own modules", "approve one, or remove one that projects use"));
+        continue;
+      }
+      if (OWN_MODULE_ASKS.has(verb?.value)) {
+        keep(
+          ASK,
+          verb.value === "approve"
+            ? "This approves a module that does not come with the plugin: from now on its code runs on this computer, with the person's rights and the keys it asks for. Say which service, which hosts it calls and which keys it reads, and confirm with the user."
+            : "This takes one of the person's own modules out of use (its folder is set aside, nothing is touched at the service): the projects that use it are refused by name until another service is chosen. Say which one, and confirm with the user.",
+        );
+        continue;
+      }
+    }
     // 5c. A change at a domain's registrar: its nameservers, or the records the registrar keeps
     //     for it. The whole domain moves with it, its site and its mail, and a rewrite at
-    //     Cloudflare already asked (5b) while this, heavier, passed (outside review, 3.4.10).
+    //     Cloudflare already asked (5b) while this, heavier, passed (3.4.10).
     //     Reads pass, as each registrar says them (REGISTRAR_APIS).
     if (apiReadings.some((s) => registrarChange(s, parts, index, vars))) {
       keep(
@@ -2345,21 +3114,21 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     //    carries the same check for SQL passed by file or heredoc.
     //    Only when a runtime LAUNCHES the script: `grep "DROP" run-sql.mjs` is
     //    a read, and it used to be refused because the segment carried the
-    //    file name and a quoted keyword (outside review, 2.9.5). Exactly the
+    //    file name and a quoted keyword (2.9.5). Exactly the
     //    wolf the note at the top of this file says to avoid.
     if (statementsDestructrices && /^(?:node|bun|deno|tsx)\s/.test(seg) && /run-sql\.mjs/.test(seg)) {
       // The SAME check as run-sql.mjs, read from the same file (scripts/db/sql-guard.mjs).
       // This rule used to keep its own expressions and to look inside the string literals the
       // script neutralises: an INSERT that logged the words 'DROP TABLE' was refused here and
       // run there, and a refusal of a harmless statement teaches the --destructif flag, the
-      // one thing it must never teach (outside review, 3.2.5). test-hooks.mjs still replays
+      // one thing it must never teach (3.2.5). test-hooks.mjs still replays
       // both, statement by statement.
       const found = statementsDestructrices(sqlOf(seg));
       const destructive = found.some((what) => !/sans WHERE/.test(what));
       const unbounded = found.some((what) => /sans WHERE/.test(what));
       // run-sql.mjs accepts both spellings of the flag; so does this rule,
       // or the alias its own usage documents is refused with a message that
-      // tells the user to do what they just did (outside review, 3.0.4).
+      // tells the user to do what they just did (3.0.4).
       const flagged = /--destructi(?:f|ve)\b/.test(seg);
       if (destructive && !flagged) {
         keep(
@@ -2383,8 +3152,7 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
       }
     }
 
-    // 7. Discarding uncommitted work, possibly someone else's. Options read as git reads them,
-    //    and a path that means the whole tree wherever it stands (`git checkout HEAD -- .`).
+    // 7. Discarding uncommitted work, possibly someone else's.
     if (resetDiscards(seg) || restoresWholeTree(seg) || cleanForces(seg)) {
       keep(
         ASK,
@@ -2403,12 +3171,12 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
     //    Git reads key names case-insensitively (`HYPERVIBE.HOOKS` sets the
     //    same value), so does the match; and a read is a read only when its
     //    option or subcommand comes BEFORE the key, not in a trailing comment
-    //    (outside review, 3.1.8).
+    //    (3.1.8).
     const trustKey = /^git\s+config\b/.test(seg) ? /\bhypervibe\.hooks\b/i.exec(seg) : null;
     const trustRead = trustKey !== null && !substituted && configOnlyReads(seg, trustKey);
     // What is written decides: a value git reads as false withdraws the agreement, and the
     // key given alone is a read. A value that can be true asks, and so does one this hook
-    // cannot read (a variable, a substitution). Outside review, 3.2.5: `false` asked,
+    // cannot read (a variable, a substitution). 3.2.5: `false` asked,
     // although the comment above promised that the removal stays free.
     const trustValue = trustKey !== null && !trustRead ? configValue(seg, trustKey, inner) : undefined;
     const trustWrite = trustValue === null || (typeof trustValue === "string" && !/^(?:false|no|off|0|)$/i.test(trustValue));
@@ -2443,103 +3211,202 @@ export function decide(command, inherited = new Map(), vars = new Map(), carried
       }
     }
 
-    // 9. Redeploying the shared clock through one of the plugin's own
-    //    scripts. ensure.mjs and worker-check.mjs end in `wrangler deploy`
-    //    (rule 3b) when the worker is behind: same code, same keys, same
-    //    question. Their --dry-run says whether a deploy would happen and
-    //    changes nothing, so it stays free (outside review, 3.1.6), and so does
-    //    --no-deploy: when the script reads the flag as set (see "The flags of
-    //    the clock's own scripts"), never on the text alone.
-    //    Matched on the script's name after the launcher when it comes bare:
-    //    `cd scripts/shared-worker && node ensure.mjs` is the same run
-    //    (outside review, 3.1.8). A path says where the script lives, and only
-    //    the shared worker's folder is the clock: another project's
-    //    `scripts/setup/ensure.mjs` is not (outside review, 3.1.9).
-    //    `bun run` and `deno run` launch the script that follows `run`.
-    const launched = /^(?:node|bun|deno|tsx)\s+(?:run\s+)?(?:-\S+\s+)*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(seg);
-    const launchedPath = launched ? (launched[1] ?? launched[2] ?? launched[3]).replace(/^\.[\\/]/, "") : "";
-    const launchedBase = launchedPath.split(/[\\/]/).pop();
-    const sharedClock = !/[\\/]/.test(launchedPath) || /shared-worker[\\/][^\\/]+$/.test(launchedPath);
-    // The flags as the script reads them; none counts in a segment that carries a substitution.
-    const flags = launched && !substituted ? scriptFlags(seg, launched) : null;
-    const on = (name) => flags !== null && Boolean(flags[name]);
-    if (
-      /^(?:ensure|worker-check)\.mjs$/.test(launchedBase) &&
-      sharedClock &&
-      !on("dry-run") &&
-      !on("no-deploy")
-    ) {
-      keep(
-        ASK,
-        "This can redeploy the shared clock, code that runs with the account's keys. Run it with --dry-run first to see whether a deploy is needed, and confirm with the user before the real run.",
-      );
+    // 9. The clock, through its facade (scripts/clock/clock.mjs). Setting it up, bringing its
+    //    code up to date, changing what it runs, adopting the clocks of an earlier version, or
+    //    writing one of its secrets: each ends in a deployment of code that runs with the
+    //    account's keys, or in a secret written next to them. Same question as a worker deploy
+    //    (rule 3b), which SECURITY.md promises "also when one of the plugin's own scripts would
+    //    do it". --dry-run changes nothing and stays free on the verbs that HAVE one, and only
+    //    on them: a flag a verb does not read never spares the question (until 3.3.9 the rule
+    //    let --dry-run through on scripts that ignored it, and a flag nothing read at all).
+    //    Reading (status, jobs, last-runs, limits, inventory...) and running a job the clock
+    //    already carries (trigger) stay free.
+    //    Matched on the script's name after the launcher when it comes bare (`cd scripts/clock &&
+    //    node clock.mjs ...`, 3.1.8). A path says where the script lives, and
+    //    only the clock's own folder is the facade: another project's `tools/clock.mjs` is not
+    //    (3.1.9).
+    //    `bun run` and `deno run` launch the script that follows `run` and its options.
+    // The script read as its runtime reads its options (launchedScript, 14/12/2026): the same reading
+    // as the facades above. Until then a regular expression of its own took the value of an option
+    // (`node -r ./x.cjs scripts/clock/clock.mjs remove`) for the script.
+    const launched = facadeLaunch;
+    const launchedPath = launched?.path ?? "";
+    const launchedBase = launched?.base ?? "";
+    const inClockFolder = (name) => launchedBase === name && (!/[\\/]/.test(launchedPath) || new RegExp(`(?:^|[\\\\/])clock[\\\\/]${name.replace(/\./g, "\\.")}$`).test(launchedPath));
+    const blank = !substituted && carries(seg, "--dry-run");
+    const CLOCK_ASK = "This changes the project's clock (what it runs, its code, or one of its secrets): code that runs with the account's keys. Say what is about to change, and confirm with the user before the run.";
+    const WATCH_ASK = "This puts a watch on the clock, or changes who hears it: a private repository at the forge, a key that can only read the clock, an automation that runs with it. Say what is about to be created or changed, and confirm with the user before the run.";
+    if (inClockFolder("clock.mjs")) {
+      const verb = operandsOf(words(launched.rest))[0]?.value ?? "";
+      // A verb the command line does not show asks, as on the facades of lot 8 (R7).
+      if (hiddenWord(operandsOf(words(launched.rest))[0])) {
+        keep(ASK, hiddenVerb("the clock's facade", "deploy the clock, change what it runs or write one of its secrets"));
+        continue;
+      }
+      if (CLOCK_CHANGES.has(verb) && !(CLOCK_DRY_RUN.has(verb) && blank)) {
+        keep(ASK, CLOCK_WATCH.has(verb) ? WATCH_ASK : CLOCK_ASK);
+        continue;
+      }
+    }
+    // The script that schedules a project's route in one command puts the project's secret on
+    // the clock and registers the job: same question, and its --dry-run, which it reads, is free.
+    if (inClockFolder("schedule-route.mjs") && !blank) {
+      keep(ASK, CLOCK_ASK);
+      continue;
+    }
+    // The clock's scripts of a version before 3.5.0 (scripts/shared-worker/), still in the backup
+    // folders an update keeps (hypervibe-backup-<version>): they deploy the OLD clock with the
+    // account's keys, over the one this version runs. Asked whatever their flags: this version
+    // does not read them, so none of them can say the run is blank (3.5.0
+    // beta).
+    if (/^(?:ensure|register|migrate-live|worker-check)\.mjs$/.test(launchedBase) && /(?:^|[\\/])shared-worker[\\/][^\\/]+$/.test(launchedPath)) {
+      keep(ASK, "This runs the clock's script of an earlier version of the plugin (scripts/shared-worker/, kept in a backup folder): it can deploy the old clock, with the account's keys, over the one this version runs. The clock is changed through this version's facade (scripts/clock/clock.mjs). Confirm with the user before the run.");
       continue;
     }
 
-    // 9 bis. The plugin's other scripts that redeploy the shared clock: register.mjs (every
-    //    change of the registry ends in `wrangler deploy`, after bringing worker.js up to the
-    //    plugin's version; its --rotate-secret is a `secret put`, rule 3b), migrate-live.mjs, and
-    //    db-backup-remove-target.mjs from /delete-project. SECURITY.md promises a question before a
-    //    worker deploy "also when one of the plugin's own scripts would do it": until 3.3.9 only
-    //    the two above asked. What deploys nothing stays free, as each script reads it:
-    //    register.mjs --list (it only lists, whatever else is given), and --no-deploy on
-    //    register.mjs and migrate-live.mjs (the registry on this machine, nothing sent), except
-    //    with --rotate-secret, which writes the secret whatever else is given. Nothing else
-    //    spares the question: until 3.3.10 --dry-run did, which none of the three reads, and so
-    //    did --decommission-confirme, which nothing reads at all; db-backup-remove-target.mjs
-    //    has no blank run.
-    const clockScript =
-      (/^(?:register|migrate-live)\.mjs$/.test(launchedBase) && sharedClock) ||
-      (launchedBase === "db-backup-remove-target.mjs" && (!/[\\/]/.test(launchedPath) || /delete-project[\\/][^\\/]+$/.test(launchedPath)));
-    // register.mjs reads its modes in this order: --list, --remove with --name, --rotate-secret.
-    const rotates = !on("list") && !(on("remove") && on("name")) && on("rotate-secret");
-    const deploysNothing =
-      (launchedBase === "register.mjs" && (on("list") || (on("no-deploy") && !rotates))) ||
-      (launchedBase === "migrate-live.mjs" && on("no-deploy"));
-    if (clockScript && !deploysNothing) {
-      keep(
-        ASK,
-        "This redeploys the shared clock (its registry, and its code when it is behind the plugin), code that runs with the account's keys. Confirm with the user before the run.",
-      );
-      continue;
-    }
-
-    // 9 ter. The plugin's own OVH script (3.4.11), which signs its calls in its own process:
-    //    set-nameservers moves a domain, like a raw call of rule 5c; check and nameservers only
-    //    read. A verb the command line does not show asks.
-    if (launchedBase === "registrar-ovh.mjs") {
-      const verb = operandsOf(words(seg.slice(launched[0].length)))[0];
-      if (!verb || /[$`]/.test(verb.raw) || !/^(?:check|nameservers)$/.test(verb.value)) {
+    // 9 ter. The forge, through its facade (scripts/forge/forge.mjs, lot 7). Its `merge` merges a
+    //    request into the default branch, which publishes (the question of `gh pr merge`, rule
+    //    2b), its `rerun` runs a deployment again, and its `remove` takes a person's access to the
+    //    repository away or cancels their invitation (the question forgeDestroys asks), and so do
+    //    its remove-member, member-role, delete-branch and archive (4c), its push (4c-bis), and its
+    //    transfer (4d: who owns the project changes). Its other verbs read or create, and
+    //    stay free. Matched like the clock: the forge's own folder only.
+    if (launchedBase === "forge.mjs" && (!/[\\/]/.test(launchedPath) || /(?:^|[\\/])forge[\\/]forge\.mjs$/.test(launchedPath))) {
+      const verb = operandsOf(words(launched.rest))[0]?.value ?? "";
+      // A verb the command line does not show asks, as on the facades of lot 8 (R7).
+      if (hiddenWord(operandsOf(words(launched.rest))[0])) {
+        keep(ASK, hiddenVerb("the forge's facade", "publish, send code, take an access away, delete a branch or a secret, archive or move the repository"));
+        continue;
+      }
+      if (verb === "merge" || verb === "rerun") {
         keep(
           ASK,
-          "This changes a domain's nameservers at OVH: the whole domain moves with it, its site and its mail. Say which domain and which nameservers, and confirm with the user.",
+          "A merge into the main branch publishes (on these projects the main branch is production), and so does running a deployment again. Confirm with the user first (a standing agreement stated in chat counts).",
+        );
+        continue;
+      }
+      if (verb === "remove") {
+        keep(ASK, "This takes a person's access to the repository away, or cancels their invitation. Say who, by name, and confirm with the user.");
+        continue;
+      }
+      // Lot 7, 4c: a person taken out of the organisation, a role changed, a branch deleted (its
+      // work kept under a tag first, read back: the facade refuses otherwise).
+      if (verb === "remove-member" || verb === "member-role") {
+        keep(ASK, "This takes a person out of the organisation at the forge, or changes their role there. Say who, by name, and what changes, and confirm with the user.");
+        continue;
+      }
+      if (verb === "push") {
+        keep(
+          ASK,
+          "This sends a working copy to the project's repository, to its main branch unless --branch says: on these projects the main branch is production, so it publishes. Say what it carries, and confirm with the user first (a standing agreement stated in chat counts).",
+        );
+        continue;
+      }
+      if (verb === "archive") {
+        keep(ASK, "This archives the project's repository (read-only: what runs in it on a schedule is paused, and its secrets removed, first): the project goes out of service for the whole organisation. Say which one, and confirm with the user.");
+        continue;
+      }
+      // Rule 13 of the forge's contract (amendment of 30/11/2026, the verb of 01/12/2026): an
+      // organisation's repository DELETED, at the second time of its project's deletion, with its
+      // code's history. Never undone.
+      if (verb === "delete-repository") {
+        keep(ASK, "This DELETES a repository of the organisation for good, with its code's whole history: only at the second time of its project's deletion, after the administrator's second yes and its double confirmation. Say which repository, by its full name, remind the user it cannot be undone, and confirm with them.");
+        continue;
+      }
+      if (verb === "delete-branch") {
+        keep(ASK, "This deletes a branch of the repository (its work is kept under a tag first, read back). Say which branch, and confirm with the user.");
+        continue;
+      }
+      // Lot 7, 4d: a secret removed from the repository (what reads it stops working with it).
+      if (verb === "delete-secret") {
+        keep(ASK, "This removes a secret from the project's repository: whatever reads it (an automation, a deployment) stops working with it. Say which secret, by name, and confirm with the user.");
+        continue;
+      }
+      // Lot 7, 4d: a repository moved to another account (a project the organisation takes in).
+      // 07/11/2026: git's own access to the forge, written in the person's git configuration (a
+      // helper bound to the forge's address, which reads the key in the vault when git asks).
+      if (verb === "set-git-sign-in") {
+        keep(ASK, "This writes the person's git configuration: for the forge's address alone, git will ask the harness's helper, which reads the key of their account in the vault when git pushes there. Say so in one sentence, and confirm with the user.");
+        continue;
+      }
+      if (verb === "transfer") {
+        keep(ASK, "This moves a repository to another account (the organisation's, for a project it takes in): who owns the project changes, and only the new owner can move it back. Say which repository and where, and confirm with the user.");
+        continue;
+      }
+      // The list is the rule: a gesture added to FORGE_CHANGES asks, whatever it says.
+      if (FORGE_CHANGES.has(verb)) {
+        keep(ASK, "This changes the project's repository at the forge. Say what changes, and confirm with the user.");
+        continue;
+      }
+    }
+
+    // 9 quater. A domain, through its facades (lot 8): its registrar (scripts/registrar/registrar.mjs)
+    //    and its zone (scripts/dns/dns.mjs). At the registrar, a change moves the whole domain, its
+    //    site and its mail (the question rule 5c asks of a raw call, the corrective 3.4.11): every
+    //    verb asks but those that only read (REGISTRAR_READS), and so does a verb the command line
+    //    does not show. In the zone, what removes records asks (DNS_REMOVES, a put that replaces what
+    //    answers a name, and a catch-all turned off: the mail of every address no rule names then
+    //    bounces), and so does a verb the command line does not show (lot 8, step 7b); what reads or
+    //    adds stays free, as for the clock and the forge. Each facade's gestures are said in its
+    //    contract (FACADE_GESTURES), and test-guard-coverage.mjs replays them here.
+    //    Matched like the clock: the facade's own folder only.
+    const inFacade = (folder, name) => launchedBase === name && (!/[\\/]/.test(launchedPath) || new RegExp(`(?:^|[\\\\/])${folder}[\\\\/]${name.replace(/\./g, "\\.")}$`).test(launchedPath));
+    if (inFacade("registrar", "registrar.mjs")) {
+      const verb = operandsOf(words(launched.rest))[0];
+      if (!verb || /[$`]/.test(verb.raw) || !REGISTRAR_READS.has(verb.value)) {
+        keep(
+          ASK,
+          "This changes a domain at its registrar (its nameservers, or a record the registrar keeps for it): the whole domain moves with it, its site and its mail. Say which domain and what changes, and confirm with the user.",
+        );
+        continue;
+      }
+    }
+    if (inFacade("dns", "dns.mjs")) {
+      const verb = operandsOf(words(launched.rest))[0];
+      const hidden = Boolean(verb) && /[$`]/.test(verb.raw);
+      if (verb && (hidden || DNS_REMOVES.has(verb.value) || (verb.value === "put" && carries(seg, "--replace")) || (verb.value === "forwarding" && carries(seg, "--off")))) {
+        keep(
+          ASK,
+          hidden
+            ? "This launches the zone's facade with a verb the command line does not show: it may remove what answers a name (records, a routing rule, the zone itself). Write the verb out, or say which domain and what changes, and confirm with the user."
+            : "This removes what answers a name in a domain's zone (records, a routing rule, the address that takes the others' mail, the zone itself): its site or its mail may stop answering. Say which domain and what goes, and confirm with the user.",
         );
         continue;
       }
     }
 
-    // 9 quater. The plugin's own sending-key script (3.4.16 / 2.4.15), which calls Resend (and
-    //    Brevo's applications, 3.4.34 / 2.5.13) in its own process: revoke ends a key in service
-    //    (a site that still sends with it stops sending), like a raw DELETE of rule 5b; renew
-    //    refuses a project's Brevo secret at once (a leak), and retire-legacy takes a key of the
-    //    earlier kind off the site: both ask too. status, keys and compare read; mint, record and
-    //    file-brevo make, record or file a project's own key (file-brevo then removes the admin's
-    //    transit copy, once read back in the project's space), push writes it on its site again (a
-    //    creation passes, as at rule 5b). A verb the command line does not show asks.
-    if (launchedBase === "email-key.mjs") {
-      const verb = operandsOf(words(seg.slice(launched[0].length)))[0];
-      if (!verb || /[$`]/.test(verb.raw) || !/^(?:status|keys|mint|push|record|compare|file-brevo)$/.test(verb.value)) {
+    // 9 quinquies. A project's sending, through its facade (scripts/email/email.mjs, lot 8 step 4):
+    //    revoking a project's key, rotating it or renewing it in place (D3, 22/11/2026), and relaxing
+    //    decision D1, ask (EMAIL_ASKS), and so
+    //    does a verb the command line does not show; reading, adding a sending domain, publishing
+    //    its records, making a project's key and filing it stay free. Matched like the clock: the
+    //    facade's own folder only.
+    if (inFacade("email", "email.mjs")) {
+      const verb = operandsOf(words(launched.rest))[0];
+      if (verb && (/[$`]/.test(verb.raw) || EMAIL_ASKS.has(verb.value))) {
         keep(
           ASK,
-          verb?.value === "renew"
-            ? "This renews a project's sending secret at Brevo at once (a leak): the old one is refused from now on, and the live site cannot send until it is deployed with the new one. Say which project, and confirm with the user."
-            : verb?.value === "retire-legacy"
-              ? "This takes a project's Brevo key of the earlier kind (BREVO_API_KEY) out of its .env and its hosting: a site that still sends with it stops sending. Make sure the site already runs with its own sending application (a deployment followed to its end), and confirm with the user."
-              : "This revokes a project's sending key at the email provider: a site that still sends with it stops sending. Say which project and which key (its id), make sure the site already runs with its new key (a deployment followed to its end), and confirm with the user.",
+          verb.value === "relax"
+            ? "This accepts that each project sending through a provider that cannot limit a key holds a key of its own that opens that provider's whole account (decision D1). Say which provider, and confirm with the user."
+            : verb.value === "renew-project-secret"
+              ? "This renews a project's sending secret at its sender at once (a leak): the old one is refused from now on, and the live site cannot send until it is deployed with the new one. Say which project, and confirm with the user."
+              : "This revokes a project's sending key (a rotation revokes the older ones once the new key is filed): the project, or a process that still holds the old key, stops sending until it has the new one. Say which project, and confirm with the user.",
         );
         continue;
       }
     }
+
+    // 9 sexies. The standalone backup worker that versions before 2.5 set up, redeployed by
+    //    db-backup-remove-target.mjs from /delete-project: a worker deploy too. The script has
+    //    no dry run, so no flag spares the question.
+    if (launchedBase === "db-backup-remove-target.mjs" && (!/[\\/]/.test(launchedPath) || /delete-project[\\/][^\\/]+$/.test(launchedPath))) {
+      keep(
+        ASK,
+        "This redeploys the standalone backup worker of an earlier version, code that runs with the account's keys. Confirm with the user before the run.",
+      );
+      continue;
+    }
+
   }
 
   return worst;

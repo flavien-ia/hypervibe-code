@@ -11,34 +11,45 @@
 // presentation + scope question.
 //
 // Design:
-// - Every scan is fault-tolerant: a single failing API call (Render down,
+// - Every scan is fault-tolerant: a single failing API call (a provider down,
 //   Upstash CLI not installed, etc.) does NOT abort the discovery. The
 //   corresponding section gets `{ error: "..." }` instead.
-// - A service this machine has no account at (its key or file is not there),
-//   and that nothing of the project points to, is not a failed scan: its
-//   section gets `{ skipped: "..." }` (3.4.17, settleWithoutAccount).
 // - No mutations are ever performed here - this script is pure read-only.
 // - All scans run via Promise.all so total wall time = max(individual scan).
 
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from "node:fs";
-import { spawnSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { missingScript } from "../plugin-check.mjs";
 import { getSecret, sessionStatus } from "../vault/vault.mjs";
-import { spawnSpec } from "../_spawn.mjs";
+import { runNode } from "../_spawn.mjs";
 import { indexLinesFor } from "./_memory-index.mjs";
 import { excludeShared, sharedIgnoredReason } from "./_shared-exclusion.mjs";
 import { keepRules } from "./_keep-rules.mjs";
-import { isSystemVar, isStripeVar, localGitState, projectPointers, readProjectFacts, readProviderKey, settleStripeWithoutKey, settleWithoutAccount } from "./_inventory-rules.mjs";
-import { resolveNeonOrg, withOrg } from "../neon-org.mjs";
-import { readLinkedProject, teamIdFromOrgId } from "../_vercel-auth.mjs";
-import { vercelContext, listAllProjects, getProject, pickTargets } from "../_vercel-projects.mjs";
+import { isInjectedVar } from "../host/contract.mjs";
+import { cloudConnection, forgeKeyEntries, isSystemVar, isStripeVar, isUpstashVar, localGitState, noAccountHere, readProjectFacts, referencesUpstash, settleStripeWithoutKey, settleWithoutAccount, stripeSection } from "./_inventory-rules.mjs";
+import { resolveConnection } from "../db/connection.mjs";
+import { readProjectEnv } from "../storage/project-env.mjs";
+import { storageFromEnv, ENV as STORAGE_ENV, ACCESS_ENV as STORAGE_ACCESS_ENV, LEGACY_ENV as STORAGE_LEGACY_ENV } from "../storage/contract.mjs";
+import { openDb } from "../db/db.mjs";
+import { KEPT_IN as FACADE_KEYS_IN } from "../db/credentials.mjs";
+import { manifestApp, openHost, readVars } from "../host/host.mjs";
+import { MANIFEST_KIND } from "../host/contract.mjs";
+import { EXIT } from "../stack/contract.mjs";
+import { resolveProvider } from "../stack/resolve.mjs";
+import { pickTargets } from "./_site-targets.mjs";
 import { tokenMatches, tokenMatchCount, moreSpecificOwner, normalizeName } from "../_match.mjs";
 import { manifestExistant } from "../manifest/locate.mjs";
-import { matchOf, projectRepository } from "./_render-match.mjs";
-import { cloudflareAll } from "./_cloudflare-pages.mjs";
-import { githubRepositoryOf, sameRepository, settleGithubDeletion } from "./_github-repo.mjs";
+import { openClock } from "../clock/clock.mjs";
+import { projectSecretName } from "../clock/contract.mjs";
+import { backupSection, clockAbsent, clockSections, projectJobs } from "./_clock.mjs";
+import { repositoryOf, settleRepositoryDeletion, withoutForge } from "./_repository.mjs";
+import { backupsOf } from "./_db.mjs";
+import { forgeKeys, openForge, remoteOf } from "../forge/forge.mjs";
+import { emailSection, zoneSections } from "./_zone.mjs";
+import { findFormerStack } from "./_former.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -60,61 +71,63 @@ const PROJECT_LOWER = PROJECT.toLowerCase();
 // Local project directory: passed by the skill (which detects it), else the
 // current working directory. No hardcoded workspace root, so this works on any
 // machine/OS (Mac, Windows, Linux).
-const PROJECT_DIR = arg("--project-dir") || process.cwd();
+// Absolute, always: the execution reads this inventory from another working directory, and a
+// relative path would point it at another folder (another manifest, or none).
+const PROJECT_DIR = resolvePath(arg("--project-dir") || process.cwd());
 let CF_ACCOUNT_ID = arg("--cloudflare-account-id") || process.env.CLOUDFLARE_ACCOUNT_ID || "";
 
 // ─── env helpers ───────────────────────────────────────────────────────────
 function readUserEnvSync(name) {
   const helper = join(PLUGIN_ROOT, "scripts", "_read-user-env.mjs");
-  if (!existsSync(helper)) return process.env[name] || "";
-  const r = spawnSync("node", [helper, name], { encoding: "utf8" });
+  // Missing, the plugin is damaged: never read as "no such key here" (a deletion would be skipped).
+  { const damaged = missingScript(helper); if (damaged) throw new Error(damaged); }
+  const r = runNode(helper, [name]);
   if (r.status !== 0) return process.env[name] || "";
   return (r.stdout || "").trim();
 }
-// Each key: the vault first, else this machine's environment. `absent` when the vault answered
-// that it holds no such key and no variable holds one either: no account at that service on this
-// machine (3.4.17, readProviderKey in _inventory-rules.mjs). A vault that is closed, or whose read
-// failed, never makes a key absent.
-const readEnvValue = (name) => readUserEnvSync(name) || process.env[name] || "";
-const CLOUDFLARE_KEY = readProviderKey({ item: "CLOUDFLARE", field: "api_token", envNames: ["CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"] }, { getSecret, readEnv: readEnvValue });
-const NEON_KEY = readProviderKey({ item: "NEON", field: "api_key", envNames: ["NEON_API_KEY"] }, { getSecret, readEnv: readEnvValue });
-// The vault first: `_setup-render` stores the key there (item RENDER, field
-// api_key), and reading the env var alone reported "missing" to every user
-// who had followed it, so their Render services were never inventoried.
-const RENDER_KEY = readProviderKey({ item: "RENDER", field: "api_key", envNames: ["RENDER_API_KEY"] }, { getSecret, readEnv: readEnvValue });
-const CLOUDFLARE_API_TOKEN = CLOUDFLARE_KEY.value;
-const NEON_API_KEY = NEON_KEY.value;
-const RENDER_API_KEY = RENDER_KEY.value;
-/** Marks a section whose key is absent from this machine: settled at the end (settleWithoutAccount). */
-const noAccountIf = (key) => (key.absent ? { noAccount: true } : {});
-const STRIPE_SECRET_KEY = readUserEnvSync("STRIPE_SECRET_KEY") || process.env.STRIPE_SECRET_KEY || "";
-
-// "NEON_API_KEY missing" read as "the key is not there" when the vault was
+// "<KEY> missing" read as "the key is not there" when the vault was
 // merely locked or expired: the key exists, the vault is asleep (reported on
 // 3.1.5). Say which of the two it is, and what to do.
 const VAULT_STATUS = (() => { try { return sessionStatus(); } catch { return "unknown"; } })();
 function missingKey(name) {
+  if (VAULT_STATUS === "unresponsive") {
+    return `${name} not read: the vault's tool did not answer in time, the vault is not closed (try again in a moment)`;
+  }
   if (VAULT_STATUS !== "unlocked") {
     return `${name} unavailable: the vault is ${VAULT_STATUS} (unlock it with _ensure-vault, then run the inventory again)`;
   }
   return `${name} missing`;
 }
 
-// An inventory is never built on a sleeping vault. With the vault locked or
-// expired and no key anywhere else, every cloud section came back "unknown":
-// ten seconds of scan, a scope nobody could validate, a second scan after the
+// An inventory is never built on a sleeping vault. The database, the storage
+// and the clock read their key in the vault through their facade, where a
+// closed vault is an answer of its own, never a reason to look elsewhere: with
+// the vault locked or expired, each of those sections came back "unknown".
+// Ten seconds of scan, a scope nobody could validate, a second scan after the
 // unlock (seen on 29/09/2026). Refused at once instead, with the vault's own
 // exit codes (2 locked, 3 expired) and nothing written on the standard output.
-// Someone who keeps their keys in environment variables has no vault to open:
-// as soon as one key is readable that way, the scan runs as before, and each
-// section that lacks its key says so.
-if ((VAULT_STATUS === "locked" || VAULT_STATUS === "expired") && !CLOUDFLARE_API_TOKEN && !NEON_API_KEY && !RENDER_API_KEY) {
+// A harness that keeps those keys elsewhere than in the vault scans as before.
+if ((VAULT_STATUS === "locked" || VAULT_STATUS === "expired") && FACADE_KEYS_IN === "vault") {
   console.error(
-    `Refused: the vault is ${VAULT_STATUS}, and no provider key is readable without it. No inventory was written.\n` +
+    `Refused: the vault is ${VAULT_STATUS}, and the keys it keeps are needed to read what the project has. No inventory was written.\n` +
       "Unlock the vault (_ensure-vault), then run the inventory again.",
   );
   process.exit(VAULT_STATUS === "expired" ? 3 : 2);
 }
+// A tool that did not answer in time is no closed vault (contract.mjs, SessionStatus): no inventory
+// either, since the keys cannot be read now, but a code of its own (9), and nothing to open again.
+if (VAULT_STATUS === "unresponsive" && FACADE_KEYS_IN === "vault") {
+  console.error(
+    "Stopped: the vault's tool did not answer in time, so the keys needed to read what the project has could not be read. No inventory was written.\n" +
+      "The vault is NOT closed: do not unlock it again. The computer may be too busy, or its network not there yet: close what weighs on it, then run the inventory again in a moment.",
+  );
+  process.exit(9);
+}
+
+// The keys this file reads itself, once the vault's state is known: read before it, each one made
+// the person wait for a tool that does not answer, before the script said so (22/12/2026).
+const CLOUDFLARE_API_TOKEN = (() => { try { return getSecret("CLOUDFLARE", "api_token"); } catch { return readUserEnvSync("CLOUDFLARE_API_TOKEN") || readUserEnvSync("CF_API_TOKEN") || process.env.CLOUDFLARE_API_TOKEN || ""; } })();
+const STRIPE_SECRET_KEY = readUserEnvSync("STRIPE_SECRET_KEY") || process.env.STRIPE_SECRET_KEY || "";
 
 // ─── shared HTTP helper ────────────────────────────────────────────────────
 async function httpJson(url, opts = {}) {
@@ -125,121 +138,115 @@ async function httpJson(url, opts = {}) {
   return res.json();
 }
 
-function runCmd(cmd, args = [], opts = {}) {
-  return new Promise((resolve) => {
-    // Never an argument array under `shell: true`: a path with a space is cut
-    // in two (reported on 3.1.5). _spawn.mjs decides how each command runs.
-    const spec = spawnSpec(cmd, args);
-    const proc = spawn(spec.file, spec.args, { ...opts, shell: spec.shell });
-    let stdout = "";
-    let stderr = "";
-    proc.stdout.on("data", (d) => (stdout += d));
-    proc.stderr.on("data", (d) => (stderr += d));
-    proc.on("close", (code) => resolve({ code, stdout, stderr }));
-    proc.on("error", (e) => resolve({ code: -1, stdout, stderr: stderr + String(e) }));
-  });
-}
-
-// ─── 1. Vercel ─────────────────────────────────────────────────────────────
-// Every project of the account, in every scope, all pages (_vercel-projects.mjs:
-// REST first, the CLI with an explicit --scope when the token is refused).
-// Each target is designated by its id AND its team: the deletion once ran on a
-// bare name, in whatever team the CLI was set to, and missed a project living
-// in the account's other team (2026-09-17). The folder's link wins over the
-// name; several projects answering to the name are a choice for the user
-// (`ambiguous`), never for this script.
-let vercelCtx = null;
-async function scanVercel() {
-  try {
-    vercelCtx = vercelContext();
-    const link = readLinkedProject(PROJECT_DIR);
-    const linkTeam = link ? teamIdFromOrgId(link.orgId) : null;
-    const listing = await listAllProjects(vercelCtx, { extraTeamIds: linkTeam ? [linkTeam] : [] });
-    if (!listing.ok) {
-      return {
-        found: false,
-        names: [],
-        projects: [],
-        error: listing.reason,
-        ...(link ? { linked: { ...link, status: "unknown" } } : {}),
-        // No token anywhere on this machine (no VERCEL_TOKEN, no sign-in of the CLI): no account
-        // here. A token that was refused is not that.
-        ...(vercelCtx.token ? {} : { noAccount: true }),
-      };
-    }
-    let linked = null;
+// ─── 1. The site, at its host (through the host facade) ─────────────────────
+// Every site of the account, in every space, every page: a listing that FAILED is an error,
+// never "no site" (rule 4 of the host contract). The site the project's manifest records, or
+// the one its folder is linked to, is checked at the host by its identifier and its space: it
+// is THE site, whatever its name (a deletion once ran on a bare name, in whatever space the
+// host's tool was set to, and missed a site living in the account's other space, 2026-09-17).
+// Several sites answering to the name are a choice for the person (`ambiguous`), never for this
+// script (_site-targets.mjs). The facade is opened once, before the scans: the scan of the
+// variables reads through it too.
+let hostSt = null;
+let hostOpenError = null;
+let hostKinds = new Set([MANIFEST_KIND]);
+const hostError = (e) => {
+  if (e?.code === 2 || e?.code === 3) return `host key unavailable: the vault is ${VAULT_STATUS} (sign in to the host, or unlock the vault with _ensure-vault, then run the inventory again)`;
+  return `${e?.message || String(e)}${e?.procedure ? ` (procedure: ${e.procedure})` : ""}`;
+};
+async function scanHost() {
+  if (!hostSt) return { found: false, names: [], projects: [], error: hostError(hostOpenError), ...(noAccountHere(hostOpenError) ? { noAccount: true } : {}) };
+  const head = { provider: hostSt.provider, displayName: hostSt.displayName };
+  // What designates the site: the manifest, else the folder's link (read here, checked below).
+  let pointer = null;
+  let from = null;
+  let warning = null;
+  const recorded = manifestApp(hostSt);
+  if (recorded.state === "unreadable") warning = `the project's manifest is unreadable (${recorded.file}): the folder's link alone designates the site`;
+  if (recorded.app) {
+    pointer = recorded.app;
+    from = "manifest";
+  } else {
+    const link = typeof hostSt.module.localLink === "function" ? hostSt.module.localLink(PROJECT_DIR) : null;
     if (link) {
-      const listed = listing.projects.find((p) => p.id === link.projectId);
-      const probe = listed
-        ? { status: "found", project: listed }
-        : await getProject(vercelCtx, { id: link.projectId, teamId: linkTeam, personal: !linkTeam });
-      linked = { ...link, status: probe.status, project: probe.project, reason: probe.reason };
+      pointer = link;
+      from = "link";
     }
-    const pick = pickTargets({ name: PROJECT_LOWER, linked, projects: listing.projects });
-    const warnings = [...listing.errors, ...(listing.partialReason ? [listing.partialReason] : [])];
-    return {
-      found: pick.targets.length > 0,
-      projects: pick.targets,
-      ambiguous: pick.ambiguous,
-      ...(pick.nameMismatch ? { nameMismatch: true } : {}),
-      ...(pick.homonyms.length ? { homonyms: pick.homonyms } : {}),
-      ...(linked
-        ? {
-            linked: {
-              projectId: linked.projectId,
-              orgId: linked.orgId,
-              projectName: linked.projectName,
-              status: linked.status,
-              ...(linked.reason ? { reason: linked.reason } : {}),
-            },
-          }
-        : {}),
-      // Every project name of the account: the ownership pass reads them.
-      names: [...new Set(listing.projects.map((p) => normalizeName(p.name)))],
-      source: listing.via,
-      ...(listing.partial ? { partial: true } : {}),
-      ...(listing.restFallbackReason ? { restFallbackReason: listing.restFallbackReason } : {}),
-      ...(warnings.length ? { warning: warnings.join(" | ") } : {}),
-    };
-  } catch (e) {
-    return { found: false, names: [], projects: [], error: String(e) };
   }
-}
-
-// ─── 2. Neon (REST API, not MCP - script context) ──────────────────────────
-async function scanNeon() {
-  if (!NEON_API_KEY) return { found: false, error: missingKey("NEON_API_KEY"), ...noAccountIf(NEON_KEY) };
+  let apps;
   try {
-    // Neon scopes this search to ONE organisation and silently falls back to the
-    // account's default. Searching the wrong one answers "nothing to delete", which
-    // here means resources are left behind believing they were never there.
-    const org = await resolveNeonOrg(NEON_API_KEY, (item, field) => {
-      try { return getSecret(item, field) || ""; } catch { return ""; }
-    });
-    const url = withOrg(
-      `https://console.neon.tech/api/v2/projects?search=${encodeURIComponent(PROJECT)}`,
-      org.orgId,
-    );
-    const data = await httpJson(url, { headers: { Authorization: `Bearer ${NEON_API_KEY}` } });
-    if (data.__error) return { found: false, error: data.__error };
-    // allNames feeds the ownership post-pass: the ?search= response also
-    // returns sibling projects (searching "bistro" returns "bistro-chic").
-    const allNames = (data.projects || []).map((p) => p.name);
-    const projects = (data.projects || []).filter((p) => tokenMatches(PROJECT_LOWER, p.name));
-    if (projects.length === 0) return { found: false, allNames };
-    return {
-      found: true,
-      allNames,
-      projects: projects.map((p) => ({ id: p.id, name: p.name, region: p.region_id, createdAt: p.created_at })),
-    };
+    apps = await hostSt.module.listApps();
   } catch (e) {
-    return { found: false, error: String(e) };
+    return { ...head, found: false, names: [], projects: [], error: hostError(e), ...(pointer ? { designated: { id: pointer.id, from, status: "unknown" } } : {}), ...(noAccountHere(e) ? { noAccount: true } : {}) };
+  }
+  let designated = null;
+  if (pointer?.id) {
+    const listed = apps.find((a) => a.id === pointer.id);
+    if (listed) designated = { id: pointer.id, from, status: "found", app: listed };
+    else {
+      try {
+        const app = await hostSt.module.findApp({ id: pointer.id, scope: pointer.scope ?? null });
+        designated = { id: pointer.id, from, status: "found", app: { id: app.id, name: app.name, scope: app.scope ?? null, space: null } };
+      } catch (e) {
+        designated = e?.code === EXIT.NOT_FOUND ? { id: pointer.id, from, status: "missing" } : { id: pointer.id, from, status: "unknown", reason: hostError(e) };
+      }
+    }
+  }
+  const pick = pickTargets({ name: PROJECT_LOWER, designated, apps });
+  return {
+    ...head,
+    found: pick.targets.length > 0,
+    projects: pick.targets,
+    ambiguous: pick.ambiguous,
+    ...(pick.nameMismatch ? { nameMismatch: true } : {}),
+    ...(pick.homonyms.length ? { homonyms: pick.homonyms } : {}),
+    ...(designated
+      ? { designated: { id: designated.id, from: designated.from, status: designated.status, ...(designated.app ? { name: designated.app.name } : {}), ...(designated.reason ? { reason: designated.reason } : {}) } }
+      : {}),
+    // Every site name of the account: the ownership pass reads them.
+    names: [...new Set(apps.map((a) => normalizeName(a.name)))],
+    ...(warning ? { warning } : {}),
+  };
+}
+
+// ─── 2. The project's database (through the database facade) ────────────────
+// Every database of the account is read, by the module the project chose: `allNames`
+// feeds the ownership post-pass with ALL the names (a search by name only returned the
+// look-alikes, so a sibling project with an unrelated name never protected its resources),
+// and `all` lets the manifest pass find a declared database by its id without another call.
+// A lookup that FAILED is an error, never "nothing to delete" (rule 5 of the contract).
+let dbKinds = new Set(["db-database"]);
+async function scanDatabase() {
+  try {
+    const db = await openDb({ projectDir: PROJECT_DIR });
+    dbKinds = new Set(["db-database", ...(db.module.meta.manifest?.kinds ?? [])]);
+    const { databases, organisation } = await db.module.listDatabases();
+    const all = databases.map((d) => ({ id: d.id, name: d.name, region: d.residency, createdAt: d.createdAt ?? null }));
+    const projects = all.filter((p) => tokenMatches(PROJECT_LOWER, p.name));
+    const allNames = all.map((p) => p.name);
+    if (projects.length === 0) return { found: false, provider: db.provider, allNames, all, organisation };
+    // The copies its backup keeps apart from it go with it (decision of 21/11/2026): each one's
+    // place and volume, shown to the person before the scope is chosen (_db.mjs).
+    for (const p of projects) Object.assign(p, await backupsOf(db.module, p));
+    return { found: true, provider: db.provider, allNames, all, organisation, projects };
+  } catch (e) {
+    if (e?.code === 2 || e?.code === 3) return { found: false, error: `database key unavailable: the vault is ${VAULT_STATUS} (unlock it with _ensure-vault, then run the inventory again)` };
+    if (e?.code === 7) return { found: false, error: `database key missing (${e.message})`, ...(noAccountHere(e) ? { noAccount: true } : {}) };
+    return { found: false, error: e?.message || String(e) };
   }
 }
 
-// ─── 3. Cloudflare Workers ─────────────────────────────────────────────────
+// ─── 3. Cloudflare Workers an earlier version left ─────────────────────────
+// Before the shared clock (2.5), /add-cron and the Cloudflare variant of /add-automation made a
+// Worker per project. No module owns them any more: they are read on the account by their name,
+// shown one by one, and kept unless the person names them (lot 8, decision D2).
 async function scanWorkers() {
-  if (!CLOUDFLARE_API_TOKEN) return { found: false, error: missingKey("CLOUDFLARE_API_TOKEN"), ...noAccountIf(CLOUDFLARE_KEY) };
+  if (!CLOUDFLARE_API_TOKEN) {
+    return MANIFEST_RESOURCES.some((r) => r.kind === "cf-worker")
+      ? { found: false, error: missingKey("CLOUDFLARE_API_TOKEN") }
+      : { found: false, skipped: "no Cloudflare key on this machine, and the project's manifest records no Worker" };
+  }
+  if (!CF_ACCOUNT_ID) return { found: false, error: CF_ACCOUNT_UNCHOSEN ?? "the Cloudflare account could not be determined" };
   try {
     const data = await httpJson(
       `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts`,
@@ -247,186 +254,118 @@ async function scanWorkers() {
     );
     if (data.__error) return { found: false, error: data.__error };
     const workers = (data.result || []).filter((s) => tokenMatches(PROJECT_LOWER, s.id));
-    return { found: workers.length > 0, workers: workers.map((w) => ({ id: w.id, modifiedOn: w.modified_on })) };
+    return { found: workers.length > 0, keptUnlessNamed: true, workers: workers.map((w) => ({ id: w.id, modifiedOn: w.modified_on })) };
   } catch (e) {
     return { found: false, error: String(e) };
   }
 }
 
-// ─── 4. Cloudflare R2 (global + EU) ────────────────────────────────────────
-// REST API, NOT `wrangler r2 bucket list`. Wrangler reads the token from the
-// process ENV, but since the vault migration the token only lives in the
-// CLOUDFLARE_API_TOKEN JS constant above - it was never passed to the spawn, so
-// every wrangler call failed with "In a non-interactive environment, it's
-// necessary to set a CLOUDFLARE_API_TOKEN…". The old `if (code !== 0) continue`
-// swallowed that failure and scanR2 reported "no bucket" for EVERY project,
-// leaving buckets orphaned (and billed) after /delete-project. Failures are now
-// reported in `error` so Phase 2 can show them instead of claiming an empty result.
-// The rest of the script already talks to the REST API directly; this aligns R2 with it.
-async function scanR2() {
-  if (!CLOUDFLARE_API_TOKEN) return { found: false, buckets: [], error: missingKey("CLOUDFLARE_API_TOKEN"), ...noAccountIf(CLOUDFLARE_KEY) };
-  if (!CF_ACCOUNT_ID) return { found: false, buckets: [], error: "Cloudflare account id could not be resolved" };
-  const buckets = [];
-  const errors = [];
-  // Both jurisdictions are separate namespaces: the SAME bucket name can exist
-  // in global AND in eu simultaneously, so each hit is tagged with its own.
-  for (const jurisdiction of ["global", "eu"]) {
-    const headers = { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` };
-    if (jurisdiction === "eu") headers["cf-r2-jurisdiction"] = "eu";
-    let cursor = null;
-    let pages = 0;
-    try {
-      do {
-        pages++;
-        // per_page defaults to 20 on this endpoint - always ask for the max.
-        const url =
-          `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/r2/buckets?per_page=1000` +
-          (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
-        const data = await httpJson(url, { headers });
-        if (data.__error) {
-          errors.push(`${jurisdiction}: ${data.__error}${data.body ? ` - ${data.body.slice(0, 200)}` : ""}`);
-          break;
-        }
-        if (data.success === false) {
-          errors.push(`${jurisdiction}: ${(data.errors || []).map((e) => e.message).join("; ") || "API returned success:false"}`);
-          break;
-        }
-        for (const b of data?.result?.buckets || []) {
-          if (tokenMatches(PROJECT_LOWER, b.name)) {
-            buckets.push({ name: b.name, jurisdiction, createdAt: b.creation_date || null });
-          }
-        }
-        cursor = data?.result_info?.cursor || null;
-      } while (cursor && pages < 20);
-    } catch (e) {
-      errors.push(`${jurisdiction}: ${String(e)}`);
-    }
+// ─── 4. Storage, through the storage facade ─────────────────────────────────
+// scripts/storage/storage.mjs lists the account's buckets in every residency and keeps as
+// the project's only those its manifest declares, its environment names, or that carry
+// the name /add-storage gives. A bucket whose name only RESEMBLES the project's is set
+// apart in `similar`, never on the deletion list: deleting "bistro" once listed
+// "bistro-chic-assets" (storage lot, 18/09/2026). A bucket the manifest declares shared
+// lands in `excluded`. The bucket of the database's weekly exports is the project's, said apart in
+// `exports`, with the key they are written with (revue finale, 2.4): it is not on the deletion list
+// of the files; it goes with the database, under the database's backup answer (decision 19 of the
+// pass before lot 9). A lookup that fails is an `error`, never an empty result.
+let storageKinds = ["storage-bucket"];
+async function scanStorage() {
+  try {
+    const storageFacade = await import("../storage/storage.mjs");
+    const st = await storageFacade.openStorage({ projectDir: PROJECT_DIR });
+    storageKinds = ["storage-bucket", ...(st.module.meta.manifest?.kinds ?? [])];
+    const inv = await storageFacade.inventory(st, { project: PROJECT });
+    return {
+      found: inv.buckets.length > 0,
+      provider: st.provider,
+      displayName: st.displayName,
+      projectDir: PROJECT_DIR,
+      kinds: storageKinds,
+      manifest: inv.manifest,
+      buckets: inv.buckets.map((b) => ({
+        name: b.name,
+        residency: b.residency,
+        why: b.why,
+        objectCount: b.objectCount ?? null,
+        sizeBytes: b.bytes ?? null,
+        ...(b.countError ? { countError: b.countError } : {}),
+      })),
+      similar: inv.similar.map((b) => ({ name: b.name, residency: b.residency })),
+      excluded: inv.excluded.map((b) => ({ name: b.name, residency: b.residency, excludedReason: b.why })),
+      missing: inv.missing,
+      exports: (inv.exports ?? []).map((b) => ({
+        name: b.name,
+        residency: b.residency,
+        why: b.why,
+        objectCount: b.objectCount ?? null,
+        sizeBytes: b.bytes ?? null,
+        ...(b.key ? { key: b.key } : {}),
+      })),
+    };
+  } catch (e) {
+    return { found: false, buckets: [], error: e.message, ...(e.code ? { code: e.code } : {}), ...(noAccountHere(e) ? { noAccount: true } : {}) };
   }
-  // How much is actually inside: Phase 2 must be able to say "543 files, 84 MB"
-  // before the user validates their destruction. One extra call per matched bucket.
-  await Promise.all(
-    buckets.map(async (b) => {
-      const headers = { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` };
-      if (b.jurisdiction === "eu") headers["cf-r2-jurisdiction"] = "eu";
-      const usage = await httpJson(
-        `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/r2/buckets/${encodeURIComponent(b.name)}/usage`,
-        { headers },
-      );
-      if (usage.__error || usage.success === false) return;
-      b.objectCount = Number(usage?.result?.objectCount ?? 0);
-      b.sizeBytes = Number(usage?.result?.payloadSize ?? 0);
-    }),
-  );
-  return {
-    found: buckets.length > 0,
-    buckets,
-    ...(errors.length ? { error: errors.join(" | ") } : {}),
-  };
 }
 
-// ─── 5. Cloudflare DNS (all zones) ─────────────────────────────────────────
-// Every zone and every record, page after page (_cloudflare-pages.mjs); a zone whose records
-// could not be read is said in `error`, never taken for a zone without the project's records.
-const cloudflareJson = (url) => httpJson(url, { headers: { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` } });
-
-// A zone of the account this machine's key has no right to read: the harness writes with that key,
-// so it wrote nothing there, and the name scan has nothing to find. Said, never an error: a key
-// scoped to a few zones made every deletion of a project without a domain look like a failed scan,
-// which the deletion then refused to validate (bench of 04/11/2026). A zone the project's manifest
-// records stays an error when refused: something of the project may be there.
-function recordedZones() {
+// ─── 5. The zone, the routing of addresses and the email sender (_zone.mjs) ───────
+// Through their facades (lot 8, decision D2): what the manifest records, by identifier, and what an
+// earlier version left unrecorded, guessed from the project's name in every zone of the account.
+// Shown one by one, kept unless the person names it. The manifest's entries are read once, here.
+function manifestResources() {
   try {
-    const fichier = manifestExistant(PROJECT_DIR);
-    const resources = fichier ? JSON.parse(readFileSync(fichier, "utf8"))?.resources : null;
-    if (!Array.isArray(resources)) return new Set();
-    return new Set(
-      resources
-        .map((r) => (r?.kind === "dns-zone" ? r.name : r?.kind === "email-route" ? (r.zone ?? String(r.name ?? "").split("@")[1]) : null))
-        .filter(Boolean)
-        .map((z) => String(z).toLowerCase()),
-    );
+    const file = manifestExistant(PROJECT_DIR);
+    return file ? (JSON.parse(readFileSync(file, "utf8")).resources ?? []) : [];
   } catch {
-    return new Set();
+    return [];
   }
 }
-const refusedRead = (error) => /^HTTP 403\b/.test(String(error ?? ""));
-function outOfReachNote(outOfReach) {
-  return outOfReach.size
-    ? { outOfReach: [...outOfReach].sort(), outOfReachNote: `${outOfReach.size} zone(s) of the account this machine's key has no right to read: the harness writes with this key, so it left nothing there` }
-    : {};
-}
+const MANIFEST_RESOURCES = manifestResources();
 
-async function scanDns() {
-  if (!CLOUDFLARE_API_TOKEN) return { found: false, error: missingKey("CLOUDFLARE_API_TOKEN"), ...noAccountIf(CLOUDFLARE_KEY) };
+// ─── 6. The project's jobs on the clock (clock facade), with the legacy db-backup worker ───
+// The project's backups, scheduled routes and reminders, as its clock carries them (rule 6 of
+// scripts/clock/contract.mjs: they leave with the project), read ONCE through the facade and
+// sorted by _clock.mjs for the three scans below. The facade is opened before the parallel
+// batch with its key read at once (eager): a vault read is synchronous and slow, and in the
+// middle of the other requests it makes their timers expire. The standalone backup worker of
+// versions before 2.5 is still looked at, by its own file.
+let clockSt = null;
+let clockOpenError = null;
+let clockRead = null;
+
+// Whether the project's own manifest chooses its clock (_clock.mjs, clockAbsent).
+const CLOCK_CHOSEN = (() => {
   try {
-    const listed = await cloudflareAll("/zones", 50, cloudflareJson);
-    if (listed.error) return { found: false, error: listed.error };
-    const zones = listed.items;
-    const allRecords = [];
-    const unread = [];
-    const recorded = recordedZones();
-    const outOfReach = new Set();
-    await Promise.all(
-      zones.map(async (z) => {
-        const recs = await cloudflareAll(`/zones/${z.id}/dns_records`, 100, cloudflareJson);
-        if (recs.error && refusedRead(recs.error) && !recorded.has(String(z.name).toLowerCase())) outOfReach.add(z.name);
-        else if (recs.error) unread.push(`${z.name}: ${recs.error}`);
-        for (const r of recs.items) {
-          const nameMatches = tokenMatches(PROJECT_LOWER, r.name);
-          const contentMatches = tokenMatches(PROJECT_LOWER, r.content || "");
-          if (nameMatches || contentMatches) {
-            allRecords.push({
-              zoneId: z.id,
-              zoneName: z.name,
-              recordId: r.id,
-              type: r.type,
-              name: r.name,
-              content: r.content,
-            });
-          }
-        }
-      }),
-    );
-    return { found: allRecords.length > 0, records: allRecords, zonesScanned: zones.length, ...outOfReachNote(outOfReach), ...(unread.length ? { error: `records not read in ${unread.join(" | ")}` } : {}) };
-  } catch (e) {
-    return { found: false, error: String(e) };
+    return resolveProvider("clock", { projectDir: PROJECT_DIR }).source === "project";
+  } catch {
+    return true;
   }
+})();
+
+function readClockJobs() {
+  clockRead ??= (async () => {
+    if (!clockSt) return { error: clockOpenError?.message ?? "no clock", absent: clockAbsent(clockOpenError?.code ?? EXIT.NOT_CONFIGURED, { chosenByProject: CLOCK_CHOSEN }) };
+    try {
+      // Read whole, then asked again by the project's name (_clock.mjs, projectJobs).
+      const jobs = projectJobs(await clockSt.module.jobs({}), await clockSt.module.jobs({ project: PROJECT_LOWER }));
+      return { jobs, sections: clockSections(jobs, PROJECT_LOWER) };
+    } catch (e) {
+      return { error: e?.message || String(e), absent: clockAbsent(e?.code, { chosenByProject: CLOCK_CHOSEN }) };
+    }
+  })();
+  return clockRead;
 }
 
-// ─── 6. Scheduled Neon backups (unified hypervibe-jobs registry, with legacy
-//        db-backup worker fallback) ─────────────────────────────────────────
-// Unified: ~/.hypervibe-jobs/jobs.js holds a "neon-backups" job with a
-// targets[] array. Legacy: ~/.db-backup-worker/wrangler.toml holds a
-// BACKUP_TARGETS JSON env var. Both are reported with the same resource shape
-// ({ isTarget, entry?, totalTargets?, error? }) plus a `source` field so
-// downstream steps know which infrastructure holds the registration.
-// Registry reader shared by the backup-targets scan (6) and the cron-pings
-// scan (6b): ~/.hypervibe-jobs/jobs.js is a JS module whose default export is
-// strict JSON.
-function readUnifiedRegistry() {
-  const jobsPath = join(homedir(), ".hypervibe-jobs", "jobs.js");
-  if (!existsSync(jobsPath)) return { exists: false };
-  try {
-    const raw = readFileSync(jobsPath, "utf8");
-    const m = raw.match(/export default\s*([\s\S]*?);?\s*$/);
-    if (!m) return { exists: true, error: "jobs.js not parseable" };
-    const registry = JSON.parse(m[1]);
-    return { exists: true, jobs: Array.isArray(registry.jobs) ? registry.jobs : [] };
-  } catch (e) {
-    return { exists: true, error: String(e) };
-  }
-}
+/** A section the clock could not be read for: nothing found, and why when it is not simply
+ *  that this machine holds no clock. */
+const unread = (c, extra = {}) => ({ found: false, ...(c.absent ? {} : { error: c.error }), ...extra, source: "clock" });
 
-function readUnifiedBackupTargets() {
-  const reg = readUnifiedRegistry();
-  if (!reg.exists || reg.error) return reg;
-  const job = reg.jobs.find((j) => j.name === "neon-backups");
-  return { exists: true, targets: job && Array.isArray(job.targets) ? job.targets : [] };
-}
-
+/** The standalone backup worker of versions before 2.5, when this machine still holds its folder.
+ *  Null when it does not, which is the case of nearly every machine: that is not a failed scan. */
 function scanDbBackupLegacy() {
   const wranglerToml = join(homedir(), ".db-backup-worker", "wrangler.toml");
-  if (!existsSync(wranglerToml)) return { isTarget: false, error: "wrangler.toml not found", source: "db-backup-worker" };
+  if (!existsSync(wranglerToml)) return null;
   try {
     const content = readFileSync(wranglerToml, "utf8");
     // Extract BACKUP_TARGETS JSON and find this project
@@ -443,79 +382,23 @@ function scanDbBackupLegacy() {
 }
 
 async function scanDbBackup() {
-  const unified = readUnifiedBackupTargets();
-  if (unified.exists && !unified.error) {
-    const entry = unified.targets.find((t) => (t.name || "").toLowerCase() === PROJECT_LOWER);
-    if (entry) return { isTarget: true, entry, totalTargets: unified.targets.length, source: "hypervibe-jobs" };
-    // Not in the unified registry: still check the legacy worker (setups not
-    // yet migrated may hold the registration there).
-    const legacy = scanDbBackupLegacy();
-    if (legacy.isTarget) return legacy;
-    return { isTarget: false, totalTargets: unified.targets.length, source: "hypervibe-jobs" };
-  }
-  // Neither the shared worker's registry nor the legacy worker on this machine: no backup was set
-  // up here (3.4.17), said as such and settled at the end (settleWithoutAccount). A registry that
-  // is there but cannot be read is not that: its error stays.
-  const legacy = scanDbBackupLegacy();
-  const noLegacyWorker = !existsSync(join(homedir(), ".db-backup-worker", "wrangler.toml"));
-  return !unified.exists && noLegacyWorker ? { ...legacy, noAccount: true } : legacy;
+  // A backup the project's manifest records is known to the project, clock or not: on a machine
+  // without a clock it stays unknown, never "no backup" (the corrective 3.4.17, reported in R7c).
+  return backupSection(await readClockJobs(), scanDbBackupLegacy(), { recorded: MANIFEST_RESOURCES.some((r) => r.kind === "db-backup") });
 }
 
-// ─── 6b. Scheduled cron pings (unified hypervibe-jobs registry) ─────────────
-// Ping jobs registered by /add-cron live in the same registry and keep hitting
-// <app-url>/api/cron/<task> after the app is gone. Match by the job's
-// `project` field, NOT by its name: since 2026-07-05 registry names are
-// composite (<project>-<task>). Older entries without a `project` field are
-// caught via their per-project secret name (CRON_SECRET_<PROJECT>).
-function scanCronPings() {
-  const secretName = `CRON_SECRET_${PROJECT_LOWER.replace(/-/g, "_").toUpperCase()}`;
-  const reg = readUnifiedRegistry();
-  if (!reg.exists) return { found: false, source: "hypervibe-jobs" };
-  if (reg.error) return { found: false, error: reg.error, source: "hypervibe-jobs" };
-  const jobs = reg.jobs.filter(
-    (j) =>
-      j.kind === "ping" &&
-      ((j.project || "").toLowerCase() === PROJECT_LOWER || j.secretName === secretName),
-  );
-  return {
-    found: jobs.length > 0,
-    jobs: jobs.map((j) => ({ name: j.name, cron: j.cron, url: j.url, secretName: j.secretName || null })),
-    // Per-project worker secret, dropped by execute-deletions once no registry
-    // job of the project remains.
-    secretName,
-    source: "hypervibe-jobs",
-  };
+// ─── 6b. Scheduled routes on the clock ─────────────────────────────────────
+async function scanCronPings() {
+  const c = await readClockJobs();
+  return c.sections?.cronJobs ?? unread(c, { secretName: projectSecretName(PROJECT_LOWER) });
 }
 
-// ─── 7. Render services ────────────────────────────────────────────────────
-async function scanRender() {
-  if (!RENDER_API_KEY) return { found: false, error: missingKey("RENDER_API_KEY"), ...noAccountIf(RENDER_KEY) };
-  try {
-    // Every page: an account with more than 100 services hid the rest (cursor pagination).
-    const all = [];
-    let cursor = null;
-    for (let page = 0; page < 50; page += 1) {
-      const data = await httpJson(`https://api.render.com/v1/services?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, {
-        headers: { Authorization: `Bearer ${RENDER_API_KEY}` },
-      });
-      if (data.__error) return { found: false, error: data.__error };
-      const items = Array.isArray(data) ? data : data.services || [];
-      for (const d of items) all.push(d.service || d);
-      cursor = items.length ? items[items.length - 1].cursor : null;
-      if (!cursor || items.length < 100) break;
-    }
-    // By its name, or by the repository it is built from: an agent's service named after the
-    // agent alone is still the project's (scripts/delete-project/_render-match.mjs).
-    const repository = projectRepository(PROJECT_DIR);
-    const services = [];
-    for (const s of all) {
-      const how = matchOf(s, { projectLower: PROJECT_LOWER, repository, tokenMatches });
-      if (how) services.push({ id: s.id, name: s.name, type: s.type, suspended: s.suspended, ...(how === "repository" ? { foundVia: "repository" } : {}) });
-    }
-    return { found: services.length > 0, services };
-  } catch (e) {
-    return { found: false, error: String(e) };
-  }
+// ─── 6c. Reminders on the clock ────────────────────────────────────────────
+// The dates the clock reminds of for this project (a database's connection, the storage
+// keys): each goes with the credential it is about.
+async function scanReminders() {
+  const c = await readClockJobs();
+  return c.sections?.reminders ?? unread(c);
 }
 
 // ─── 8. Stripe webhooks + products ─────────────────────────────────────────
@@ -524,18 +407,11 @@ async function scanStripe() {
   const auth = Buffer.from(`${STRIPE_SECRET_KEY}:`).toString("base64");
   const headers = { Authorization: `Basic ${auth}` };
   try {
-    const [webhooksData, productsData] = await Promise.all([
+    const [webhooks, products] = await Promise.all([
       httpJson("https://api.stripe.com/v1/webhook_endpoints?limit=100", { headers }),
       httpJson("https://api.stripe.com/v1/products?limit=100", { headers }),
     ]);
-    const webhooks = ((webhooksData.data) || []).filter((w) => tokenMatches(PROJECT_LOWER, w.url || ""));
-    const products = ((productsData.data) || []).filter((p) => tokenMatches(PROJECT_LOWER, p.name || ""));
-    return {
-      webhooksFound: webhooks.length > 0,
-      webhooks: webhooks.map((w) => ({ id: w.id, url: w.url, status: w.status })),
-      productsFound: products.length > 0,
-      products: products.map((p) => ({ id: p.id, name: p.name, active: p.active })),
-    };
+    return stripeSection(webhooks, products, (text) => tokenMatches(PROJECT_LOWER, text));
   } catch (e) {
     return { webhooksFound: false, productsFound: false, error: String(e) };
   }
@@ -544,7 +420,8 @@ async function scanStripe() {
 // ─── 9. Upstash (read ~/.upstash.json for creds) ───────────────────────────
 async function scanUpstash() {
   const credsPath = join(homedir(), ".upstash.json");
-  // No Upstash account on this machine: said as such, and settled at the end (settleWithoutAccount).
+  // No account on this machine: said as such (`noAccount`), and settled once the project's
+  // references are read (D5 of the pass before lot 9, _inventory-rules.mjs).
   if (!existsSync(credsPath)) return { found: false, error: "~/.upstash.json missing", noAccount: true };
   try {
     const creds = JSON.parse(readFileSync(credsPath, "utf8"));
@@ -561,91 +438,48 @@ async function scanUpstash() {
   }
 }
 
-// ─── 10. Cloudflare Email Routing ──────────────────────────────────────────
-async function scanEmailRouting() {
-  if (!CLOUDFLARE_API_TOKEN) return { found: false, error: missingKey("CLOUDFLARE_API_TOKEN"), ...noAccountIf(CLOUDFLARE_KEY) };
-  try {
-    const listed = await cloudflareAll("/zones", 50, cloudflareJson);
-    if (listed.error) return { found: false, error: listed.error };
-    const zones = listed.items;
-    const rules = [];
-    const unread = [];
-    const recorded = recordedZones();
-    const outOfReach = new Set();
-    await Promise.all(
-      zones.map(async (z) => {
-        // Cloudflare serves these rules 50 at a time, whatever size is asked.
-        const data = await cloudflareAll(`/zones/${z.id}/email/routing/rules`, 50, cloudflareJson);
-        if (data.error && refusedRead(data.error) && !recorded.has(String(z.name).toLowerCase())) outOfReach.add(z.name);
-        else if (data.error) unread.push(`${z.name}: ${data.error}`);
-        for (const r of data.items) {
-          const matchersStr = JSON.stringify(r.matchers || []);
-          const actionsStr = JSON.stringify(r.actions || []);
-          if (
-            tokenMatches(PROJECT_LOWER, r.name || "") ||
-            tokenMatches(PROJECT_LOWER, matchersStr) ||
-            tokenMatches(PROJECT_LOWER, actionsStr)
-          ) {
-            rules.push({
-              zoneId: z.id,
-              zoneName: z.name,
-              // `tag` is what execute-deletions.mjs removes the rule by; Cloudflare documents it
-              // as replaced by `id` (both carried on 14/10/2026), so `id` stands in when it goes.
-              tag: r.tag ?? r.id,
-              name: r.name,
-              matchers: r.matchers,
-              actions: r.actions,
-              enabled: r.enabled,
-            });
-          }
-        }
-      }),
-    );
-    return { found: rules.length > 0, rules, ...outOfReachNote(outOfReach), ...(unread.length ? { error: `routing rules not read in ${unread.join(" | ")}` } : {}) };
-  } catch (e) {
-    return { found: false, error: String(e) };
-  }
-}
-
-// ─── 11. Env vars scan (Vercel + local .env) + third-party detection ───────
+// ─── 11. Env vars scan (the host + local .env) + third-party detection ─────
 // The names (never the values) of the variables the site's production gave: what points to a
-// service, for the settling at the end (readProjectFacts).
-const PULLED_VAR_NAMES = new Set();
+// service, for the settling at the end (the corrective 3.4.17, reported in R7c).
+const PRODUCTION_VAR_NAMES = new Set();
 async function scanEnvVars(localDirPath) {
   const knownVarsPath = join(TEMPLATES_DIR, "known-env-vars.json");
   const servicesPath = join(TEMPLATES_DIR, "third-party-services.json");
-  const knownVars = JSON.parse(readFileSync(knownVarsPath, "utf8")).vars;
+  // The variables the site's host sets itself are declared by its module, never third parties. The
+  // email senders' variables are named by their modules (S33: the list kept here named a sender's
+  // address variable that nothing writes, and missed the one /add-email writes).
+  const { shippedProviders: senders } = await import("../email/email.mjs");
+  const senderVars = (await senders()).flatMap(({ meta }) => [meta.env?.key, ...(Array.isArray(meta.env?.projectKey) ? meta.env.projectKey : []), meta.env?.sender, meta.env?.senderName, ...(meta.detect?.env ?? [])]).filter(Boolean);
+  // The storage's variables are named by its contract (12/2026: the six S3_* that /add-storage
+  // writes were listed as a possible third-party service, the list kept here naming only the
+  // older R2_* ones).
+  const storageVars = [STORAGE_ENV, STORAGE_ACCESS_ENV, STORAGE_LEGACY_ENV].flatMap((names) => Object.values(names)).filter(Boolean);
+  const knownVars = [...JSON.parse(readFileSync(knownVarsPath, "utf8")).vars, ...(hostSt?.module.meta.injectedEnv ?? []), ...storageVars, ...senderVars];
   const knownSet = new Set(knownVars);
   // The person's own shared accounts first (~/.hypervibe/delete-project-keep.json): their
-  // choice to keep one wins over the generic entry of the same service.
-  const servicesList = [...keepRules(), ...JSON.parse(readFileSync(servicesPath, "utf8")).services];
+  // choice to keep one wins over the generic entry of the same service. Then the key of each
+  // forge the harness ships, drawn from its module (lot 7, 7c), then the catalogue.
+  const catalogue = JSON.parse(readFileSync(servicesPath, "utf8"));
+  const servicesList = [...keepRules(), ...forgeKeyEntries(await forgeKeys(), catalogue.forgeKey), ...catalogue.services];
 
-  // Try to pull env vars from Vercel (production scope)
+  // The names of the production variables at the site's host, through its facade (the values
+  // are read by the host's own tool in a temporary folder outside the project, never kept).
   let envVarNames = new Set();
   const sources = [];
   if (localDirPath && existsSync(localDirPath)) {
-    const tempPath = join(localDirPath, ".env.delete-check");
-    try {
-      const r = await runCmd("vercel", ["env", "pull", ".env.delete-check", "--environment=production", "--yes"], { cwd: localDirPath });
-      if (r.code === 0 && existsSync(tempPath)) {
-        const content = readFileSync(tempPath, "utf8");
-        for (const line of content.split("\n")) {
-          const m = line.match(/^([A-Z_][A-Z0-9_]*)\s*=/);
-          if (m) {
-            envVarNames.add(m[1]);
-            PULLED_VAR_NAMES.add(m[1]);
-          }
+    if (hostSt) {
+      try {
+        const { values, unreadable } = await readVars(hostSt, "production");
+        for (const k of [...Object.keys(values), ...unreadable]) {
+          envVarNames.add(k);
+          PRODUCTION_VAR_NAMES.add(k);
         }
-        sources.push("vercel-production");
-        unlinkSync(tempPath); // ALWAYS delete the temp file (contains secrets)
-      }
-    } catch (e) {
-      // Ignore - fall back to local .env only
-      if (existsSync(tempPath)) {
-        try { unlinkSync(tempPath); } catch {}
+        sources.push("host-production");
+      } catch {
+        // Fall back to the local .env only.
       }
     }
-    // Also parse local .env if present (might have stuff Vercel doesn't)
+    // Also parse local .env if present (might have what the host does not)
     const localEnv = join(localDirPath, ".env");
     if (existsSync(localEnv)) {
       const content = readFileSync(localEnv, "utf8");
@@ -662,7 +496,7 @@ async function scanEnvVars(localDirPath) {
   // (the rule is in _inventory-rules.mjs).
   // Diff with whitelist
   const allVars = [...envVarNames].filter((v) => !isSystemVar(v)).sort();
-  const unknown = allVars.filter((v) => !knownSet.has(v));
+  const unknown = allVars.filter((v) => !knownSet.has(v) && !isInjectedVar(hostSt?.module.meta, v));
 
   // Match unknown vars against third-party services lookup
   const thirdParty = [];
@@ -691,6 +525,8 @@ async function scanEnvVars(localDirPath) {
     // The project references Stripe: read by the Stripe section below, to tell
     // "no Stripe here" from "its webhooks could not be listed".
     hasStripe: [...envVarNames].some(isStripeVar),
+    // The same for Upstash, read by its section (D5).
+    hasUpstash: [...envVarNames].some(isUpstashVar),
   };
 }
 
@@ -709,7 +545,8 @@ function scanLocalDir() {
       ];
     } catch {}
   }
-  // Where its code stands in git: what a deletion of the folder would take with it (3.4.16).
+  // Where its code stands in git: what a deletion of the folder would take with it (the corrective
+  // 3.4.16, reported in R5c).
   let git;
   try {
     git = localGitState(path, spawnSync);
@@ -760,63 +597,128 @@ function scanMemory() {
   return { files: matches, scanned };
 }
 
-// ─── 14. GitHub repo ───────────────────────────────────────────────────────
-// The repository the project's folder pushes to, a read that failed said as such (_github-repo.mjs).
-async function scanGitHub() {
-  return githubRepositoryOf({ projectDir: PROJECT_DIR, project: PROJECT, run: runCmd });
+// ─── 14. The repository, at the project's forge ───────────────────────────
+// The one the manifest declares, else the one the folder pushes to, through the forge's facade; a
+// read that failed said as such, never "no repository" (_repository.mjs). The forge's kinds (the
+// neutral one and those its module wrote before the seam) protect it when declared shared.
+let repositoryKinds = new Set();
+let repositoryForge = null;
+async function scanRepository() {
+  let declared = [];
+  let manifestRead = true;
+  try {
+    const fichier = manifestExistant(PROJECT_DIR);
+    if (fichier) declared = JSON.parse(readFileSync(fichier, "utf8")).resources ?? [];
+  } catch {
+    /* unreadable: nothing declared, the folder designates it */
+    manifestRead = false;
+  }
+  // A project that has no forge (its host builds the site from this machine, nothing declared, no
+  // remote): no forge is opened, nothing is looked for, nothing is asked (decision of 21/11/2026).
+  const git = local.exists ? local.git : null;
+  const none = manifestRead ? withoutForge({ selfBuilds: hostSt?.selfBuilds === true, declared, remotes: git?.repo === false ? [] : git?.remotes ?? null }) : null;
+  if (none) return none;
+  let forge;
+  try {
+    forge = await openForge({ projectDir: PROJECT_DIR });
+  } catch (e) {
+    return { exists: false, error: `the project's forge could not be opened: ${String(e?.message ?? e).slice(0, 200)}` };
+  }
+  repositoryForge = forge;
+  repositoryKinds = new Set(["repository", ...(forge.module.meta.manifest?.kinds ?? [])]);
+  return repositoryOf({ project: PROJECT, forge, declared, origin: remoteOf(PROJECT_DIR) });
 }
 
 // ─── orchestrator ──────────────────────────────────────────────────────────
 const startedAt = Date.now();
 const local = scanLocalDir();
 const memory = scanMemory();
-const cronJobs = scanCronPings(); // sync (local file read), no need for the Promise.all batch
 
-// Cloudflare account id: provided via --cloudflare-account-id / CLOUDFLARE_ACCOUNT_ID,
-// otherwise auto-detected from the API token (first account on the token).
+// Cloudflare account id, for the Workers an earlier version left (section 3): --cloudflare-account-id
+// or CLOUDFLARE_ACCOUNT_ID, else the account the zone host's facade acts on when that host is
+// Cloudflare (the one recorded for this machine, rule 2 of the dns contract), else the token's only
+// account. Never the first of several (S5): the Workers scan then says it cannot choose, and how to
+// name the account.
+let CF_ACCOUNT_UNCHOSEN = null;
 async function resolveCfAccountId() {
   if (CF_ACCOUNT_ID || !CLOUDFLARE_API_TOKEN) return;
-  const data = await httpJson("https://api.cloudflare.com/client/v4/accounts", {
+  try {
+    const { account, openDns } = await import("../dns/dns.mjs");
+    const zoneHost = await openDns({ projectDir: PROJECT_DIR });
+    if (zoneHost.provider === "cloudflare") {
+      CF_ACCOUNT_ID = (await account(zoneHost)).account?.id ?? "";
+      return;
+    }
+  } catch (e) {
+    if (Array.isArray(e?.accounts)) {
+      CF_ACCOUNT_UNCHOSEN = `${e.message} Or name it here: --cloudflare-account-id <id>.`;
+      return;
+    }
+    // The zone host could not tell: the token's own list decides below.
+  }
+  const data = await httpJson("https://api.cloudflare.com/client/v4/accounts?per_page=50", {
     headers: { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` },
   });
-  const id = data?.result?.[0]?.id;
-  if (id) CF_ACCOUNT_ID = id;
+  const list = Array.isArray(data?.result) ? data.result : [];
+  if (list.length === 1) CF_ACCOUNT_ID = list[0].id;
+  else if (list.length > 1) CF_ACCOUNT_UNCHOSEN = `the Cloudflare token sees ${list.length} accounts (${list.map((a) => `${a.name} [${a.id}]`).join(", ")}): name the one to read with --cloudflare-account-id <id>, never guessed`;
 }
 await resolveCfAccountId();
 
+// The clock's key is read here, before the parallel batch (eager).
+try {
+  clockSt = await openClock({ projectDir: PROJECT_DIR, eager: true });
+} catch (e) {
+  clockOpenError = e;
+}
+
+try {
+  hostSt = await openHost({ projectDir: PROJECT_DIR });
+  hostKinds = new Set([MANIFEST_KIND, ...(hostSt.module.meta.manifest?.kinds ?? [])]);
+} catch (e) {
+  hostOpenError = e;
+}
+
+// The zone's two sections come from one reading of the zone host (_zone.mjs).
+const zoneScan = zoneSections({ project: PROJECT, projectDir: PROJECT_DIR, resources: MANIFEST_RESOURCES });
+
 const [
-  vercel,
-  neon,
+  host,
+  dbScan,
   workers,
-  r2,
+  storage,
   dns,
   dbBackup,
-  render,
+  cronJobs,
+  reminders,
   stripe,
   upstash,
   emailRouting,
+  email,
   envVars,
-  github,
+  repository,
 ] = await Promise.all([
-  scanVercel(),
-  scanNeon(),
+  scanHost(),
+  scanDatabase(),
   scanWorkers(),
-  scanR2(),
-  scanDns(),
+  scanStorage(),
+  zoneScan.then((z) => z.dns),
   scanDbBackup(),
-  scanRender(),
+  scanCronPings(),
+  scanReminders(),
   scanStripe(),
   scanUpstash(),
-  scanEmailRouting(),
+  zoneScan.then((z) => z.emailRouting),
+  emailSection({ projectDir: PROJECT_DIR, resources: MANIFEST_RESOURCES }),
   scanEnvVars(local.exists ? local.path : null),
-  scanGitHub(),
+  scanRepository(),
 ]);
 
 // ─── ownership post-pass (precision guard) ─────────────────────────────────
 // Word-boundary matching alone still confuses sibling projects sharing a
 // prefix: deleting "bistro" must not sweep up "bistro-chic-db". Build the set
-// of OTHER known project names (shared-worker registry, sibling directories,
-// Neon + Vercel project lists) and re-attribute every matched resource to the
+// of OTHER known project names (the clock's registry, sibling directories,
+// database and site lists) and re-attribute every matched resource to the
 // most specific owner. Claimed items move to a per-section `excluded` array
 // (reported to the user, never deleted). The shared background workers are
 // excluded by name whatever the project is called.
@@ -836,31 +738,29 @@ function collectSiblingDirs() {
   return out;
 }
 
-function collectRegistryProjects() {
-  const reg = readUnifiedRegistry();
-  if (!reg.exists || reg.error) return [];
-  const out = [];
-  for (const j of reg.jobs) {
-    if (j.kind === "ping" && j.project) out.push(j.project);
-    if (j.kind === "snapshot") for (const t of j.targets || []) if (t.name) out.push(t.name);
-  }
-  return out;
+/** The other projects the clock carries jobs for (read once, by the scans above). */
+async function collectRegistryProjects() {
+  const c = await readClockJobs();
+  return (c.jobs ?? []).map((j) => j.project).filter(Boolean);
 }
 
-function readSharedWorkerNames() {
-  const names = new Set(["hypervibe-jobs", "db-backup", "db-backup-worker", "quota-monitor"]);
-  for (const dir of [".hypervibe-jobs", ".db-backup-worker"]) {
-    try {
-      const toml = readFileSync(join(homedir(), dir, "wrangler.toml"), "utf8");
-      const m = toml.match(/^\s*name\s*=\s*"([^"]+)"/m);
-      if (m) names.add(m[1].toLowerCase());
-    } catch {}
+/** The workers the plugin itself keeps on the account (the clock's own, and the standalone ones
+ *  an earlier version left): never part of a project's inventory. Named by the clock's module
+ *  (ownResources: no key, no network, so a closed vault does not hide them); the names every
+ *  version used stay as a floor when the clock cannot be opened at all. */
+async function sharedWorkerNames() {
+  const names = new Set(["hypervibe-jobs", "db-backup", "db-backup-worker", "quota-monitor", "cron-dispatcher"]);
+  try {
+    const st = clockSt ?? (await openClock({ projectDir: PROJECT_DIR }));
+    for (const r of st.module.ownResources?.() ?? []) if (r.kind === "cf-worker") names.add(String(r.name).toLowerCase());
+  } catch {
+    // The floor above holds.
   }
   return names;
 }
 
 const ownerCandidates = [...new Set(
-  [...collectRegistryProjects(), ...collectSiblingDirs(), ...(neon.allNames || []), ...(vercel.names || [])]
+  [...(await collectRegistryProjects()), ...collectSiblingDirs(), ...(dbScan.allNames || []), ...(host.names || [])]
     .map(normalizeName)
     .filter((n) => n && n !== PROJECT_LOWER),
 )];
@@ -893,7 +793,7 @@ function applyOwnership(section, listKey, stringsOf, foundKey = "found") {
 // Shared background workers are NEVER part of a project inventory, even when
 // the project name overlaps ("hypervibe" vs "hypervibe-jobs").
 if (workers && Array.isArray(workers.workers)) {
-  const shared = readSharedWorkerNames();
+  const shared = await sharedWorkerNames();
   const kept = [];
   for (const w of workers.workers) {
     if (shared.has((w.id || "").toLowerCase())) {
@@ -906,12 +806,12 @@ if (workers && Array.isArray(workers.workers)) {
   workers.found = kept.length > 0;
 }
 
-applyOwnership(neon, "projects", (p) => [p.name]);
+applyOwnership(dbScan, "projects", (p) => [p.name]);
 applyOwnership(workers, "workers", (w) => [w.id]);
-applyOwnership(r2, "buckets", (b) => [b.name]);
-applyOwnership(dns, "records", (r) => [r.name, r.content]);
-applyOwnership(emailRouting, "rules", (r) => [r.name, JSON.stringify(r.matchers || []), JSON.stringify(r.actions || [])]);
-applyOwnership(render, "services", (s) => [s.name]);
+// A record or an address the manifest records is the project's, whatever a sibling project's name says.
+applyOwnership(dns, "records", (r) => (r.declared ? [] : [r.name, r.content]));
+if (dns && Array.isArray(dns.zones)) dns.found = dns.zones.some((z) => z.found) || (dns.records ?? []).length > 0;
+applyOwnership(emailRouting, "rules", (r) => (r.declared ? [] : [r.address, r.to]));
 applyOwnership(stripe, "webhooks", (w) => [w.url], "webhooksFound");
 applyOwnership(stripe, "products", (p) => [p.name], "productsFound");
 applyOwnership(upstash, "databases", (d) => [d.name]);
@@ -927,7 +827,7 @@ if (memory && Array.isArray(memory.files)) {
   }
   // The index lines the deletion will remove: those whose link points to a
   // file that will be deleted, and only those. Listed here so that the user
-  // sees them before confirming, with everything else (outside review, 3.1.7).
+  // sees them before confirming, with everything else (3.1.7).
   memory.indexLines = [];
   const byDir = new Map();
   for (const f of memory.files) {
@@ -994,64 +894,47 @@ async function reconcileManifest() {
     const entry = { ...r };
     // A project's own registration on the shared clock marked shared by mistake stays in the
     // deletion (sharedIgnoredReason): the clock would otherwise keep working for a gone project.
-    const ignored = sharedIgnoredReason(r, manifest.resources);
+    const ignored = sharedIgnoredReason(r, manifest.resources, { dbKinds });
     if (ignored) entry.sharedIgnored = ignored;
     if (r.shared && !ignored) {
       entry.status = "shared";
       // A declared shared resource found by a name scan leaves the deletion
       // inventory, whatever its kind (only workers until 18/09/2026, five kinds
-      // of thirteen until 3.2.6). Every section a sharing rule reads is handed
+      // of thirteen until 3.2.6). A shared bucket never enters it: the storage
+      // facade sets it apart itself. Every section a sharing rule reads is handed
       // over: test-security-claims.mjs checks it against the rules themselves.
-      excludeShared({ vercel, neon, workers, r2, dns, dbBackup, cronJobs, render, stripe, upstash, emailRouting, github }, r, { project: PROJECT_LOWER });
+      excludeShared({ host, db: dbScan, workers, dns, dbBackup, cronJobs, stripe, upstash, emailRouting, email, repository }, r, { dbKinds, hostKinds, repositoryKinds, project: PROJECT_LOWER });
       out.resources.push(entry);
       continue;
     }
     let status = null;
     try {
-      if (r.kind === "neon-project") {
-        if (mark(neon && neon.projects, (p) => (r.id && p.id === r.id) || (r.name && p.name === r.name))) {
+      if (dbKinds.has(r.kind)) {
+        if (mark(dbScan && dbScan.projects, (p) => (r.id && p.id === r.id) || (r.name && p.name === r.name))) {
           status = "seen-in-scan";
-        } else if (r.id && NEON_API_KEY) {
-          const d = await httpJson(`https://console.neon.tech/api/v2/projects/${r.id}`, {
-            headers: { Authorization: `Bearer ${NEON_API_KEY}` },
-          });
-          if (!d.__error && d.project) {
-            (neon.projects ||= []).push({
-              id: d.project.id,
-              name: d.project.name,
-              region: d.project.region_id,
-              createdAt: d.project.created_at,
-              declared: true,
-              foundVia: "manifest",
-            });
-            neon.found = true;
+        } else if (r.id && Array.isArray(dbScan?.all)) {
+          // Declared in the manifest but not matched by name (renamed since): found by its id
+          // in the list the scan already read.
+          const d = dbScan.all.find((p) => p.id === r.id);
+          if (d) {
+            (dbScan.projects ||= []).push({ ...d, declared: true, foundVia: "manifest" });
+            dbScan.found = true;
             status = "injected";
-          } else if (String(d.__error || "").includes("404")) {
+          } else if (!dbScan.error) {
+            // The list was read and does not hold it: gone, never "unverified" (29/11/2026:
+            // this branch read a property of nothing and fell in the catch).
             status = "missing";
           }
         }
-      } else if (r.kind === "r2-bucket") {
-        if (
-          mark(
-            r2 && r2.buckets,
-            (b) =>
-              b.name === r.name &&
-              (b.jurisdiction || "global") === (r.jurisdiction === "eu" ? "eu" : "global"),
-          )
-        ) {
-          status = "seen-in-scan";
-        } else if (r.name && CLOUDFLARE_API_TOKEN && CF_ACCOUNT_ID) {
-          const jur = r.jurisdiction === "eu" ? "eu" : "global";
-          const h = jur === "eu" ? { ...cfHeaders, "cf-r2-jurisdiction": "eu" } : cfHeaders;
-          const probe = await existsHttp(
-            `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/r2/buckets/${encodeURIComponent(r.name)}`,
-            h,
-          );
-          if (probe.ok) {
-            (r2.buckets ||= []).push({ name: r.name, jurisdiction: jur, declared: true, foundVia: "manifest" });
-            r2.found = true;
-            status = "injected";
-          } else if (probe.status === 404) {
+      } else if (storage && Array.isArray(storage.kinds) && storage.kinds.includes(r.kind)) {
+        // The storage facade has already read the manifest: a declared bucket is in its
+        // list, or said missing from the account. A failed lookup leaves it unverified.
+        if (!storage.error) {
+          if ((storage.buckets || []).some((b) => b.name === r.name)) {
+            const hit = storage.buckets.find((b) => b.name === r.name);
+            hit.declared = true;
+            status = "seen-in-scan";
+          } else if ((storage.missing || []).some((m) => m.name === r.name)) {
             status = "missing";
           }
         }
@@ -1071,21 +954,25 @@ async function reconcileManifest() {
             status = "missing";
           }
         }
-      } else if (r.kind === "render-service") {
-        if (mark(render && render.services, (sv) => (r.id && sv.id === r.id) || (r.name && sv.name === r.name))) {
-          status = "seen-in-scan";
-        } else if (r.id && RENDER_API_KEY) {
-          const d = await httpJson(`https://api.render.com/v1/services/${r.id}`, {
-            headers: { Authorization: `Bearer ${RENDER_API_KEY}` },
-          });
-          if (!d.__error && d.id) {
-            (render.services ||= []).push({ id: d.id, name: d.name, type: d.type, declared: true, foundVia: "manifest" });
-            render.found = true;
-            status = "injected";
-          } else if (String(d.__error || "").includes("404")) {
-            status = "missing";
-          }
-        }
+      } else if (r.kind === "dns-zone") {
+        // Read by the zone host's facade (_zone.mjs): there, or said gone after a read that worked.
+        const z = (dns?.zones ?? []).find((x) => x.declared && x.name === String(r.name ?? "").trim().toLowerCase().replace(/\.$/, ""));
+        if (z?.found) status = "seen-in-scan";
+        else if (z && z.found === false && !z.fallsUnder) status = "missing";
+      } else if (r.kind === "dns-record") {
+        if (mark(dns && dns.records, (x) => x.declared && String(x.recordId) === String(r.id))) status = "seen-in-scan";
+        else if ((dns?.missing ?? []).some((m) => m.kind === "dns-record" && String(m.id) === String(r.id))) status = "missing";
+      } else if (r.kind === "email-route") {
+        const address = String(r.name ?? "").trim().toLowerCase();
+        if (mark(emailRouting && emailRouting.rules, (x) => x.declared && x.address === address)) status = "seen-in-scan";
+        else if ((emailRouting?.missing ?? []).some((m) => m.name === address)) status = "missing";
+      } else if (r.kind === "email-domain" || r.kind === "email-key") {
+        // Read at the sender by the email facade (_zone.mjs, emailSection).
+        const hit = r.kind === "email-domain"
+          ? (email?.domains ?? []).find((x) => x.name === String(r.name ?? "").trim().toLowerCase())
+          : (email?.keys ?? []).find((x) => String(x.id) === String(r.id));
+        if (hit?.found === true) status = "seen-in-scan";
+        else if (hit?.found === false) status = "missing";
       } else if (r.kind === "stripe-webhook") {
         if (mark(stripe && stripe.webhooks, (w) => (r.id && w.id === r.id) || (r.name && w.url === r.name))) {
           status = "seen-in-scan";
@@ -1105,27 +992,30 @@ async function reconcileManifest() {
         if (mark(upstash && upstash.databases, (d) => (r.id && d.id === r.id) || (r.name && d.name === r.name))) {
           status = "seen-in-scan";
         }
-      } else if (r.kind === "github-repo") {
-        // The repository the folder pushes to, when the manifest names it: declared AND seen.
-        if (sameRepository(github, r.name)) {
-          github.declared = true;
+      } else if (hostKinds.has(r.kind) && (r.kind !== MANIFEST_KIND || (r.provider ?? r.fields?.provider) === hostSt?.provider)) {
+        // Declared by id and space: the identity that survives a folder without its link (a
+        // fresh clone) and a monorepo whose apps are each linked. A kind written before the
+        // seam is read by the host module that wrote it.
+        const pointer = r.kind === MANIFEST_KIND
+          ? { id: r.id ?? r.fields?.id ?? null, scope: r.scope ?? r.fields?.scope ?? null }
+          : hostSt?.module.meta.manifest?.appOf?.(r) ?? null;
+        if (mark(host && host.projects, (p) => pointer?.id && p.id === pointer.id)) {
           status = "seen-in-scan";
-        }
-      } else if (r.kind === "vercel-project") {
-        // Declared by id and team: the identity that survives a folder without
-        // its link (a fresh clone) and a monorepo whose apps are each linked.
-        if (mark(vercel && vercel.projects, (p) => r.id && p.id === r.id)) {
-          status = "seen-in-scan";
-        } else if (r.id && vercelCtx && vercel && !vercel.error) {
-          const teamId = teamIdFromOrgId(r.orgId);
-          const probe = await getProject(vercelCtx, { id: r.id, teamId, personal: !teamId });
-          if (probe.status === "found") {
-            (vercel.projects ||= []).push({ ...probe.project, via: "manifest", declared: true, foundVia: "manifest" });
-            vercel.found = true;
+        } else if (pointer?.id && hostSt && host && !host.error) {
+          try {
+            const app = await hostSt.module.findApp({ id: pointer.id, scope: pointer.scope ?? null });
+            (host.projects ||= []).push({ id: app.id, name: app.name, scope: app.scope ?? null, space: null, via: "manifest", declared: true, foundVia: "manifest" });
+            host.found = true;
             status = "injected";
-          } else if (probe.status === "missing") {
-            status = "missing";
+          } catch (e) {
+            if (e?.code === EXIT.NOT_FOUND) status = "missing";
           }
+        }
+      } else if (repositoryKinds.has(r.kind)) {
+        // The repository the inventory designated, when the manifest names it: declared AND seen.
+        if (repository?.exists && typeof r.name === "string" && r.name.toLowerCase() === String(repository.repo ?? "").toLowerCase()) {
+          repository.declared = true;
+          status = "seen-in-scan";
         }
       }
     } catch (e) {
@@ -1138,50 +1028,110 @@ async function reconcileManifest() {
 }
 const manifestReport = await reconcileManifest();
 
-// The repository /delete-project deletes itself: only the one /bootstrap created for this project
-// and declared, which the folder pushes to; and whether gh has the right to, read now so that the
-// person is asked before the execution (_github-repo.mjs).
-await settleGithubDeletion(github, manifestReport?.resources ?? [], runCmd);
-
-// What, in the project, points to each service: its variables (`.env`, `.env.local`, and the names
-// the production gave), its packages, the files of a service, its manifest, in its folder and its
-// workspaces (3.4.17, readProjectFacts in _inventory-rules.mjs). Read once, for the two rules below.
-const manifestKinds = (manifestReport?.resources ?? []).map((r) => r.kind);
-let projectFacts;
-try {
-  projectFacts = readProjectFacts(PROJECT_DIR, { pulledVarNames: [...PULLED_VAR_NAMES], manifestKinds });
-} catch (e) {
-  // Facts that could not be read are unknown: they point everywhere, and no section is settled.
-  projectFacts = { varNames: [...PULLED_VAR_NAMES], dependencies: local.dependencies ?? [], manifestKinds, files: [], connections: [], unreadable: [`the project's folder (${String(e?.message ?? e).slice(0, 120)})`] };
+// What the manifest still declares at a provider the project no longer uses (a site, a database
+// or storage of a former stack, after a move): read with the module of ITS provider, by its
+// identifier, present or gone (report, 29/11/2026: they stayed "unverified" and
+// the execution never touched them). Deleted only by the "former-stack" category (_former.mjs).
+let formerStack = { found: false, groups: [] };
+if (manifestReport?.resources?.length) {
+  try {
+    const storageFacade = await import("../storage/storage.mjs");
+    formerStack = await findFormerStack({
+      entries: manifestReport.resources.filter((r) => r.status === "unverified"),
+      active: { host: hostSt?.provider ?? null, db: dbScan?.provider ?? null, storage: storage?.provider ?? null },
+      projectDir: PROJECT_DIR,
+      project: PROJECT,
+      open: { openHost, openDb, openStorage: storageFacade.openStorage, storageInventory: storageFacade.inventory },
+    });
+    for (const g of formerStack.groups) {
+      for (const item of g.items) {
+        const entry = manifestReport.resources.find((r) => r.status === "unverified" && r.kind === item.kind && ((item.id && (r.id ?? r.fields?.id) === item.id) || (!r.id && r.name === item.name) || r.name === item.name));
+        if (!entry) continue;
+        if (item.status === "present") entry.status = "former-stack";
+        else if (item.status === "missing") entry.status = "missing";
+        entry.formerProvider = g.provider;
+      }
+    }
+  } catch (e) {
+    formerStack = { found: false, groups: [], error: String(e?.message ?? e).slice(0, 300) };
+  }
 }
 
-// A project that has no Stripe is not a scan that failed: without a key, the
+// The ONE repository /delete-project deletes itself (rule 13 of the forge contract): the one
+// /bootstrap created for this project and declared, which the folder pushes to; and whether this
+// identity may delete it, read now so that the person is asked before the execution
+// (_repository.mjs).
+if (repositoryForge) await settleRepositoryDeletion(repository, manifestReport?.resources ?? [], repositoryForge);
+
+// What, in the project, points to a service: the names of its variables (`.env`, `.env.local`, and
+// those the site's production gave, never their values), its packages, a service's files, in its
+// folder AND its workspaces (apps/*, packages/*: a monorepo keeps them there), read once for the
+// rules below (the corrective 3.4.17, reported in R7c; readProjectFacts in _inventory-rules.mjs). Facts that cannot be read point everywhere: no section is settled on them.
+let projectFacts;
+try {
+  projectFacts = readProjectFacts(PROJECT_DIR);
+} catch (e) {
+  projectFacts = { varNames: [], dependencies: [], files: [], cloudDatabase: false, unreadable: [`the project's folder (${String(e?.message ?? e).slice(0, 120)})`], roots: [PROJECT_DIR] };
+}
+const factVars = [...new Set([...projectFacts.varNames, ...PRODUCTION_VAR_NAMES])];
+const factDeps = [...new Set([...(local.dependencies ?? []), ...projectFacts.dependencies])];
+const factsUnknown = projectFacts.unreadable.length > 0;
+
+// A project that has no Stripe is not a scan that failed: without a key, or with one Stripe refuses, the
 // section's `error` stays only when the project references Stripe (the rule,
-// and why, in _inventory-rules.mjs).
-if (stripe && !STRIPE_SECRET_KEY) {
+// and why, in _inventory-rules.mjs), in its folder or one of its workspaces.
+if (stripe?.error) {
   settleStripeWithoutKey(stripe, {
-    hasStripeVar: envVars?.hasStripe === true || projectFacts.varNames.some(isStripeVar),
-    dependencies: projectFacts.dependencies,
-    manifestKinds,
+    hasStripeVar: envVars?.hasStripe === true || factVars.some(isStripeVar),
+    dependencies: factDeps,
+    manifestKinds: (manifestReport?.resources ?? []).map((r) => r.kind),
   });
 }
 
-// A service this machine has no account at, that nothing of the project points to, is not a scan
-// that failed either: the section is `skipped`, with its reason; the error stays as soon as
-// something of the project points to the service (3.4.17; the rule, and why, in
-// _inventory-rules.mjs). Without it, section 1.1 of the skill was out of reach on most machines.
-settleWithoutAccount({ upstash, render, neon, vercel, workers, r2, dns, emailRouting, dbBackup }, projectPointers(projectFacts));
+// A service with no account on this machine, that the project references in no way, is not a scan
+// that failed either (D5 of the pass before lot 9; the rule, and why, in _inventory-rules.mjs): the
+// error stays whenever something of the project points to it.
+{
+  const kinds = (MANIFEST_RESOURCES ?? []).map((r) => r.kind);
+  const recorded = (set) => kinds.some((k) => set.has(k));
+  const safely = (read) => {
+    try {
+      return read();
+    } catch {
+      // A reference that cannot be read is a reference: the error stays.
+      return true;
+    }
+  };
+  // Read in the folder and its workspaces (the corrective 3.4.17, reported in R7c).
+  const roots = projectFacts.roots ?? [PROJECT_DIR];
+  settleWithoutAccount(upstash, {
+    references: factsUnknown || referencesUpstash({ hasUpstashVar: envVars?.hasUpstash === true || factVars.some(isUpstashVar), dependencies: factDeps, manifestKinds: kinds }),
+    skipped: "no Upstash account on this machine, and the project references nothing at Upstash",
+  });
+  settleWithoutAccount(dbScan, {
+    references: factsUnknown || recorded(dbKinds) || projectFacts.cloudDatabase || safely(() => cloudConnection(resolveConnection({ projectDir: PROJECT_DIR })?.url)),
+    skipped: "no database key on this machine, and the project references no database",
+  });
+  settleWithoutAccount(host, {
+    references: factsUnknown || recorded(hostKinds) || safely(() => roots.some((dir) => Boolean(hostSt?.module.localLink?.(dir)))),
+    skipped: "no host key on this machine, and the project designates no site",
+  });
+  settleWithoutAccount(storage, {
+    references: factsUnknown || recorded(new Set(storageKinds)) || safely(() => roots.some((dir) => storageFromEnv(readProjectEnv(dir)).naming !== null)),
+    skipped: "no storage key on this machine, and the project references no bucket",
+  });
+}
 
-// Projects the manifest declares are this project's Vercel projects: a
-// candidate found by its name alone is then a homonym (another team, a
-// leftover), listed for the user and kept out of the deletion.
-if (vercel && Array.isArray(vercel.projects) && vercel.projects.some((p) => p.declared)) {
+// Sites the manifest declares are this project's sites: a candidate found by its name alone
+// is then a homonym (another space, a leftover), listed for the person and kept out of the
+// deletion.
+if (host && Array.isArray(host.projects) && host.projects.some((p) => p.declared)) {
   const trusted = (p) => p.declared || p.via !== "name";
-  const guesses = vercel.projects.filter((p) => !trusted(p));
-  if (guesses.length) vercel.homonyms = [...(vercel.homonyms || []), ...guesses];
-  vercel.projects = vercel.projects.filter(trusted);
-  vercel.ambiguous = false;
-  vercel.found = vercel.projects.length > 0;
+  const guesses = host.projects.filter((p) => !trusted(p));
+  if (guesses.length) host.homonyms = [...(host.homonyms || []), ...guesses];
+  host.projects = host.projects.filter(trusted);
+  host.ambiguous = false;
+  host.found = host.projects.length > 0;
 }
 
 const elapsedMs = Date.now() - startedAt;
@@ -1194,22 +1144,24 @@ const report = {
   // Sibling project names used for disambiguation; execute-deletions reuses
   // them when trimming MEMORY.md index lines.
   ownerCandidates,
-  vercel,
-  neon,
+  host,
+  db: dbScan,
   workers,
-  r2,
+  storage,
   dns,
   dbBackup,
   cronJobs,
-  render,
+  reminders,
   stripe,
   upstash,
   emailRouting,
+  email,
   envVars,
   localDir: local,
   memory,
-  github,
+  repository,
   manifest: manifestReport,
+  formerStack,
 };
 
 console.log(JSON.stringify(report, null, 2));

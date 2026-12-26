@@ -1,0 +1,184 @@
+name: Deploy to production
+
+# On push to the default branch ({{DEFAULT_BRANCH}}, read at the forge when this automation was
+# written): deploy the site to production, at the organisation's host.
+#
+# Three gates run BEFORE the deploy (allowlist and schema added in Enterprise v1.2, recette with /add-test):
+#   1. Production allowlist. Only a GitHub actor listed in the `PROD_ALLOWLIST` repo
+#      variable may publish: the run's first author, and whoever started it again. This is an
+#      ANTI-ERROR guard (an accidental push to the default branch,
+#      a collaborator who thinks they have the right), not anti-malice: on a private
+#      Free-plan repo anyone with write can edit this file, so it stops mistakes, not a
+#      determined insider. The admin grants/revokes the right via /manage-collabs.
+#      The same gate refuses a commit that is no longer the head of the published branch: an
+#      earlier run started again would bring the code AND the database's schema back to it.
+#   2. Schema step. If this push changed the DB schema, apply it to the prod database.
+#      Additive changes apply automatically; a DESTRUCTIVE change (a dropped/renamed
+#      column = data loss) makes `drizzle-kit push` fail without --force, turning the
+#      run RED with an explanation. A human then applies it deliberately via the
+#      /confirm-db-change skill, which re-runs this workflow. Order matters: the schema
+#      diff is computed BEFORE the deploy step strips .git.
+#
+# The deployment itself is the host's script (.github/scripts/host-ci.mjs), which the
+# organisation's host module ships: it knows that host's ways (how it builds, what it checks of a
+# commit, how a site is designated). Changing host changes that script, never this workflow.
+# After a production deployment it writes the site's public address where the project does not
+# have it yet, as the host gave it.
+#
+# Required repository secrets (posted by the administrator's harness):
+#   HOST_TOKEN          - a key limited to THIS site at its host (never the organisation's key)
+#   HOST_SPACE          - the site's space at its host
+#   HOST_SITE           - the site's identifier
+#   DATABASE_URL_PROD   - the production database (for the schema step only)
+#   and the database module's own (for the schema guard, where it ships one)
+# Required repository variable:
+#   PROD_ALLOWLIST      - comma-separated GitHub usernames allowed to publish to prod
+#
+# The schema step runs BEFORE the deployment: it compares this push with the previous one in
+# git, and the host's script may remove the git metadata before sending the code.
+
+on:
+  push:
+    branches: [{{DEFAULT_BRANCH}}]
+
+# The run's own key only reads the repository: the deployment goes through the site's key, and
+# the schema step through the database's.
+permissions:
+  contents: read
+
+# A single in-flight deploy per branch; a newer push cancels the older run.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # A run that hangs stops here (tests, schema and deployment included), not after six hours of
+    # the month's shared minutes.
+    timeout-minutes: 30
+    steps:
+      - name: Verrou de production (allowlist, tete de branche)
+        env:
+          HEAD_TOKEN: ${{ github.token }}
+        run: |
+          # Who may publish: the run's first author AND whoever started it again. A run started
+          # again keeps its first author in GITHUB_ACTOR, and names who asked in
+          # GITHUB_TRIGGERING_ACTOR: both are on the list, or nothing goes out.
+          ALLOW=",${{ vars.PROD_ALLOWLIST }},"
+          for WHO in "$GITHUB_ACTOR" "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}"; do
+            case "$ALLOW" in
+              *",$WHO,"*)
+                echo "OK: $WHO est autorise a publier en production." ;;
+              *)
+                echo "::error::$WHO n'est pas autorise a publier en production. Demande le droit a ton administrateur (il te l'accorde avec la commande /manage-collabs)."
+                exit 1 ;;
+            esac
+          done
+          # Only the commit the published branch points at is published. An earlier run started
+          # again would put an earlier code back online, and its schema step would bring the
+          # production database back to that commit's schema: whatever was added since would be
+          # dropped. The branch's head is read at the forge with the run's own key (it only reads
+          # the repository); a head that could not be read is never taken for this commit.
+          BASIC=$(printf 'x-access-token:%s' "$HEAD_TOKEN" | base64 | tr -d '\n')
+          HEAD_NOW=$(git -c "http.$GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $BASIC" ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/heads/$GITHUB_REF_NAME" | cut -f1) || HEAD_NOW=""
+          if [ -z "$HEAD_NOW" ]; then
+            echo "::error::La tete de la branche $GITHUB_REF_NAME n'a pas pu etre lue : par securite rien n'est publie. Relance ce passage dans un instant."
+            exit 1
+          fi
+          if [ "$HEAD_NOW" != "$GITHUB_SHA" ]; then
+            echo "::error::Ce passage publie un commit ($GITHUB_SHA) qui n'est plus la tete de la branche $GITHUB_REF_NAME ($HEAD_NOW) : une ancienne mise en ligne relancee remettrait en production un ancien code et l'ancien schema de la base. Rien n'a ete publie. Pour republier la version en cours, relance le dernier passage de cette branche."
+            exit 1
+          fi
+          echo "OK: ce commit est la tete de la branche $GITHUB_REF_NAME."
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # full history so the schema step can diff against the previous commit of the default branch
+          # The run's key is not left in the copy: nothing here pushes, and the host's tool runs in it.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          # No automatic cache: with a package manager declared in package.json, setup-node looks
+          # for it before anything installed it, and the run stops here (trial of 30/09/2026).
+          package-manager-cache: false
+
+      - name: Recette (tests + chaque fonctionnalite a sa verification)
+        # Pose par /add-test : un projet sans docs/recette.md n'est pas concerne, et ce
+        # n'est pas une faute. Avec, rien ne part en production tant que les tests ne
+        # passent pas ou qu'une procedure n'a pas de test / qu'une page manque au cahier.
+        # Le hook pre-push du depot fait la meme chose sur le poste ; ici c'est la porte
+        # que personne ne contourne, un push direct sur la branche principale compris.
+        run: |
+          if [ ! -f docs/recette.md ]; then
+            echo "Pas de cahier de recette dans ce projet : etape ignoree."
+            exit 0
+          fi
+          corepack enable
+          pnpm install --frozen-lockfile || { pnpm approve-builds --all || true; pnpm install --frozen-lockfile; }
+          pnpm test || { echo "::error::Des tests echouent : la publication est refusee. Demande a Claude Code « fais passer les tests », puis republie."; exit 1; }
+          node scripts/check-recette.mjs || { echo "::error::Le cahier de recette n'est pas complet (voir ci-dessus) : la publication est refusee. Demande a Claude Code « complete la recette et les tests manquants », puis republie."; exit 1; }
+
+      - name: Schema de base (additif automatique, destructif -> humain)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
+          {{GUARD_SECRETS}}
+        run: |
+          # Did this push touch the schema? (computed BEFORE the deployment, which may drop .git)
+          # A base this copy does not hold (a first push, a history pushed over) is unknown, and
+          # checked as a change: a diff that could not be read never means "no change".
+          BEFORE="${{ github.event.before }}"
+          KNOWN=1
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            KNOWN=0
+          fi
+          if [ "$KNOWN" = "0" ]; then
+            CHANGED=1   # first push / unknown base: be safe, run the push (idempotent no-op if nothing changed)
+          elif git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -E 'src/server/db/schema|drizzle' >/dev/null; then
+            CHANGED=1
+          else
+            CHANGED=0
+          fi
+          if [ "$CHANGED" = "1" ]; then
+            echo "Changement de schema detecte."
+            corepack enable
+            # pnpm 10+ ne lance plus les build scripts par defaut, et pnpm 11 ne lit plus le champ
+            # "pnpm" de package.json : un `pnpm install` peut alors echouer (ERR_PNPM_IGNORED_BUILDS)
+            # sur esbuild/sharp. On approuve les builds sans interaction pour que drizzle-kit tourne,
+            # sans laisser cet avis bloquer l'installation.
+            pnpm install --frozen-lockfile || { pnpm approve-builds --all || true; pnpm install --frozen-lockfile || true; }
+            # Un changement de schema ne peut etre DESTRUCTIF que s'il RETIRE quelque chose du schema
+            # (colonne/table supprimee, renommage, changement de type = ligne retiree). Si le diff n'a
+            # QUE des ajouts, c'est forcement additif -> on applique direct, SANS creer de branche de
+            # test. On ne paie le garde-fou (copie jetable de la base, quand son module en fait une,
+            # supprimee juste apres) QUE quand le schema retire des lignes -> le seul cas potentiellement
+            # destructif. NB : `drizzle-kit push` applique tout en CI (non-interactif), suppressions
+            # comprises ; son code de sortie ne protege pas la prod, d'ou ce garde-fou par comparaison
+            # d'etats reels de base (le garde-fou du module de base). Une base sans garde-fou n'applique
+            # jamais seule un changement qui retire quelque chose : il s'applique a la main.
+            NEEDS_GUARD=0
+            if [ "$KNOWN" = "0" ]; then
+              NEEDS_GUARD=1   # premier deploiement / base inconnue : on verifie par prudence
+            elif git diff "$BEFORE" "$GITHUB_SHA" -- 'src/server/db/schema*' 'src/**/schema*' 'drizzle*' 2>/dev/null | grep -E '^-' | grep -vE '^---' | grep -E '[A-Za-z0-9_]' >/dev/null; then
+              NEEDS_GUARD=1   # le schema RETIRE des lignes -> potentiellement destructif
+            fi
+            if [ "$NEEDS_GUARD" = "1" ]; then
+              {{SCHEMA_GUARD}}
+            else
+              echo "Changement purement additif (aucune suppression) : application directe, sans branche de test."
+            fi
+            pnpm drizzle-kit push --force
+          else
+            echo "Pas de changement de schema dans ce push."
+          fi
+
+      - name: Mise en production
+        env:
+          HOST_TOKEN: ${{ secrets.HOST_TOKEN }}
+          HOST_SPACE: ${{ secrets.HOST_SPACE }}
+          HOST_SITE: ${{ secrets.HOST_SITE }}
+        run: |
+          echo "Deploying commit $GITHUB_SHA (branch $GITHUB_REF_NAME) - author $GITHUB_ACTOR"
+          node .github/scripts/host-ci.mjs deploy --environment production

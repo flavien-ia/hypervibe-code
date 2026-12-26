@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// repair-admin-gate.mjs - Closes the admin space of a project built before 3.4.17 (3.4.18).
+// repair-admin-gate.mjs - Closes the admin space of a project built before 3.4.17 (the corrective
+// 3.4.18, reported in R7e).
 //
 // Until 3.4.17, the only check of the admin space that /add-auth creates was the layout of
 // admin/(protected)/. Next.js renders a layout and its page at the same time: when the layout
@@ -7,7 +8,7 @@
 // redirect, readable with a plain request (found on 26/10/2026 on sites built with this harness).
 // 3.4.17 fixed the templates and /security, not the projects already built: each one stays exposed
 // until someone repairs it, and its CLAUDE.md keeps teaching Claude the old pattern for every new
-// page. /update-hypervibe (and the collaborator's /update-hypervibe-enterprise) offers this repair for
+// page. /update-hypervibe-code (and the collaborator's /update-hypervibe-code-enterprise-collab) offers this repair for
 // every project of the machine that needs it:
 //
 //   node repair-admin-gate.mjs --project-dir <dir>           the diagnosis of one project; nothing
@@ -39,7 +40,8 @@
 //   - the helper and the first barrier, as admin-gate.mjs --check would say them, but `skipped`, with
 //     a `reason`, where --write will not write them: no page will call requireAdmin(), the templates
 //     do not fit, no /admin/signin page, or a session cookie that is not the one of Auth.js 5 (a
-//     next-auth older than 5, a configuration that renames it);
+//     next-auth older than 5, a configuration that renames it: the rule of admin-gate.mjs, read
+//     through barrierBlock(), the same one /security, /add-role and /add-auth meet);
 //   - the project's CLAUDE.md (and AGENTS.md, the rules file of the ports): the rules that the
 //     versions before 3.4.17 wrote (`outdated`, or `edited` when its words were changed), the one of
 //     3.4.17 (`current`), or none (`absent`).
@@ -70,8 +72,9 @@
 // other copies that still need it are named apart (`otherCopies`), each with its state (`merged`:
 // nothing pending and already in the production branch; `work`: changes not committed, or commits
 // the production branch does not have; `unread`), and are never offered for writing. With --collab
-// (the collaborator's /update-hypervibe-enterprise), in a project of the organisation
-// (.github/workflows/deploy.yml), the copy on the work branch `collab/<login>` is offered first.
+// (the collaborator's /update-hypervibe-code-enterprise-collab), in a project of the organisation (the deployment
+// automation is there, wherever the forge's module says it lives), the copy on the work branch
+// `collab/<login>` is offered first.
 //
 // 3.4.23: the limit of sign-in attempts (login-limit.mjs). Up to 3.4.22 the API route of NextAuth
 // answered the sixth attempt itself with a 429 in JSON, which next-auth's client signIn() cannot
@@ -90,7 +93,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, parse, relative, resolve, sep } from "node:path";
-import { HELPER_FILE, ensureAdminMiddleware, ensureRequireAdmin } from "./admin-gate.mjs";
+import { AUTH_FILES, HELPER_FILE, barrierBlock, ensureAdminMiddleware, ensureRequireAdmin, maskSource } from "./admin-gate.mjs";
 import { detect, fromGitBashPath } from "./detect-projects-dir.mjs";
 import { findRedirectFilters, repairRedirects } from "./redirect-filter.mjs";
 import { filesToWrite, findLoginLimit, repairLoginLimit } from "./login-limit.mjs";
@@ -100,6 +103,9 @@ import { filesToWrite, findLoginLimit, repairLoginLimit } from "./login-limit.mj
 // versions before 3.4.17 wrote (the solo harness from v2.4.0 to 3.4.16 in English, the
 // collaborator's from 1.5.0 to 2.4.15 in French: one wording each, read in every published version
 // on 26/10/2026) and the one of 3.4.17. An old rule is replaced by the current one of its language.
+// The skills of both harnesses write the English rules today (decision 16: a rule a skill writes in a
+// project's CLAUDE.md is in English, the collaborator's since R7b); the French ones stay, as the
+// projects of the organisations carry them (2.4.16 and 2.4.17 wrote them): each is read as `current`.
 // The rule of the members' area did not exist before 3.4.17: it is only ever `current` or `absent`.
 export const RULES = {
   admin: {
@@ -209,154 +215,8 @@ export function replaceRules(text) {
 
 // ─── Reading a page ───────────────────────────────────────────────────────────
 
-/** The words after which an expression starts: a string or a regular expression may follow them. */
-const BEFORE_EXPRESSION = new Set(["return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await", "instanceof", "from", "import", "export", "default", "as", "satisfies", "extends", "module"]);
-/** The punctuation after which an expression starts. Never a closing brace: in JSX, what follows
- *  `{name}` is text (`{name}'s`), or the slash of a self-closing tag (`<A b={c} />`). */
-const BEFORE_EXPRESSION_CHARS = "(,=:[!&|?{;~+-*%<>^";
-
-/**
- * The source with its comments, and the insides of its strings, template literals and regular
- * expressions, turned into spaces (line breaks kept): what is left is the code, at the same offsets.
- * A quote opens a string only where an expression can start (after a punctuation or a keyword, never
- * right after a word): an apostrophe in JSX text (`l'été`) is text. A quote that meets a line break
- * before its closing one is not a string either.
- */
-export function maskSource(src) {
-  const out = src.split("");
-  const n = src.length;
-  const blank = (a, b) => {
-    for (let k = a; k < b && k < n; k += 1) if (out[k] !== "\n" && out[k] !== "\r") out[k] = " ";
-  };
-  let prevChar = "";
-  let prevWord = "";
-  const regexEnd = (i) => {
-    let j = i + 1;
-    let inClass = false;
-    while (j < n) {
-      const ch = src[j];
-      if (ch === "\n" || ch === "\r") return -1;
-      if (ch === "\\") {
-        j += 2;
-        continue;
-      }
-      if (ch === "[") inClass = true;
-      else if (ch === "]") inClass = false;
-      else if (ch === "/" && !inClass) {
-        j += 1;
-        while (j < n && /[a-z]/i.test(src[j])) j += 1;
-        return j;
-      }
-      j += 1;
-    }
-    return -1;
-  };
-  const template = (start) => {
-    let i = start;
-    let from = start;
-    while (i < n) {
-      const c = src[i];
-      if (c === "\\") {
-        i += 2;
-        continue;
-      }
-      if (c === "`") {
-        blank(from, i);
-        return i + 1;
-      }
-      if (c === "$" && src[i + 1] === "{") {
-        blank(from, i);
-        const close = code(i + 2, true);
-        i = close + 1;
-        from = i;
-        continue;
-      }
-      i += 1;
-    }
-    blank(from, n);
-    return n;
-  };
-  // Code until the end, or (inside a template's ${...}) until the brace that closes it.
-  const code = (start, inExpression) => {
-    let i = start;
-    let depth = 0;
-    while (i < n) {
-      const c = src[i];
-      const d = src[i + 1];
-      if (c === "/" && d === "/") {
-        let e = src.indexOf("\n", i);
-        if (e < 0) e = n;
-        blank(i, e);
-        i = e;
-        continue;
-      }
-      if (c === "/" && d === "*") {
-        const e = src.indexOf("*/", i + 2);
-        const end = e < 0 ? n : e + 2;
-        blank(i, end);
-        i = end;
-        continue;
-      }
-      const expressionStarts = prevChar === "" || BEFORE_EXPRESSION_CHARS.includes(prevChar) || BEFORE_EXPRESSION.has(prevWord);
-      if (c === "'" || c === '"') {
-        if (expressionStarts) {
-          let j = i + 1;
-          while (j < n && src[j] !== c && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
-          if (j < n && src[j] === c) {
-            blank(i + 1, j);
-            i = j + 1;
-            prevChar = c;
-            prevWord = "";
-            continue;
-          }
-        }
-        prevChar = c;
-        prevWord = "";
-        i += 1;
-        continue;
-      }
-      if (c === "`") {
-        i = template(i + 1);
-        prevChar = "`";
-        prevWord = "";
-        continue;
-      }
-      if (c === "/" && expressionStarts) {
-        const end = regexEnd(i);
-        if (end > 0) {
-          blank(i + 1, end);
-          i = end;
-          prevChar = "/";
-          prevWord = "";
-          continue;
-        }
-      }
-      if (inExpression) {
-        if (c === "{") depth += 1;
-        else if (c === "}") {
-          if (depth === 0) return i;
-          depth -= 1;
-        }
-      }
-      if (/[A-Za-z_$]/.test(c)) {
-        let j = i + 1;
-        while (j < n && /[\w$]/.test(src[j])) j += 1;
-        prevWord = src.slice(i, j);
-        prevChar = src[j - 1];
-        i = j;
-        continue;
-      }
-      if (!/\s/.test(c)) {
-        prevChar = c;
-        prevWord = "";
-      }
-      i += 1;
-    }
-    return n;
-  };
-  code(0, false);
-  return out.join("");
-}
+// The source masked (comments and the insides of strings, template literals and regular expressions
+// turned into spaces): maskSource() of admin-gate.mjs, which reads the authentication files with it too.
 
 /** The index of the bracket that closes the one at `open`, counting only that kind of bracket in
  *  the masked source; -1 when it is not closed. */
@@ -981,7 +841,6 @@ export function fixPage(src) {
 
 const PAGE_FILE = /^page\.(tsx|jsx|ts|js)$/;
 const LAYOUT_FILE = /^layout\.(tsx|jsx|ts|js)$/;
-const AUTH_FILES = ["src/server/auth.ts", "src/server/auth.tsx", "src/server/auth/index.ts", "src/server/auth.js", "src/server/auth/index.js"];
 const skippedDir = (name) => name.startsWith(".") || name.startsWith("_") || name === "node_modules";
 const slash = (p) => p.split(sep).join("/");
 
@@ -1081,56 +940,13 @@ function tsconfigHasAlias(appDir) {
 }
 
 /**
- * The major version of a package the app runs: the installed one first (its node_modules, then those
- * of the folders above it up to the project's own, where a monorepo hoists it), then the range of its
- * package.json; null when neither says (a tag such as "beta", a workspace link). As admin-gate.mjs
- * reads Next.js.
- */
-function majorOf(appDir, projectDir, name) {
-  const top = resolve(projectDir);
-  for (let d = resolve(appDir); ; d = dirname(d)) {
-    const text = readText(join(d, "node_modules", name, "package.json"));
-    if (text !== null) {
-      try {
-        const major = Number(String(JSON.parse(text).version).split(".")[0]);
-        if (Number.isInteger(major) && major > 0) return major;
-      } catch {
-        // An unreadable copy: the range says it.
-      }
-      break;
-    }
-    if (same(d) === same(top) || dirname(d) === d) break;
-  }
-  try {
-    const pkg = JSON.parse(readText(join(appDir, "package.json")) ?? "{}");
-    const range = String({ ...pkg.devDependencies, ...pkg.dependencies }[name] ?? "");
-    const m = range.match(/^[\^~>=v\s]*(\d+)(?:\.|$)/);
-    return m ? Number(m[1]) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The files of the app's authentication: src/server/auth.* and what src/server/auth/ holds. */
-function authSources(appDir) {
-  const files = AUTH_FILES.filter((f) => existsSync(join(appDir, f)));
-  try {
-    for (const e of readdirSync(join(appDir, "src", "server", "auth"), { withFileTypes: true })) {
-      if (e.isFile() && /\.(ts|tsx|js|mjs)$/.test(e.name)) files.push(`src/server/auth/${e.name}`);
-    }
-  } catch {
-    // No auth folder.
-  }
-  return [...new Set(files)];
-}
-
-/**
  * What the app offers the templates: requireAdmin() needs `isAdmin` from ~/server/auth, the `~/`
  * alias and an admin sign-in page (where it sends a visitor), unless the project has its own helper.
  * The barrier sends a request without the session cookie of Auth.js 5 (`authjs.session-token`) to
  * /admin/signin: it is posed only where that page exists and that cookie is the project's, never on
  * a next-auth older than 5 (its cookie is `next-auth.session-token`) nor on a configuration that
- * renames the session cookie, where it would send the administrator back to sign-in forever.
+ * renames the session cookie, where it would send the administrator back to sign-in forever: the
+ * rule of admin-gate.mjs (barrierBlock), which ensureAdminMiddleware() applies everywhere.
  */
 function appContext(appDir, projectDir, signin) {
   const authFile = AUTH_FILES.find((f) => existsSync(join(appDir, f))) ?? null;
@@ -1142,9 +958,8 @@ function appContext(appDir, projectDir, signin) {
   const helperPresent = existsSync(join(appDir, HELPER_FILE));
   const alias = tsconfigHasAlias(appDir);
   const requireAdmin = helperPresent ? "usable" : !isAdmin ? "no-isAdmin" : !alias ? "no-alias" : !signin ? "no-signin" : "usable";
-  const nextAuth = majorOf(appDir, projectDir, "next-auth");
-  const customCookie = authSources(appDir).some((f) => /\bcookies\s*:|\bsessionToken\s*:/.test(maskSource(readText(join(appDir, f)) ?? "")));
-  const barrier = !signin ? "no-signin" : nextAuth !== null && nextAuth < 5 ? "next-auth-4" : customCookie ? "custom-cookie" : null;
+  const { nextAuth, customCookie, reason } = barrierBlock(appDir, { projectDir });
+  const barrier = !signin ? "no-signin" : reason;
   return { auth: { file: authFile, modes, isAdmin, hasRole, nextAuth, customCookie }, requireAdmin, signin, barrier };
 }
 
@@ -1281,10 +1096,10 @@ export function diagnose(dir, { git = false, run = spawnSync, withRedirects = fa
       const notWritten = out.writes ? null : ctx.requireAdmin !== "usable" ? ctx.requireAdmin : "nothing-to-fix";
       const helper = ensureRequireAdmin(appDir, { check: true });
       out.helper = helper === "would-write" && notWritten ? { status: "skipped", reason: notWritten } : { status: helper };
-      const mw = ensureAdminMiddleware(appDir, { check: true });
+      const mw = ensureAdminMiddleware(appDir, { check: true, projectDir: abs });
       out.next = mw.next;
       const barrier = notWritten ?? ctx.barrier;
-      out.middleware = mw.status === "would-write" && barrier ? { ...mw, status: "skipped", reason: barrier } : mw;
+      out.middleware = (mw.status === "would-write" || mw.status === "skipped") && barrier ? { ...mw, status: "skipped", reason: barrier } : mw;
     }
     appsOut.push(out);
   }
@@ -1309,7 +1124,7 @@ export function diagnose(dir, { git = false, run = spawnSync, withRedirects = fa
   // (redirect-filter.mjs). Each line is `fix: "auto"` when it is still the templates' own, word for
   // word (repairRedirects rewrites it), `fix: "manual"` otherwise: /security fixes it, never this
   // script. It counts in `needed` (counts.redirect) only with `withRedirects` (--redirects): the
-  // text of /update-hypervibe that announces this repair passes it. The text of 3.4.18 runs this
+  // text of /update-hypervibe-code that announces this repair passes it. The text of 3.4.18 runs this
   // script right after installing 3.4.19, and announces only the admin space: without the flag,
   // nothing about the filter is written, and it is only said.
   const redirects = findRedirectFilters(abs);
@@ -1326,7 +1141,7 @@ export function diagnose(dir, { git = false, run = spawnSync, withRedirects = fa
   counts.redirect = openRedirect.filter((f) => f.fix === "auto").length;
   // The limit of sign-in attempts (login-limit.mjs, 3.4.23): the same rule as the filter above. It
   // counts in `needed` (counts.login) only with `withLoginLimit` (--login-limit), which only the
-  // text of /update-hypervibe that announces this repair passes: the first pass after installing
+  // text of /update-hypervibe-code that announces this repair passes: the first pass after installing
   // 3.4.23 is still run by the text of 3.4.22, and nothing of it is written then.
   const login = findLoginLimit(abs);
   for (const u of login.unreadable) if (!unreadable.some((x) => x.path === u.path)) unreadable.push(u);
@@ -1442,7 +1257,7 @@ export function repair(dir, { run = spawnSync, withRedirects = false, withLoginL
         if (h === "written") commit.push(slash(join(app.dir === "." ? "" : app.dir, HELPER_FILE)));
         step = "middleware";
         if (app.middleware?.status !== "skipped") {
-          const m = ensureAdminMiddleware(appDir);
+          const m = ensureAdminMiddleware(appDir, { projectDir: abs });
           done.middleware = m;
           if (m.status === "written") commit.push(slash(join(app.dir === "." ? "" : app.dir, m.file)));
         }
@@ -1737,16 +1552,16 @@ export function findProjects({ cwd = process.cwd(), home = null, plat = process.
  * Next.js. A folder whose git cannot be read is a project of its own, as before. Every copy is given
  * by its real path (3.4.20), so that one group never holds two forms of a path.
  *
- * `collab` (the collaborator's harness): in a project of the organisation (the copy has
- * .github/workflows/deploy.yml), the copy on a `collab/` branch comes first, before the production
- * one. The collaborator works on `collab/<login>` and sends it to production through its own path
+ * `collab` (the collaborator's harness: the path, from a repository's root, of the deployment
+ * automation the forge's module names): in a project of the organisation (the copy has that file),
+ * the copy on a `collab/` branch comes first, before the production one. The collaborator works on `collab/<login>` and sends it to production through its own path
  * (`_publish-prod`); the copy on `main` is never where the repair goes. Read in the files, without
  * the network: the login is not known here, so this holds only when ONE copy is on such a branch;
  * with several, the order stays the production one and `workBranches` names them, for the skill to
  * ask which one is the person's. `first` says why the first copy is first: `work-branch`,
  * `production`, `main` (the main folder) or `found`.
  */
-export function groupCopies(projects, { collab = false } = {}) {
+export function groupCopies(projects, { collab = null } = {}) {
   const groups = new Map();
   const add = (key, dir, copy) => {
     if (!groups.has(key)) groups.set(key, { common: copy?.common ?? null, copies: new Map() });
@@ -1769,7 +1584,7 @@ export function groupCopies(projects, { collab = false } = {}) {
     const copies = [...g.copies.values()].map((c) => ({ ...c, dir: realOf(c.dir) }));
     const production = g.common ? productionBranchOf(g.common, copies.map((c) => c.branch).filter(Boolean)) : { branch: null, from: null };
     const main = g.common && /^\.git$/i.test(basename(g.common)) ? same(dirname(g.common)) : null;
-    const working = collab ? copies.filter((c) => /^collab\/./.test(c.branch ?? "") && existsSync(join(c.dir, ".github", "workflows", "deploy.yml"))) : [];
+    const working = collab ? copies.filter((c) => /^collab\/./.test(c.branch ?? "") && existsSync(join(c.dir, collab))) : [];
     const work = working.length === 1 ? working[0] : null;
     const rank = (c) => (c === work ? -1 : production.branch && c.branch === production.branch ? 0 : same(c.dir) === main ? 1 : 2);
     copies.sort((a, b) => rank(a) - rank(b));
@@ -1785,7 +1600,7 @@ export function groupCopies(projects, { collab = false } = {}) {
 export function scan(options = {}) {
   const { projects, holders, unreadable } = findProjects(options);
   const unread = [...unreadable];
-  const results = groupCopies(projects, { collab: Boolean(options.collab) }).map(({ copies, production, first: offered, workBranches }) => {
+  const results = groupCopies(projects, { collab: options.collab || null }).map(({ copies, production, first: offered, workBranches }) => {
     const diagnosed = copies.map((c) => ({ copy: c, d: diagnose(c.dir, { withRedirects: Boolean(options.withRedirects), withLoginLimit: Boolean(options.withLoginLimit) }) }));
     for (const { d } of diagnosed) for (const u of d.unreadable ?? []) unread.push({ path: join(d.dir, u.path), error: u.error });
     const [first, ...others] = diagnosed;
@@ -1827,9 +1642,9 @@ export function scan(options = {}) {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {
@@ -1843,6 +1658,14 @@ function launchedDirectly() {
   }
 }
 
+/** Where the deployment automation of an organisation's project lives, as the forge's module says it. */
+async function deploymentFile() {
+  const { defaultForge } = await import("./forge/forge.mjs");
+  const { module: forge } = await defaultForge();
+  const layout = forge.meta.ciLayout;
+  return join(layout.workflows, layout.files.production);
+}
+
 if (launchedDirectly()) {
   const args = process.argv.slice(2);
   const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
@@ -1850,7 +1673,7 @@ if (launchedDirectly()) {
   if (args.includes("--scan")) {
     out = args.includes("--write")
       ? { ok: false, step: "args", detail: "--scan never writes: repair one project at a time, with --project-dir <dir> --write" }
-      : scan({ cwd: value("--cwd") ?? process.cwd(), home: value("--home") ?? null, withRedirects: args.includes("--redirects"), withLoginLimit: args.includes("--login-limit"), collab: args.includes("--collab") });
+      : scan({ cwd: value("--cwd") ?? process.cwd(), home: value("--home") ?? null, withRedirects: args.includes("--redirects"), withLoginLimit: args.includes("--login-limit"), collab: args.includes("--collab") ? await deploymentFile() : null });
   } else {
     const dir = resolve(fromGitBashPath(value("--project-dir") ?? process.cwd()));
     const withRedirects = args.includes("--redirects");

@@ -1,6 +1,6 @@
 # /rotate-secret
 
-Renouvelle une clé secrète partout où elle vit, en local et en ligne, en une seule commande. Stripe, Resend, Google, GitHub OAuth, secrets internes : Hypervibe vous guide selon le type de clé.
+Renouvelle une clé secrète partout où elle vit, en local et en ligne, en une seule commande. Stripe, Resend, Google, GitHub OAuth, secrets internes : Hypervibe Code vous guide selon le type de clé.
 
 ## Quand l'utiliser
 
@@ -17,13 +17,15 @@ Renouvelle une clé secrète partout où elle vit, en local et en ligne, en une 
   - **Un secret auto-géré** (CRON_SECRET, AUTH_SECRET, etc.) → Hypervibe peut le régénérer toute seule
 
 3. **Pour une clé tierce** : Hypervibe vous guide **clic-par-clic** dans le dashboard du provider concerné :
-  - **Stripe** : dashboard.stripe.com/apikeys → Roll key
-  - **Resend** : resend.com/api-keys → Revoke + Create new
-  - **La clé d’envoi du projet chez Brevo** : Hypervibe fait au projet une nouvelle application d’envoi, puis supprime l’ancienne une fois votre site en ligne redéployé avec la nouvelle (jamais avant : il cesserait d’envoyer). Pour un secret qui a fuité, il le renouvelle tout de suite à la place, et le site est à redéployer aussitôt
-  - **Google OAuth** : Google Cloud Console → identifiants → reset secret
-  - **GitHub OAuth** : github.com/settings/developers → ton app → Generate a new client secret
+  - **Stripe** : dashboard.stripe.com/apikeys → Roll key, l'ancienne restant valable jusqu'à 7 jours
+  - **La clé d'envoi du projet** (Resend, Brevo...) : renouvelée comme la clé du projet, jamais celle de votre compte : la nouvelle est fabriquée et rangée d'abord, puis l'ancienne est révoquée une fois votre site en ligne redéployé avec la nouvelle (jamais avant : il cesserait d'envoyer), sans toucher aux autres projets (chez Brevo, une nouvelle application d'envoi du projet, l'ancienne supprimée une fois le site en ligne avec la nouvelle ; pour une clé qui a fuité, son secret renouvelé tout de suite à la place, le site à redéployer aussitôt)
+  - **Google OAuth** : Google Cloud Console → votre client OAuth → Add secret, l'ancien supprimé ensuite
+  - **GitHub OAuth** : github.com/settings/developers → ton app → Generate a new client secret, l'ancien supprimé ensuite
+  - **OpenAI, Anthropic** : une nouvelle clé à côté de l'ancienne, supprimée en dernier
   - Etc.
    
+   L'ordre est toujours le même : la nouvelle clé, votre site redéployé avec elle, une vérification, puis l'ancienne supprimée. Seule une clé qui a **fuité** est coupée tout de suite, et ce qui l'utilise sur votre site s'arrête jusqu'au redéploiement.
+
    Une petite fenêtre s'ouvre ensuite sur votre ordinateur : vous y collez la nouvelle valeur, jamais dans la conversation. Elle part directement dans `.env` et sur l'hébergement.
 
 4. **Pour un secret auto-géré** : Hypervibe génère elle-même une nouvelle valeur cryptographiquement solide, sans rien vous demander.
@@ -39,8 +41,8 @@ Renouvelle une clé secrète partout où elle vit, en local et en ligne, en une 
 
 - Une **nouvelle valeur** pour le secret choisi
 - **Mise à jour partout** : `.env` local + Vercel (production + preview)
-- L'**ancienne valeur** révoquée chez le provider (vous l'avez fait dans le dashboard pendant l'étape 3)
-- Temps d'indisponibilité minimal : pour la plupart des providers vous créez la nouvelle clé à côté de l'ancienne, donc aucune interruption ; pour quelques-uns (par exemple le secret de webhook Stripe ou un mot de passe de base de données) l'ancienne valeur est invalidée dès que vous la régénérez, d'où une brève fenêtre jusqu'à ce que la nouvelle valeur soit poussée et redéployée
+- L'**ancienne valeur** révoquée chez le provider, une fois votre site en ligne avec la nouvelle (tout de suite pour une clé qui a fuité)
+- Temps d'indisponibilité minimal : vous créez la nouvelle clé à côté de l'ancienne, donc aucune interruption ; pour quelques secrets (par exemple un mot de passe de base de données) l'ancienne valeur est invalidée dès que vous la régénérez, d'où une brève fenêtre jusqu'à ce que la nouvelle valeur soit poussée et redéployée
 
 ## Prérequis
 

@@ -1,7 +1,7 @@
 // Recopie le web worker de MapLibre GL JS dans public/maplibre/.
 //
 // Lancé par les hooks `predev`, `prebuild` et `prepreview` du package.json,
-// donc avant chaque démarrage de Next, en local comme sur Vercel. Le worker
+// donc avant chaque démarrage de Next, en local comme chez l'hébergeur. Le worker
 // importe son voisin `maplibre-gl-shared.mjs` par chemin relatif : les deux
 // fichiers doivent arriver dans le même dossier. La copie part de
 // node_modules, elle suit donc toujours la version installée, et c'est aussi

@@ -1,6 +1,6 @@
 ---
 name: _create-routine
-description: Internal helper that turns an operator-side agentic task ("brief me every morning", "analyze my week every Friday", "watch X and alert me") into a scheduled task of the Codex app, run on this computer. Checks that the session can schedule, explains in plain words where and how it runs, drafts a self-contained mission prompt, creates the task with the Codex app's scheduling tool and verifies it. Invoked by /add-automation and _create-agent for the ops-agentic quadrant. NEVER for app runtime jobs (those go to /add-cron or a worker). Not meant to be invoked directly by users.
+description: Internal helper that turns an operator-side agentic task ("brief me every morning", "analyze my week every Friday", "watch X and alert me") into a scheduled task of the Codex app, run on this computer. Checks that the session can schedule, explains in plain words where and how it runs, drafts a self-contained mission prompt, creates the task with the Codex app's scheduling tool and verifies it. Invoked by /add-automation and /add-routine for a mission meant for the operator. NEVER for app runtime jobs (those go to /add-cron). Not meant to be invoked directly by users.
 user-invocable: false
 ---
 
@@ -21,7 +21,7 @@ You receive from the calling skill (or infer from the conversation):
 
 ## Step 0 - Guard: is this really an operator-side task?
 
-A routine is the right tool ONLY when the OUTPUT is for the operator (the user or their organisation): a brief, a report, a triage, an alert, a proposal. If the task's output feeds the APP or its end users (cleaning the database, sending emails to customers, syncing data the app displays), STOP and hand back to `/add-automation`: that is an app runtime job and it must run on the app's infrastructure (worker or cron), never on someone's computer.
+A routine is the right tool ONLY when the OUTPUT is for the operator (the user or their organisation): a brief, a report, a triage, an alert, a proposal. If the task's output feeds the APP or its end users (cleaning the database, sending emails to customers, syncing data the app displays), STOP and hand back to `/add-automation`: that is an app runtime job and it must run on the app's infrastructure, never on someone's computer.
 
 Three-point smell test (any hit = app job, bounce back):
 1. Would the app break or the end users notice if this stopped running?

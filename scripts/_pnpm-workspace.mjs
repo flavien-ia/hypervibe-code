@@ -10,9 +10,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 // Security floors on indirect dependencies, written by every /bootstrap.
 //
 // Always in pnpm-workspace.yaml, NEVER in package.json's `pnpm` field: pnpm
-// 11+ ignores `pnpm.overrides` in package.json, while Vercel installs with
+// 11+ ignores `pnpm.overrides` in package.json, while the host's build image installs with
 // pnpm 10 (picked from the project creation date, 10.28.0 on 2026-09-10),
-// which reads it. The lockfile written locally then has no overrides, Vercel
+// which reads it. The lockfile written locally then has no overrides, the host
 // finds one in its config, and the install stops on
 // ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. In pnpm-workspace.yaml both majors agree
 // (checked on 2026-09-10: lockfile written by pnpm 11.1.1 or 12.3.4, frozen
@@ -21,7 +21,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 // Written BEFORE the first install on purpose. On a project that already has
 // node_modules, pnpm 11 answers "Already up to date" to `pnpm install`, even
 // with --lockfile-only, when only this block changed: the lockfile never
-// records the override and Vercel then fails as above (seen on 2026-09-10).
+// records the override and the host's build then fails as above (seen on 2026-09-10).
 // There, `pnpm install --config.optimistic-repeat-install=false` forces the
 // resolution (checked the same day on a clone of a real project).
 //
@@ -40,16 +40,37 @@ export const PNPM_OVERRIDES = { postcss: "^8.5.23" };
 // up to 9 put every *eslint* and *prettier* package there by default; pnpm 10 stopped, and pnpm
 // 11 no longer reads that setting from .npmrc. On a site made by /bootstrap with pnpm 10 or later,
 // `pnpm lint` then stopped on "ESLint couldn't find the plugin eslint-plugin-react-hooks" (8 of
-// the author's 9 projects, found on 2026-10-05). pnpm 11 reads it in pnpm-workspace.yaml, and so does
+// The author's 9 projects, found on 2026-10-05). pnpm 11 reads it in pnpm-workspace.yaml, and so does
 // a recent pnpm 10 (10.28.0); an older pnpm 10 reads it only in .npmrc (10.4.1 and 10.5.2, tried
 // on 2026-10-06 on two of the author's projects that pin them, where the block alone repaired
 // nothing). Each version reads its own place and ignores the other without a word: the block
 // always, and NPMRC_PUBLIC_HOIST where the project's own pnpm does not read the block
 // (pnpmReadsHoist). Checked on 2026-10-05 on a copy of a real site's configuration: lint passes
 // after the block and a reinstall, and the lockfile written by pnpm 11 is accepted by a frozen
-// install with pnpm 10 (Vercel's) and pnpm 11. A project made before this release is repaired by
-// scripts/repair-lint.mjs, offered by /update-hypervibe.
+// install with pnpm 10 (the build image of a host, that day) and pnpm 11. A project made before this release is repaired by
+// scripts/repair-lint.mjs, offered by /update-hypervibe-code.
 export const PNPM_PUBLIC_HOIST = ["*eslint*", "*prettier*"];
+
+// The packages of a new site allowed to run their install script, by name (allowBuilds). One list,
+// written before the first install and again by the shadcn step, which rewrites that block: two
+// lists had already drifted. pnpm 11 reads them in pnpm-workspace.yaml only: it no longer reads the
+// `pnpm` field of package.json at all, and warned at every install while /bootstrap still wrote
+// `pnpm.onlyBuiltDependencies` there (13/11/2026). unrs-resolver is a
+// native dependency of eslint-config-next, msw comes with shadcn's components.
+export const PNPM_ALLOW_BUILDS = [
+  "@parcel/watcher",
+  "@swc/core",
+  "@tailwindcss/oxide",
+  "better-sqlite3",
+  "bufferutil",
+  "core-js",
+  "core-js-pure",
+  "esbuild",
+  "msw",
+  "sharp",
+  "unrs-resolver",
+  "utf-8-validate",
+];
 
 /** The same patterns as .npmrc says them, for an older pnpm 10. */
 export const NPMRC_PUBLIC_HOIST = PNPM_PUBLIC_HOIST.map((p) => `public-hoist-pattern[]=${p}`);

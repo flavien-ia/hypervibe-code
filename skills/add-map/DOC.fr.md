@@ -11,7 +11,7 @@ Ajoute une **carte interactive** à votre site (page contact, liste d'agences, �
 
 ## Comment ça se passe
 
-1. **Une question** : Hypervibe vous demande ce que vous voulez faire avec la carte. À partir de votre réponse, elle infère tout le reste (combien de points, sur quelle page, statique ou interactif).
+1. **Une question** : Hypervibe Code vous demande ce que vous voulez faire avec la carte. À partir de votre réponse, elle infère tout le reste (combien de points, sur quelle page, statique ou interactif).
 2. **Vous donnez les emplacements** : soit l'adresse postale (Hypervibe la géocode automatiquement via OpenStreetMap), soit directement les coordonnées GPS si vous les avez.
 3. **Hypervibe installe les briques techniques** : la bibliothèque de cartes (MapLibre GL JS), les composants React, et la connexion au service de tuiles (OpenFreeMap : gratuit, sans clé).
 4. **Hypervibe câble la carte sur la bonne page** : selon votre cas d'usage, c'est intégré à votre page contact, à une nouvelle page dédiée (`/agences`, `/locations`...), ou en plein écran sur la home.

@@ -4,7 +4,7 @@
 //
 // The problem this solves: the previous implementation was additive only. It
 // could add a rule, never update one and never remove one, and it only ran at
-// /start. A rule shipped with a mistake stayed wrong on every machine forever
+// /start-hypervibe-code. A rule shipped with a mistake stayed wrong on every machine forever
 // (that happened: the dependency-audit command was broken for months), and the
 // block could only grow.
 //
@@ -65,12 +65,59 @@ function parseEntries(inner) {
 
 /** A rule we shipped is "managed" when the installed text is still the text we
  *  delivered: by fingerprint when the marker carries one, by comparison with
- *  the known texts otherwise (installs that predate fingerprints). */
+ *  the known texts otherwise (installs that predate fingerprints). An earlier
+ *  wording is known by its text (`previousTexts`) or by its fingerprint alone
+ *  (`previousShas`, and `textShas` for a retired rule): what matters of an old
+ *  wording is its identity, not its content. */
 function isManaged(entry, rule) {
-  if (entry.sha) return entry.sha === shortSha(entry.text);
+  if (entry.sha && entry.sha === shortSha(entry.text)) return true;
   if (!rule) return false;
-  if (entry.text === rule.text) return true;
-  return (rule.previousTexts ?? []).includes(entry.text);
+  if (!entry.sha) {
+    if (rule.text !== undefined && entry.text === rule.text) return true;
+    if ((rule.previousTexts ?? []).includes(entry.text)) return true;
+    if ([...(rule.previousShas ?? []), ...(rule.textShas ?? [])].includes(shortSha(entry.text))) return true;
+  }
+  return onlyPathDiffers(entry.text, rule);
+}
+
+// A plugin folder written into a rule: a placeholder (`<…>`, `<PLUGIN_DIR>`, `$PLUGIN_DIR`), a real
+// folder under ~/.claude/plugins (versioned or not), or any folder that ends with a version
+// (`…/hypervibe/3.0.1`). Seen on 2026-11-09: an earlier session had replaced the
+// placeholder of a rule by the folder of version 3.0.1, the engine took that path for an edit of the
+// person, and every later update kept a rule that ran an old copy of the plugin.
+const SEG = "[^\\\\/\\s`\"'()<>]+";
+const PLUGIN_PATH = new RegExp(
+  [
+    "<…>|<\\.\\.\\.>|<PLUGIN_DIR>|\\$\\{?(?:PLUGIN_DIR|CLAUDE_PLUGIN_ROOT)\\}?",
+    `(?:[A-Za-z]:|~|…|\\.\\.\\.)?[^\\s\`"'()<>]*?[\\\\/]\\.claude[\\\\/]plugins[\\\\/](?:cache|marketplaces)[\\\\/]${SEG}[\\\\/]${SEG}(?:[\\\\/]\\d+\\.\\d+\\.\\d+[\\w.-]*)?`,
+    `(?:[A-Za-z]:|~|…|\\.\\.\\.)?[^\\s\`"'()<>]*?[\\\\/][\\w.-]+[\\\\/]\\d+\\.\\d+\\.\\d+[\\w.-]*`,
+  ].join("|"),
+  "g",
+);
+
+/** The text with every plugin folder it names written `<PLUGIN>`, the folder separators that follow
+ *  written `/`: two texts equal under it differ by the place of the plugin only. */
+export function withoutPluginPaths(text) {
+  return String(text)
+    .replace(PLUGIN_PATH, "<PLUGIN>")
+    .replace(/<PLUGIN>((?:[\\/][\w.-]+)*[\\/]?)/g, (_, rest) => `<PLUGIN>${rest.replace(/\\/g, "/")}`);
+}
+
+/** The versioned plugin folders a text names (`…/<plugin>/<x.y.z>`): what goes stale at the next
+ *  version. */
+export function versionedPluginPaths(text) {
+  return [...String(text).matchAll(PLUGIN_PATH)].map((m) => m[0]).filter((p) => /[\\/]\d+\.\d+\.\d+[\w.-]*$/.test(p));
+}
+
+/** The installed text and one the plugin delivered (current wording or an earlier one, by text, or by
+ *  the fingerprint of its path-free form, `previousBareShas`) differ by a plugin folder only. */
+function onlyPathDiffers(installedText, rule) {
+  const bare = withoutPluginPaths(installedText);
+  // No folder in the installed text: the exact comparisons above have already said everything.
+  if (bare === installedText) return false;
+  const known = [rule.text, ...(rule.previousTexts ?? [])].filter((t) => t !== undefined);
+  if (known.some((k) => withoutPluginPaths(k) === bare)) return true;
+  return (rule.previousBareShas ?? []).includes(shortSha(bare));
 }
 
 function renderEntry(id, text) {
@@ -93,8 +140,11 @@ function renderEntry(id, text) {
  * @param {string} [o.anchor]  when the file exists without a block, insert right
  *                             after this exact line instead of at the end
  * @param {boolean} [o.dryRun] compute everything, write nothing
+ * @param {string[]} [o.reset] ids of kept rules put back to the plugin's wording, on the person's
+ *                             yes (a rule of theirs that names an old copy of the plugin)
  * @returns {{result: string, added: string[], updated: string[], retired: string[],
- *            keptEdited: string[], unknown: string[], bytes: number}}
+ *            keptEdited: string[], unknown: string[], stalePaths: Array<{id: string, paths: string[]}>,
+ *            bytes: number}}
  */
 export function syncManagedBlock(o) {
   const report = {
@@ -104,7 +154,16 @@ export function syncManagedBlock(o) {
     retired: [],
     keptEdited: [],
     unknown: [],
+    // A rule kept as the person's (or one the plugin does not know) that still names a versioned
+    // folder of a plugin: that copy goes stale at the next version. Never rewritten on its own;
+    // the caller says it and offers `reset`.
+    stalePaths: [],
     bytes: 0,
+  };
+  const reset = new Set(o.reset ?? []);
+  const noteStale = (id, text) => {
+    const paths = versionedPluginPaths(text);
+    if (paths.length) report.stalePaths.push({ id, paths });
   };
 
   const before = existsSync(o.file) ? readFileSync(o.file, "utf8") : "";
@@ -145,9 +204,10 @@ export function syncManagedBlock(o) {
       report.added.push(rule.id);
       continue;
     }
-    if (!isManaged(entry, rule)) {
+    if (!isManaged(entry, rule) && !reset.has(rule.id)) {
       rendered.push(entry.raw ? `<!-- rule:${rule.id} -->\n${entry.raw}` : "");
       report.keptEdited.push(rule.id);
+      noteStale(rule.id, entry.text);
       continue;
     }
     rendered.push(renderEntry(rule.id, rule.text));
@@ -158,9 +218,10 @@ export function syncManagedBlock(o) {
     handled.add(rule.id);
     const entry = installed.get(rule.id);
     if (!entry) continue; // never added on our own initiative
-    if (!isManaged(entry, rule)) {
+    if (!isManaged(entry, rule) && !reset.has(rule.id)) {
       rendered.push(`<!-- rule:${rule.id} -->\n${entry.raw}`);
       report.keptEdited.push(rule.id);
+      noteStale(rule.id, entry.text);
       continue;
     }
     rendered.push(renderEntry(rule.id, rule.text));
@@ -171,10 +232,11 @@ export function syncManagedBlock(o) {
     handled.add(rule.id);
     const entry = installed.get(rule.id);
     if (!entry) continue;
-    if (!isManaged(entry, rule)) {
+    if (!isManaged(entry, rule) && !reset.has(rule.id)) {
       // The user reworded a rule we want gone: it is theirs, it stays.
       rendered.push(`<!-- rule:${rule.id} -->\n${entry.raw}`);
       report.keptEdited.push(rule.id);
+      noteStale(rule.id, entry.text);
       continue;
     }
     report.retired.push(rule.id);
@@ -189,6 +251,7 @@ export function syncManagedBlock(o) {
       : `<!-- rule:${entry.id} -->`;
     rendered.push(`${marker}\n${entry.raw}`);
     report.unknown.push(entry.id);
+    noteStale(entry.id, entry.text);
   }
 
   const body = rendered.filter(Boolean).join("\n");

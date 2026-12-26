@@ -10,7 +10,7 @@ Active la **connexion via GitHub** sur votre app. Vos utilisateurs peuvent s'ide
 
 ## Comment ça se passe
 
-1. **Vérification** : Hypervibe vérifie que NextAuth en mode utilisateurs est déjà en place. Si non, elle vous redirige vers `/add-auth`.
+1. **Vérification** : Hypervibe Code vérifie que NextAuth en mode utilisateurs est déjà en place. Si non, elle vous redirige vers `/add-auth`.
 
 2. **Création d'une OAuth App sur GitHub** : Hypervibe vous guide dans les paramètres développeur de GitHub (github.com/settings/developers → OAuth Apps → New OAuth App).
 
@@ -32,7 +32,7 @@ Active la **connexion via GitHub** sur votre app. Vos utilisateurs peuvent s'ide
 ## Prérequis
 
 - `/add-auth` doit avoir été lancé en **mode utilisateurs** (le mode admin n'est pas compatible avec OAuth).
-- Un compte GitHub (gratuit, vous en avez forcément un puisque votre code y est déjà stocké).
+- Un compte GitHub (gratuit ; vous en avez déjà un si votre code est gardé chez GitHub, la forge par défaut).
 
 ## Astuces
 

@@ -13,6 +13,10 @@
 //   decides whether it goes into the policy (`--entry`) or is set aside with a reason
 //   (scripts/privacy/review.mjs). Never guessed silently.
 //
+// Since the stack was split into modules, the database and the file storage are named by their modules (scripts/db,
+// scripts/storage): their registry entry is supplied by the module, worded for where the data
+// lives, and `moduleSupplied` says how to write it.
+//
 // The rules stay conservative: false positives are preferable to silent omissions, because the
 // goal is a privacy policy that does not lie. Values are never read, except the project's own
 // public addresses (NEXT_PUBLIC_SITE_URL and the like), to tell its own domain from a third party.
@@ -22,7 +26,9 @@
 //   node rgpd-audit.mjs --pretty       # human-readable
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { rethrowIfDamaged } from "./plugin-check.mjs";
 
 import {
   SERVICES,
@@ -38,6 +44,9 @@ import {
   sdkOf,
 } from "./privacy/services.mjs";
 import { isPrivateTool, projectLayout, registryFile } from "./privacy/layout.mjs";
+import { isInjectedVar } from "./host/contract.mjs";
+import { SITE_ADDRESSES } from "./_env-line.mjs";
+import { everyModule } from "./stack/modules.mjs";
 
 const args = process.argv.slice(2);
 const PRETTY = args.includes("--pretty");
@@ -60,11 +69,19 @@ const ROOT = process.cwd();
 // ─── Helpers ──────────────────────────────────────────────────────────────
 // A file that exists but cannot be read is not an absent file. Both used to give the same
 // empty answer, and one stray comma in package.json made the audit call the project's database
-// stale, exit 0, in a report that looked normal (outside review, 3.3.0). Every failed read is
+// stale, exit 0, in a report that looked normal (3.3.0). Every failed read is
 // recorded: it withholds every proposal to remove, and the report names the file.
 const unreadable = [];
 function unread(path, e) {
   unreadable.push({ file: posix(relative(ROOT, path)) || posix(path), error: String(e?.message ?? e).split("\n")[0] });
+}
+
+/** A capability's module that could not be opened or read is no more an absent service than an
+ *  unreadable file is: the same entry, the same withholding of every removal. Its four catches
+ *  below used to say nothing, and an unreadable stack manifest had the host's real entry proposed
+ *  for removal (final review, 20/10/2026). */
+function unreadModule(what, e) {
+  unreadable.push({ file: what, error: String(e?.message ?? e).split("\n")[0] });
 }
 
 function readJsonSafe(path) {
@@ -99,7 +116,9 @@ const runtimeDeps = new Set(Object.keys({ ...(webPkg.dependencies || {}), ...(ro
 
 // ─── Variables: their NAMES, and the project's own public addresses ──────
 const ENV_FILES = [".env", ".env.local", ".env.example"];
-const OWN_URL_VARS = ["NEXT_PUBLIC_SITE_URL", "NEXT_PUBLIC_APP_URL", "NEXT_PUBLIC_BASE_URL", "AUTH_URL", "NEXTAUTH_URL"];
+// The site's own addresses: ONE list, the one the pull of the hosting keeps out of .env.local
+// (_env-line.mjs), so that the two never part (R7, a remainder of R6).
+const OWN_URL_VARS = SITE_ADDRESSES;
 const envNames = new Set();
 const ownHosts = new Set();
 for (const dir of new Set([WEB_ROOT, ROOT])) {
@@ -118,7 +137,7 @@ for (const dir of new Set([WEB_ROOT, ROOT])) {
 // ─── The code: patterns, and the hosts it reaches ─────────────────────────
 // The whole web root is read, not only src/: a Next.js project without a src folder (app/ and
 // lib/ at the root) is a standard layout, and its code used to go unread while the report
-// stayed green (outside review, 3.3.0). Left out: dependencies, build output and tests at any
+// stayed green (3.3.0). Left out: dependencies, build output and tests at any
 // depth; at the root only, the files served as they are (public/) and the maintenance scripts.
 // Stylesheets too: a font or an image loaded from a third party by the visitor's browser is the
 // textbook subprocessor one forgets, and it lives in @import url(...) and url(...) (outside
@@ -127,9 +146,14 @@ const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|css|scss|sass|less)$/;
 const TEST_FILE = /\.(test|spec)\.[a-z]+$/;
 // Build output and test folders are skipped at the ROOT only: `build`, `out` or `test` deeper
 // down can be the name of a route (`src/app/test/page.tsx`), and 3.3.1 stopped reading those
-// (outside review). Anywhere: dependencies, hidden folders, and `__tests__` (a private folder
+//. Anywhere: dependencies, hidden folders, and `__tests__` (a private folder
 // for Next.js, never a route).
-const SKIPPED_ANYWHERE = new Set(["node_modules", ".next", ".git", ".vercel", ".turbo", ".cache", ".output", ".hypervibe", ".claude", "__tests__"]);
+const SKIPPED_ANYWHERE = new Set(["node_modules", ".next", ".git", ".turbo", ".cache", ".output", ".hypervibe", ".claude", "__tests__"]);
+// The host modules: their own products a project may add (meta.annexes, detected like any known
+// service) and the folders their tools keep in a project (meta.localFolders, never scanned).
+const HOST_MODULES = (await everyModule("host")).map(({ module }) => module);
+for (const m of HOST_MODULES) for (const f of m.meta?.localFolders ?? []) SKIPPED_ANYWHERE.add(f);
+const HOST_ANNEXES = HOST_MODULES.flatMap((m) => m.meta?.annexes ?? []).map(({ entry, ...signs }) => signs);
 const SKIPPED_AT_ROOT = new Set(["public", "scripts", "dist", "build", "out", "coverage", "storybook-static", "e2e", "tests", "test"]);
 
 function codeFiles() {
@@ -155,7 +179,7 @@ const registry = readJsonSafe(registryPath) || [];
 const customServices = registry
   .filter((e) => e && e.detect && typeof e.detect === "object")
   .map((e) => ({ key: e.key, label: e.name, ...e.detect }));
-const allServices = [...SERVICES, ...customServices];
+const allServices = [...SERVICES, ...HOST_ANNEXES, ...customServices];
 const codePatterns = new Set(allServices.flatMap((s) => [...(s.code ?? []), ...(s.all ?? []).flatMap((g) => g.code ?? [])]));
 
 const codeFound = new Set();
@@ -197,21 +221,226 @@ for (const s of allServices) {
   }
 }
 
+// ─── The database and the file storage: named by their modules ─────────────
+// The database - detected from the project itself (a connection in its files, or a database
+// package in its manifest) and NAMED by the project's database module: its key in the
+// registry is the module's, and so is its entry, worded for where the database lives. It is
+// therefore not added with --add like the others: `moduleSupplied` says how.
+const moduleSupplied = {};
+{
+  const { databaseWired } = await import("./db/project-rules.mjs");
+  if (await databaseWired(WEB_ROOT)) {
+    let key = "database";
+    let residency = null;
+    try {
+      // The project's root: its choice of providers (.hypervibe/stack.json) is there, never in
+      // apps/web, where the resolver did not look up to it (final review, 20/10/2026).
+      const { openDb, manifestDatabases } = await import("./db/db.mjs");
+      const db = await openDb({ projectDir: ROOT });
+      residency = manifestDatabases(db).databases.find((d) => d.residency)?.residency ?? null;
+      key = db.module.subprocessor({ residency }).key;
+    } catch (e) {
+      // No module resolves here: the database is still reported, under a neutral key, and no
+      // removal is proposed while its module could not be read.
+      unreadModule("the database's module (scripts/db)", e);
+    }
+    detected[key] = true;
+    evidence[key] = "A database is wired in this project (a connection in its files, or a database package)";
+    moduleSupplied[key] = `node <plugin>/scripts/db/db.mjs subprocessor --residency ${residency ?? "<where the database lives: db.mjs residencies>"} --apply`;
+  }
+}
+
+// ─── The site's host: always there, named by its module ─────────────────────
+// Every project has a host, so it is always detected; its key and its entry are the host
+// module's, worded for the region the project's manifest recorded (host.mjs subprocessor
+// --apply). The variables the host sets itself and the addresses on its shared domain are then
+// explained, never listed as unknown.
+const hostVars = new Set();
+let hostMeta = null;
+let hostDomain = null;
+try {
+  const { openHost, manifestApp } = await import("./host/host.mjs");
+  const st = await openHost({ projectDir: ROOT });
+  const region = manifestApp(st).app?.region ?? null;
+  const { key } = st.module.subprocessor({ region: region ?? undefined });
+  detected[key] = true;
+  evidence[key] = `The project's host (${st.displayName}), always present`;
+  moduleSupplied[key] = `node <plugin>/scripts/host/host.mjs subprocessor --apply${region ? "" : " --region <the site's region: host.mjs regions>"}`;
+  for (const v of st.module.meta.injectedEnv ?? []) hostVars.add(v);
+  hostMeta = st.module.meta;
+  hostDomain = (st.module.meta.sharedDomain ?? "").replace(/^\./, "") || null;
+} catch (e) {
+  // An unreadable stack manifest: the host stays undetermined here, and its entry is never
+  // proposed for removal on that account.
+  unreadModule("the site's host module (scripts/host)", e);
+}
+
+// ─── The AI of the project: named by its module (22/11/2026, the European agent, lot B) ──────
+// A key the project's manifest records (kind ai-key) at a provider whose module words its own
+// registry entry (meta.registry "module") is that module's: its key and its entry (ai.mjs
+// subprocessor --apply). The default provider's entry stays the registry catalogue's (SERVICES).
+// The variable the key lives in is then explained, never listed as unknown. A harness without the
+// AI facade has nothing to read here.
+const aiVars = new Set();
+if (existsSync(join(dirname(fileURLToPath(import.meta.url)), "ai", "ai.mjs"))) {
+  try {
+    const { manifestKeys, openAi } = await import("./ai/ai.mjs");
+    const keys = manifestKeys(ROOT).filter((k) => (k.mode ?? null) !== "direct" && k.provider);
+    for (const provider of [...new Set(keys.map((k) => k.provider))]) {
+      const ai = await openAi({ projectDir: ROOT, provider });
+      if (ai.module.meta.registry !== "module") continue;
+      const { key } = await ai.module.subprocessor({});
+      detected[key] = true;
+      evidence[key] = `The project's AI keys at ${ai.displayName}: ${keys.filter((k) => k.provider === provider).map((k) => k.name).join(", ")}`;
+      moduleSupplied[key] = "node <plugin>/scripts/ai/ai.mjs subprocessor --apply";
+      if (ai.module.meta.keyEnv) aiVars.add(ai.module.meta.keyEnv);
+    }
+  } catch (e) {
+    // An unreadable manifest, or a module that does not load: the AI stays undetermined, and nothing
+    // is proposed for removal on that account.
+    unreadModule("the AI module (scripts/ai)", e);
+  }
+}
+
+// File storage - an S3-compatible client and the storage variables (the neutral S3_* names, or
+// the older ones). Which provider keeps the files, hence which registry entry, is the storage
+// module's to say (scripts/storage/). Its variables and its client are then explained; an
+// account id an older provider reads on its own may still show up to identify, once.
+const storageVars = new Set();
+const storagePackages = new Set();
+// The names a storage variable may carry, as the storage's contract gives them (its neutral names,
+// and those older projects carry): the bucket, the endpoint, the access key's identifier.
+const storageSigns = await import("./storage/contract.mjs")
+  .then(({ ENV, LEGACY_ENV }) => [ENV, LEGACY_ENV].flatMap((n) => [n.bucket, n.endpoint, n.accessKeyId]).filter(Boolean))
+  .catch((e) => {
+    if (e?.code === "ERR_MODULE_NOT_FOUND") rethrowIfDamaged(e);
+    return [];
+  });
+if (allDeps.has("@aws-sdk/client-s3") && [...envNames].some((k) => storageSigns.includes(k))) {
+  try {
+    const storageFacade = await import("./storage/storage.mjs");
+    const st = await storageFacade.openStorage({ projectDir: process.cwd() });
+    const { key } = st.module.subprocessor({});
+    detected[key] = true;
+    evidence[key] = `@aws-sdk/client-s3 + storage variables (${st.displayName})`;
+    for (const v of Object.values(storageFacade.envNames(st).names)) storageVars.add(v);
+    storagePackages.add("@aws-sdk/client-s3");
+  } catch (e) {
+    // An unreadable stack manifest: the storage provider stays undetermined here, and nothing is
+    // proposed for removal on that account.
+    unreadModule("the storage's module (scripts/storage)", e);
+  }
+}
+
+// ─── The email sender: named by its module (lot 8, step 7c) ─────────────────
+// The sender a project holds is read the way /add-email reads it (email.mjs which: its key's
+// variable or its package, at the root or in apps/web; a package without a variable is seen) and
+// NAMED by its module: its key and its entry are the module's (email.mjs subprocessor --provider
+// <p> --apply). Two senders held: both reported, each by its module. Their variables (those the
+// module names, and its own prefix) and their packages are then explained, never listed as unknown.
+const senderVars = new Set();
+const senderPrefixes = [];
+const senderPackages = new Set();
+try {
+  const emailFacade = await import("./email/email.mjs");
+  const seen = await emailFacade.which({ projectDir: ROOT });
+  for (const provider of seen.candidates ?? []) {
+    const { module } = await emailFacade.openEmail({ provider, projectDir: ROOT, credential: () => null });
+    const { key } = await module.subprocessor();
+    detected[key] = true;
+    evidence[key] = `The project's email sender (${module.meta.displayName}), from ${(module.meta.detect?.packages ?? []).some((p) => allDeps.has(p)) ? "its package" : "its key's variable"}`;
+    moduleSupplied[key] = `node <plugin>/scripts/email/email.mjs subprocessor --provider ${provider} --apply`;
+    const m = module.meta;
+    for (const v of [m.env?.key, m.env?.sender, m.env?.senderName, ...(m.detect?.env ?? []), ...(m.secret?.env ?? [])]) if (v) senderVars.add(v);
+    if (m.secret?.item) senderPrefixes.push(`${m.secret.item}_`);
+    for (const p of m.detect?.packages ?? []) senderPackages.add(p);
+  }
+} catch (e) {
+  // An unreadable module or manifest: the sender stays undetermined here, and nothing is proposed
+  // for removal on that account.
+  unreadModule("the email sender's module (scripts/email)", e);
+}
+const senderExplains = (name) => senderVars.has(name) || senderPrefixes.some((p) => name.startsWith(p));
+
+// ─── The zone host: a subprocessor while its routing carries the domain's mail (lot 8, step 8i) ──
+// The domains of the site's own addresses (NEXT_PUBLIC_SITE_URL and the like; never the host's shared
+// domain, nor a local name), read in public DNS the way dns.mjs relay reads them, without a key, so
+// that every harness can ask. When a domain's mail servers are a zone host's routing, that zone host
+// carries the mail sent to the domain's addresses and is a subprocessor (decision C20 of 16/10/2026):
+// it is reported under its module's key, with the command that writes its entry. A domain whose mail
+// lives in real mailboxes adds nothing. A read that failed concludes nothing, and says so
+// (zoneUnread): "I could not read" is never "no relay".
+const LOCAL_NAME = /(^|\.)(localhost|local|test|internal|invalid|example)$|^\d+(\.\d+){3}$/;
+const zoneChecked = [];
+const zoneUnread = [];
+{
+  const sites = [...ownHosts].filter((h) => h.includes(".") && !LOCAL_NAME.test(h) && !(hostDomain && (h === hostDomain || h.endsWith(`.${hostDomain}`)))).sort();
+  let dnsFacade = null;
+  if (sites.length) {
+    try {
+      dnsFacade = await import("./dns/dns.mjs");
+    } catch {
+      // No zone capability in this harness: nothing to read.
+    }
+  }
+  for (const host of dnsFacade ? sites : []) {
+    try {
+      const r = await dnsFacade.siteRelay(host);
+      if (zoneChecked.includes(r.apex)) continue;
+      zoneChecked.push(r.apex);
+      if (!r.relayed || !r.key) continue;
+      detected[r.key] = true;
+      evidence[r.key] = `${r.apex} receives its mail through ${r.by.displayName}'s routing (its mail servers, read in public DNS)`;
+      moduleSupplied[r.key] = `node <plugin>/scripts/dns/dns.mjs subprocessor --apply --domain ${r.apex}`;
+    } catch (e) {
+      zoneUnread.push({ host, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+}
+
+// ─── The contact form's anti-robot check of the zone's account (13/11/2026) ─────
+// Named by the zone's module (its sidecar, through scripts/dns/human-check.mjs): a subprocessor
+// only for a project that holds the check's keys (its variables), never for one that merely has
+// the neutral pair. Its variables and its host are then explained, never listed as unknown.
+const humanCheckVars = new Set();
+const humanCheckHosts = new Set();
+try {
+  const hc = await import("./dns/human-check.mjs");
+  const o = await hc.offer({ projectDir: ROOT }).catch(() => null);
+  const names = o?.env ? [o.env.siteKey, o.env.secret] : [];
+  if (names.some((n) => envNames.has(n))) {
+    const { key } = await hc.subprocessor({ projectDir: ROOT });
+    detected[key] = true;
+    evidence[key] = `The contact form's anti-robot check (${o.displayName}), from its variables`;
+    moduleSupplied[key] = "node <plugin>/scripts/dns/human-check.mjs subprocessor --apply --web-dir <the site's folder>";
+    for (const n of names) humanCheckVars.add(n);
+  }
+  // Its code reaches its host whether or not its keys are set yet: explained, never "to identify".
+  if (o?.offered) {
+    const sub = await hc.subprocessor({ projectDir: ROOT });
+    for (const h of sub.entry?.detect?.hosts ?? []) humanCheckHosts.add(h);
+  }
+} catch (e) {
+  // No zone capability, or its module unreadable: the check stays undetermined, and nothing is
+  // proposed for removal on that account.
+  if (e?.code !== "ERR_MODULE_NOT_FOUND") unreadModule("the zone's anti-robot check (scripts/dns/human-check.mjs)", e);
+}
+
 // ─── What betrays a service nobody named ──────────────────────────────────
 const detectedSet = new Set(Object.keys(detected));
 const candidates = [];
 for (const name of [...envNames].sort()) {
-  if (isLocalVar(name) || explainsVar(allServices, name, detectedSet) || !SERVICE_VAR.test(name)) continue;
+  if (isLocalVar(name) || storageVars.has(name) || hostVars.has(name) || aiVars.has(name) || humanCheckVars.has(name) || senderExplains(name) || (hostMeta && isInjectedVar(hostMeta, name)) || explainsVar(allServices, name, detectedSet) || !SERVICE_VAR.test(name)) continue;
   candidates.push({ kind: "variable", value: name, hint: "a key or an address in the project's settings" });
 }
 for (const name of [...runtimeDeps].sort()) {
-  if (explainsDep(allServices, name, detectedSet)) continue;
+  if (explainsDep(allServices, name, detectedSet) || storagePackages.has(name) || senderPackages.has(name)) continue;
   const service = sdkOf(name);
   if (service) candidates.push({ kind: "package", value: name, service, hint: `package of ${service}` });
 }
 const notProcessors = [];
 for (const [host, where] of [...hostWhere.entries()].sort()) {
-  if (isNeverThirdParty(host) || ownHosts.has(host) || explainsHost(allServices, host)) continue;
+  if (isNeverThirdParty(host) || ownHosts.has(host) || (hostDomain && (host === hostDomain || host.endsWith(`.${hostDomain}`))) || humanCheckHosts.has(host) || explainsHost(allServices, host)) continue;
   const np = notProcessor(host);
   if (np) {
     notProcessors.push({ host, where, reason: np.reason });
@@ -255,14 +484,29 @@ function signalsNaming(entry) {
 // la main : l'audit ne peut pas le detecter, donc ne doit pas proposer de le
 // retirer. Sans ce filtre, chaque passage inviterait a supprimer une mention
 // exacte, et la page finirait par mentir a force d'etre "corrigee".
+// The zone hosts' entries are of that kind (DNS, mail routing), whatever version wrote them: their
+// module declares its entry by hand (manuallyDeclared), and an entry written before the flag existed
+// (the zone host's entry of 3.0.1, for the DNS and the routing of the domain's mail) was proposed for
+// removal at every audit, the storage being the only use the audit could see (seen on 2026-11-10).
+const zoneDeclared = new Set();
+try {
+  const dnsF = await import("./dns/dns.mjs");
+  for (const { module } of await dnsF.shippedProviders()) {
+    const sub = typeof module?.subprocessor === "function" ? await module.subprocessor({}) : null;
+    if (sub?.key && sub.entry?.manuallyDeclared) zoneDeclared.add(sub.key);
+  }
+} catch {
+  // No zone capability in this harness: nothing more to recognise.
+}
 const notDetected = [...registryKeys].filter(
   (k) =>
     !detectedKeys.has(k) &&
-    !registry.find((e) => e.key === k)?.manuallyDeclared,
+    !registry.find((e) => e.key === k)?.manuallyDeclared &&
+    !zoneDeclared.has(k),
 );
 // An entry not recognised while a signal to identify names that very service is not stale:
 // its entry lacks the detection rule. The same report used to say "remove it" and "identify
-// this package" about one service (outside review, 3.3.0).
+// this package" about one service (3.3.0).
 const unrecognised = [];
 const namedSignals = new Set();
 const staleCandidates = [];
@@ -288,6 +532,9 @@ const result = {
   registryExists: existsSync(registryPath),
   policyPagePath: PRIVACY_POLICY_PAGE ? posix(PRIVACY_POLICY_PAGE) : null,
   mentionsLegalesPath: MENTIONS_LEGALES_PAGE ? posix(MENTIONS_LEGALES_PAGE) : null,
+  // The page still says the example address of its template (contact@example.com): who answers
+  // for the data and where to write to them are to be filled (13/11/2026).
+  policyPageExampleContact: PRIVACY_POLICY_PAGE ? /@example\.(com|org|net)\b/.test(readFileSync(PRIVACY_POLICY_PAGE, "utf8")) : false,
   appDir: posix(LAYOUT.appDir),
   // Marked as a private tool by /bootstrap (no page for the public): no policy page is expected.
   privateTool: isPrivateTool(WEB_ROOT, ROOT),
@@ -308,6 +555,10 @@ const result = {
   notProcessors,
   reviewPath: posix(reviewPath),
   customKeys: customServices.map((s) => s.key),
+  moduleSupplied,
+  // The domains whose mail servers were read, and the site's addresses that could not be (lot 8, 8i).
+  zoneChecked,
+  zoneUnread,
 };
 
 if (PRETTY) {
@@ -315,6 +566,7 @@ if (PRETTY) {
   console.log(`Registry            : ${result.registryExists ? "✓ exists" : "✗ missing"} (${result.registryPath})`);
   console.log(`Privacy policy page : ${result.policyPagePath ? "✓ " + result.policyPagePath : "✗ missing"}`);
   console.log(`Mentions légales    : ${result.mentionsLegalesPath ? "✓ " + result.mentionsLegalesPath : "✗ missing"}`);
+  if (result.policyPageExampleContact) console.log("  ✗ the privacy policy still shows the example address (contact@example.com): fill CONTROLLER and CONTACT_EMAIL at the top of the page");
   for (const p of [result.policyPageIgnoredPath, result.mentionsLegalesIgnoredPath].filter(Boolean)) {
     console.log(`  ✗ ${p} is never served: Next.js serves ${result.appDir} in this project`);
   }
@@ -358,8 +610,13 @@ if (PRETTY) {
     console.log(`Reached without personal data (${notProcessors.length}):`);
     for (const n of notProcessors) console.log(`  · ${n.host}: ${n.reason}`);
   }
+  if (zoneUnread.length) {
+    console.log("");
+    console.log(`Mail routing not read (${zoneUnread.length}): whether a zone host carries the domain's mail stays unknown`);
+    for (const z of zoneUnread) console.log(`  ✗ ${z.host}: ${z.error}`);
+  }
   console.log("");
-  if (missing.length === 0 && stale.length === 0 && unidentified.length === 0 && unrecognised.length === 0 && unreadable.length === 0 && !result.policyPageIgnoredPath && !result.mentionsLegalesIgnoredPath) {
+  if (missing.length === 0 && stale.length === 0 && unidentified.length === 0 && unrecognised.length === 0 && unreadable.length === 0 && zoneUnread.length === 0 && !result.policyPageIgnoredPath && !result.mentionsLegalesIgnoredPath) {
     console.log("✅ Registry is up to date with everything the project is connected to.");
   } else {
     if (missing.length) console.log(`❌ Missing in registry: ${missing.join(", ")}`);
@@ -367,6 +624,7 @@ if (PRETTY) {
     if (unidentified.length) console.log(`❓ To identify: ${unidentified.length} signal(s)`);
     if (unrecognised.length) console.log(`~  Needs a detection rule: ${unrecognised.map((u) => u.key).join(", ")}`);
     if (unreadable.length) console.log(`✗  Could not be read: ${unreadable.map((u) => u.file).join(", ")}`);
+    if (zoneUnread.length) console.log(`✗  Mail routing not read: ${zoneUnread.map((z) => z.host).join(", ")}`);
   }
 } else {
   console.log(JSON.stringify(result, null, 2));

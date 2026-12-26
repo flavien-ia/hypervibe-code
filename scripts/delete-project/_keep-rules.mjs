@@ -24,7 +24,7 @@ export const KEEP_FILE = join(homedir(), ".hypervibe", "delete-project-keep.json
 /** The person's keep rules, shaped like third-party-services.json entries; [] without a usable file.
  *  "Nothing declared" and "your file is malformed" give the same empty list, which is right for
  *  the run (never crash), but not silent: in a flow whose output is a proposal to delete, the
- *  person must know their keep list was not read (outside review, 3.3.0). */
+ *  person must know their keep list was not read (3.3.0). */
 export function keepRules(file = KEEP_FILE) {
   if (!existsSync(file)) return [];
   let data;

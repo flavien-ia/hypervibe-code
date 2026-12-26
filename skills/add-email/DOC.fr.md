@@ -1,91 +1,80 @@
 # /add-email
 
-Active **l'envoi d'emails transactionnels** depuis votre app, via Brevo ou Resend. Pour les formulaires de contact, les confirmations, les notifications, les emails de bienvenue, etc.
+Active **l'envoi d'emails transactionnels** depuis votre app, par un expéditeur comme Brevo, Resend ou Scaleway Transactional Email. Quand aucun n'est encore choisi, Hypervibe Code propose Brevo d'abord ; Resend reste au choix, pour qui préfère la connexion par GitHub. Sur la pile européenne, un projet qui a son propre nom de domaine se voit proposer d'abord l'envoi de Scaleway, Brevo restant au choix. Pour les formulaires de contact, les confirmations, les notifications, les emails de bienvenue, etc.
 
 ## Quand l'utiliser
 
 - Vous voulez ajouter un **formulaire de contact** sur votre site
 - Vous voulez envoyer des emails automatiques à vos utilisateurs (confirmation d'inscription, mot de passe oublié, notification d'événement)
-- Vous voulez envoyer des emails depuis votre propre domaine (`contact@monsite.fr`) plutôt que depuis un service tiers
+- Vous voulez envoyer des emails depuis votre propre domaine (`contact@monsite.fr`) plutôt que depuis une adresse de test
 
-## Brevo ou Resend ?
+## Quel expéditeur ?
 
-La skill **gère les deux providers** et choisit automatiquement, sans question, selon ce que vous avez déjà :
+La skill regarde d'abord ce que le projet utilise déjà, et ne change jamais d'expéditeur en silence :
 
-| Vos variables d'env | Provider installé | Note |
-|---|---|---|
-| Aucune | **Brevo par défaut** | La skill vous guide pour créer le compte (s'il n'existe pas encore), puis la clé |
-| `RESEND_API_KEY` seule | Resend | silencieux |
-| `BREVO_API_KEY` seule | Brevo | silencieux |
-| Les deux | **Brevo par défaut** | Mentionné dans le résumé final pour que vous puissiez switcher si besoin |
+- **Le projet envoie déjà** (sa clé ou son paquet est là) : il le garde, et la skill vous propose de régler l'adresse d'expédition, le destinataire ou la page de contact.
+- **Votre organisation a choisi un expéditeur** : c'est lui, et la skill le dit.
+- **Sur la pile européenne, un projet qui a son propre domaine** (une adresse comme `contact@monsite.fr`) : la skill **propose** d'abord Scaleway Transactional Email, sur le compte Scaleway que la pile utilise déjà (aucun autre compte à ouvrir, aucune adresse postale à donner), et Brevo pour qui le préfère. Un projet sans domaine envoie par Brevo, comme avant : Scaleway n'envoie que depuis un domaine vérifié. Quand le domaine du projet est ajouté, le service est activé pour le projet sur l'offre à l'usage de Scaleway (Essential) : 300 mails par mois compris, sans engagement, et la skill vous le dit.
+- **Rien n'est encore choisi** : la skill vous **propose** un expéditeur avec sa raison (par exemple : chaque projet y reçoit une clé à lui, qui ne peut qu'envoyer), et vous confirmez ou en choisissez un autre.
+- **Le projet porte les clés de deux expéditeurs** sans que rien ne les départage : la question vous est posée.
 
-{{callout:info|Pourquoi ces défauts}}
-**Brevo** est le défaut quand on part de zéro : beaucoup de gens y ont déjà un compte, son interface parle à qui n'est pas développeur, c'est un service européen, et il envoie jusqu'à 300 emails par jour gratuitement sans demander de domaine pour commencer (sans domaine, il envoie depuis une adresse à lui : assez pour des tests et des alertes, pas pour une app en service). **Resend** reste au choix, pour qui préfère la connexion par GitHub. Quand les deux clés sont là, c'est Brevo. Dans tous les cas, vous pouvez changer à la main en supprimant la config et en relançant `/add-email`.
+{{callout:info|Une clé à lui pour chaque projet}}
+Un projet ne reçoit jamais la clé de votre compte d'envoi : elle ouvrirait tout le compte à quiconque lit l'environnement du projet, et la révoquer couperait tous vos projets d'un coup. Chaque projet reçoit **sa propre clé**. Chez un expéditeur qui sait limiter une clé à l'envoi (Resend, par exemple), Hypervibe la fabrique et la range sans jamais l'afficher. Chez Brevo, cette clé est une application d'envoi du projet, faite par Hypervibe, qui ne sait qu'envoyer : elle n'ouvre ni les contacts, ni les campagnes, ni le compte. Chez Scaleway, c'est une application propre au projet, autorisée à envoyer depuis le Project Scaleway du projet, et rien d'autre. Un projet mis en place avec une version précédente, qui tient encore une clé d'API Brevo, se voit proposer le passage au prochain `/add-email`, sans coupure de ses emails. Si Brevo refusait un jour de faire l'application, la clé serait créée par vous dans son tableau de bord, une fois que la personne qui gère le compte l'a accepté par écrit, et collée dans une fenêtre masquée.
 {{/callout}}
 
 ## Comment ça se passe
 
-1. **Vérification** : Hypervibe regarde si un provider est déjà configuré dans CE projet. Si oui, un menu vous propose de changer l'adresse d'expédition, le destinataire, créer une page `/contact`, ou tout refaire - **sans switcher de provider** (Resend reste Resend, Brevo reste Brevo).
+1. **L'expéditeur** : comme ci-dessus. Si le projet envoie déjà, un menu vous propose de changer l'adresse d'expédition, le destinataire, de créer une page `/contact`, ou de tout refaire, sans changer d'expéditeur.
 
-2. **Choix automatique du provider** (si install neuf) : règle de décision basée sur vos clés env (voir tableau ci-dessus). Aucune question posée.
+2. **Le compte de l'expéditeur** : sa clé de compte, rangée dans votre coffre-fort, sert à Hypervibe (fabriquer la clé du projet, lire vos quotas) et ne va jamais dans un projet. Si elle manque, la skill vous guide pour la créer et la ranger.
 
-3. **Vérification des prérequis** : la clé de votre compte email, rangée une fois dans le coffre-fort (item `RESEND`, créée sur resend.com/api-keys, ou item `BREVO`). Elle y reste, pour les gestes sur le compte lui-même (votre domaine d'envoi, vos expéditeurs, et chez Resend les clés des projets) : aucun projet ne la tient jamais.
-   - **La clé d'envoi propre au projet** : pour Resend, Hypervibe la fait pour vous par l'API de Resend ; elle ne peut qu'envoyer, et une fois votre domaine d'envoi vérifié, seulement depuis ce domaine. Pour Brevo, Hypervibe fait au projet sa propre **application d'envoi**, par l'API de Brevo : elle ne sait qu'envoyer des emails transactionnels, et n'ouvre ni vos contacts, ni vos campagnes, ni votre compte. Si Brevo refusait un jour de la faire, vous feriez la clé du projet dans sa console, à son nom, et la colleriez dans une fenêtre masquée qui la range dans le projet seulement.
-   - Dans les deux cas, si la clé d'un projet fuit (un `.env` vu à l'écran, un dépôt ou un hébergeur qui fuit), seul l'envoi de ce projet est exposé : jamais tout votre compte, ses domaines et ses contacts, ni vos autres projets.
+3. **Le code** : le SDK de l'expéditeur quand son code en a besoin (celui de Brevo n'en a pas), un fichier `src/server/mail.ts` avec une fonction `sendMail()` et ses garde-fous (dont l'échappement que réclame Brevo, qui interprète en silence tout `{{` d'un email), et, quand l'envoi sert à un formulaire de contact et que le projet a déjà sa limite de débit, un routeur tRPC `contact` pour le formulaire (anti-spam, limite de débit, nettoyage des champs) ; sinon, la page de contact l'ajoute plus tard.
 
-4. **Installation du SDK + scaffolding** :
-   - Le SDK de Resend est installé (`resend`) ; celui de Brevo n'est plus nécessaire, son `mail.ts` parle directement à son API
-   - Un fichier `src/server/mail.ts` est créé avec une fonction `sendMail()` réutilisable + tous les garde-fous (`escapeHtml` pour Resend, `escapeForBrevo` pour Brevo qui a un quirk de templating Mustache silencieux)
-   - Un router tRPC `contact` est ajouté pour gérer le formulaire de contact côté serveur (honeypot anti-spam, rate limiting, sanitisation), quand l'envoi sert à un formulaire de contact et que le projet a déjà sa limitation de débit ; sinon, la page de contact l'ajoute plus tard
+4. **La clé propre au projet** : fabriquée par Hypervibe, ou créée par vous selon l'expéditeur (voir l'encadré), rangée dans l'environnement du projet (`.env` et l'hébergeur du site), jamais affichée.
 
-5. **Variables d'environnement** : les bonnes clés sont poussées dans `.env` + Vercel.
+5. **La politique de confidentialité** : l'expéditeur rejoint la liste des sous-traitants de votre site.
 
-6. **Adresse d'expédition (optionnel)** : pour Resend, vous démarrez sur `onboarding@resend.dev` (adresse de test) et Hypervibe vous propose de configurer votre domaine (ajout DNS records dans Cloudflare, vérification Resend automatique). Pour Brevo, vous renseignez votre expéditeur dès le départ, et Hypervibe le crée chez Brevo par son API quand votre compte ne l'a pas encore, puis vérifie qu'il est actif.
+6. **Une adresse sur votre domaine (optionnel)** : Hypervibe déclare votre domaine chez l'expéditeur, publie dans sa zone les enregistrements qu'il demande (jamais un second SPF, un second DMARC ni une seconde clé DKIM, qui rendraient les deux invalides ; un DMARC d'observation si le domaine n'en a aucun, et celui que demande l'expéditeur posé lui aussi en observation, `p=none`), attend que l'expéditeur dise le domaine vérifié (jamais avant), pose l'adresse d'expédition, vous envoie un message d'essai pour vérifier comment il est signé, puis limite la clé du projet à ce domaine. Si le DNS du domaine est géré ailleurs, les enregistrements vous sont donnés, un par un, à ajouter à la main.
 
-7. **Page de contact (optionnel)** : à la fin, Hypervibe vous propose de créer une page `/contact` fonctionnelle (formulaire Nom, Email, Message + react-hook-form + zod, responsive). Il vous demande où les messages doivent arriver, de préférence une vraie boîte plutôt qu'une adresse que votre domaine ne fait que relayer ailleurs (ce relais peut les envoyer dans les indésirables) : si vous tenez à une telle adresse, il vous le redit une fois, puis la garde.
+7. **Page de contact (optionnel)** : un formulaire `/contact` complet (Nom, Email, Message, react-hook-form + zod, responsive). Il vous demande où les messages doivent arriver, de préférence une vraie boîte plutôt qu'une adresse que votre domaine ne fait que relayer ailleurs (ce relais peut les envoyer dans les indésirables) : si vous tenez à une telle adresse, il vous le redit une fois, puis la garde.
 
 ## Ce que ça crée pour vous
 
-- Une **clé d'envoi propre au projet** (Resend : faite par son API, limitée à l'envoi ; Brevo : une application d'envoi faite par son API, qui ne sait qu'envoyer), dans `.env` et chez l'hébergeur, inscrite au manifeste du projet : `/rotate-secret` la renouvelle, `/delete-project` la révoque. La clé de votre compte reste au coffre.
-- Pour Resend, son SDK installé (`resend`)
-- `src/server/mail.ts` avec `sendMail()` + helper d'échappement (`escapeHtml` ou `escapeForBrevo`)
-- Un router tRPC `contact` (`src/server/api/routers/contact.ts`) pour le formulaire
-- Les variables d'env nécessaires (`RESEND_API_KEY` + `RESEND_FROM_EMAIL`, ou `BREVO_CLIENT_ID` + `BREVO_CLIENT_SECRET` + `BREVO_SENDER_EMAIL` + `BREVO_SENDER_NAME`) dans `.env` + Vercel
-- Pour Brevo : une section `## Email - Brevo quirk` dans votre `CLAUDE.md` projet (mémo du piège du templating silencieux)
-- Si vous le souhaitez : votre **domaine configuré dans le provider** avec les DNS records ajoutés à Cloudflare
+- La **clé d'envoi propre au projet** (jamais celle de votre compte), dans `.env` et chez l'hébergeur du site
+- Le SDK de l'expéditeur, `src/server/mail.ts` avec `sendMail()` et son échappement, un routeur tRPC `contact` (pour un formulaire de contact)
+- Les variables d'expédition que déclare l'expéditeur (`RESEND_FROM_EMAIL` chez Resend, `BREVO_SENDER_EMAIL` et `BREVO_SENDER_NAME` chez Brevo, `SCALEWAY_TEM_FROM_EMAIL` et `SCALEWAY_TEM_FROM_NAME` chez Scaleway)
+- Les règles propres au service d'envoi (chez Brevo, le piège du templating silencieux), dans le bloc de règles que le plugin tient dans le `CLAUDE.md` de votre projet, et qu'il met à jour
+- Si vous le souhaitez : votre **domaine vérifié chez l'expéditeur**, ses enregistrements dans la zone, inscrits au manifeste du projet
 - Si vous le souhaitez : une **page `/contact`** complète et fonctionnelle
 
 ## Prérequis
 
 - Le projet doit être en Next.js avec tRPC (typiquement initialisé par `/bootstrap`)
-- La clé de votre compte email rangée dans le **coffre-fort** : soit Resend (item `RESEND`, 3000 emails/mois), soit Brevo (item `BREVO`, 300/jour ≈ 9000/mois). `/add-email` la détecte automatiquement et, si elle manque, vous guide pour la créer et la ranger dans le coffre. Elle n'en sort jamais : le projet reçoit une clé à lui.
-- Pour configurer un domaine personnalisé : votre domaine doit être géré par Cloudflare (sinon lancez `/add-domain` d'abord)
+- Un compte chez l'expéditeur, sa clé rangée dans le **coffre-fort** (`/add-email` vous guide si elle manque)
+- Pour une adresse à votre domaine : le domaine connecté (`/add-domain`), ou son DNS géré ailleurs (les enregistrements vous sont alors donnés)
 
 ## Astuces
 
 {{callout:warning|Resend - adresse de test = vous seul recevez les emails}}
-Par défaut, `RESEND_FROM_EMAIL` est `onboarding@resend.dev` (adresse de test Resend). Avec cette adresse, **les emails ne peuvent partir que vers VOTRE propre adresse** (celle de votre compte Resend). C'est parfait pour vérifier que tout marche, mais pas suffisant pour envoyer à vos utilisateurs. Pour envoyer à n'importe qui, configurez votre domaine (Hypervibe vous le propose à la fin de la skill).
+Tant qu'aucun domaine n'est vérifié, l'adresse d'expédition est l'adresse de test de Resend (`onboarding@resend.dev`). Avec elle, **les emails ne peuvent partir que vers VOTRE propre adresse** (celle de votre compte Resend). C'est parfait pour vérifier que tout marche, pas pour écrire à vos utilisateurs : pour ça, une adresse à votre domaine (Hypervibe vous la propose à la fin de la skill).
 {{/callout}}
 
 {{callout:warning|Brevo - un expéditeur actif}}
-Côté Brevo, l'adresse d'expédition (`BREVO_SENDER_EMAIL`) doit être un **expéditeur actif**. Hypervibe le crée par l'API de Brevo quand votre compte ne l'a pas, et lit son état : sur un domaine que Brevo a authentifié, il est actif tout de suite ; sinon, Brevo envoie un message de confirmation à cette adresse, à ouvrir une fois. Sans expéditeur actif, les emails partent en erreur silencieuse - Brevo accepte la requête mais ne livre pas.
+Chez Brevo, l'adresse d'expédition (`BREVO_SENDER_EMAIL`) doit être un **expéditeur actif**. Hypervibe le crée par l'API de Brevo quand votre compte ne l'a pas, et lit son état : sur un domaine que Brevo a authentifié, il est actif tout de suite ; sinon, Brevo envoie un message de confirmation à cette adresse, à ouvrir une fois. Sans expéditeur actif, les emails partent en erreur silencieuse : Brevo accepte la requête mais ne livre pas.
+{{/callout}}
+
+{{callout:warning|Scaleway n'envoie que depuis un domaine vérifié}}
+Scaleway Transactional Email n'a pas d'adresse de test : le projet envoie depuis une adresse de son domaine, une fois que Scaleway a vérifié ses enregistrements (SPF, DKIM). Hypervibe les écrit là où vit le DNS du domaine, et n'ajoute jamais le MX de Scaleway à côté de celui du domaine quand il reçoit déjà du courrier.
 {{/callout}}
 
 {{callout:tip|Plans gratuits}}
-- **Resend** : 3 000 emails/mois, 100/jour
-- **Brevo** : 300 emails/jour (≈ 9 000/mois)
-
-Largement suffisant pour démarrer dans les deux cas. Brevo est plus généreux sur le volume mensuel, Resend a une DX un peu plus fluide.
+Relevé le 14 octobre 2026 : sur le plan gratuit de Resend, 3 000 emails par mois et 100 par jour ; sur celui de Brevo, 300 emails par jour. Relevé le 26 novembre 2026 : sur le plan Essential de Scaleway, 300 emails par mois offerts, puis 0,25 EUR les 1 000. Largement suffisant pour démarrer. Les plans changent : `/add-email` donne les chiffres à jour d'un expéditeur, datés, et `/quotas` vous dit où vous en êtes.
 {{/callout}}
 
-{{callout:warning|Les projets montés avant la version 3.4.16}}
-Ils peuvent tenir la clé de votre compte elle-même. Relancez `/add-email` dans chacun : il le remarque et donne au projet sa propre clé. Une fois chaque projet passé à la sienne, renouvelez la clé de votre compte chez le service (Resend : API Keys ; Brevo : SMTP & API, API keys), rangez la nouvelle dans votre coffre, et faites réenregistrer l'alerte de `/quotas` (l'horloge partagée garde une copie de la clé du compte pour l'envoyer) : les anciennes copies de la clé du compte (dans des `.env`, chez l'hébergeur, dans des enregistrements) cessent alors de marcher.
+{{callout:warning|Projets mis en place avant la version 3.4.16}}
+Ils peuvent tenir la clé de votre compte d'envoi elle-même. Relancez `/add-email` dans chacun : il le remarque et donne au projet sa propre clé. Une fois que chaque projet a la sienne, renouvelez la clé du compte dans le tableau de bord de l'expéditeur et rangez la nouvelle dans votre coffre-fort : Hypervibe la repose aussi sur l'horloge partagée, qui garde une copie de la clé du compte pour envoyer vos alertes de quotas. Les anciennes copies de la clé du compte (dans des fichiers `.env`, chez l'hébergeur, dans des enregistrements) cessent alors de marcher.
 {{/callout}}
 
-{{callout:warning|Les projets Brevo montés avant la version 3.4.34}}
-Ils tiennent une clé faite à la main dans la console de Brevo (`BREVO_API_KEY`), qui peut ouvrir tout votre compte. Relancez `/add-email` dans chacun : il propose de passer le projet à sa propre application d'envoi, sans coupure de ses emails. Il fait l'application, remplace le fichier `src/server/mail.ts` (en vous demandant d'abord si vous l'aviez modifié), vous demande de mettre le site en ligne, attend que ce soit fait, puis retire l'ancienne variable. Il vous reste un geste : supprimer l'ancienne clé dans la console de Brevo (SMTP & API, API keys).
-{{/callout}}
-
-{{callout:info|Comment switcher de provider}}
-Si vous avez installé Resend et voulez passer à Brevo (ou inversement) : supprimez la config actuelle (clé dans `.env` + fichiers `src/server/mail.ts` + `src/server/api/routers/contact.ts`), assurez-vous d'avoir la clé du provider cible dans le coffre-fort (item `RESEND` ou `BREVO`), puis relancez `/add-email`. La skill installera le nouveau provider proprement.
+{{callout:info|Changer d'expéditeur}}
+Pour passer d'un expéditeur à l'autre : supprimez `src/server/mail.ts` et `src/server/api/routers/contact.ts`, relancez `/add-email` et choisissez l'autre. Le projet y reçoit une clé à lui ; celle qu'il avait chez l'ancien expéditeur se révoque ensuite (Claude le fait par la façade d'envoi, et seulement pour une clé que le manifeste du projet lui attribue).
 {{/callout}}

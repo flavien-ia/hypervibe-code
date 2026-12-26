@@ -10,7 +10,7 @@ Rend votre site multilingue en proposant plusieurs langues à vos visiteurs. Fra
 
 ## Comment ça se passe
 
-1. **Vérification** : si i18n est déjà en place, Hypervibe vous propose un menu : ajouter une nouvelle langue, changer la langue par défaut, supprimer une langue, etc.
+1. **Vérification** : si i18n est déjà en place, Hypervibe Code vous propose un menu : ajouter une nouvelle langue, changer la langue par défaut, supprimer une langue, etc.
 
 2. **Choix des langues** : Hypervibe vous demande quelles langues vous voulez supporter (ex: `fr en es`) et laquelle sera la langue **par défaut**.
 

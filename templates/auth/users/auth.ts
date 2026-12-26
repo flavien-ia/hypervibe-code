@@ -7,6 +7,8 @@ import { db } from "~/server/db";
 import { users, accounts, sessions, verificationTokens } from "~/server/db/schema";
 import { verifyPassword } from "~/lib/password";
 import { checkRateLimit } from "~/lib/rate-limit";
+import { accountKey, clientIp } from "~/lib/client-ip";
+import { findAccountByEmail } from "~/server/account-email";
 
 // Module augmentation: NextAuth's default Session.User has `id?: string`. We
 // know `id` is always set (we set it in the jwt → session callbacks below),
@@ -21,9 +23,9 @@ declare module "next-auth" {
 
 /**
  * Too many sign-in attempts: from one address (at most 5 in 15 minutes, ~/lib/rate-limit), or on
- * one account from every address together (at most 20 in 15 minutes: a second count, which does
- * not depend on the address). A request that carries no address is counted on the account only,
- * never in a count shared by everyone, which five attempts of anyone would close for all.
+ * one account from every address together (a second count, which does not depend on the address).
+ * The address is read where this project's host gives it (~/lib/client-ip), never in a header's
+ * first value by habit: a visitor who writes that value starts a new count at each request.
  * Thrown by authorize(): Auth.js answers the sign-in form as it answers a wrong
  * password, with `code: "too_many_attempts"`, and the form says so. The limit lives
  * here and not in the API route: a 429 sent by the route broke next-auth's client
@@ -55,12 +57,17 @@ const accountOf = cache(async (id: string) =>
 // /add-github-auth plug an OAuth provider in later without schema migration -
 // OAuth needs the accounts/sessions tables.
 export const { auth, handlers, signIn, signOut } = NextAuth({
-  adapter: DrizzleAdapter(db, {
-    usersTable: users,
-    accountsTable: accounts,
-    sessionsTable: sessions,
-    verificationTokensTable: verificationTokens,
-  }),
+  adapter: {
+    ...DrizzleAdapter(db, {
+      usersTable: users,
+      accountsTable: accounts,
+      sessionsTable: sessions,
+      verificationTokensTable: verificationTokens,
+    }),
+    // An outside provider gives the address in lower case: an account kept with capitals is found
+    // all the same, instead of a second one opened beside it.
+    getUserByEmail: findAccountByEmail,
+  },
   session: { strategy: "jwt" },
   providers: [
     Credentials({
@@ -69,26 +76,20 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
         password: { label: "Password", type: "password" },
       },
       async authorize(credentials, request) {
-        const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-        const ip = forwarded === "" ? null : forwarded;
+        // Without an address (local development), only the count by account applies: no count
+        // shared by everyone, which five attempts of anyone would close for all.
+        const ip = clientIp(request.headers);
         if (ip && !checkRateLimit(`login:${ip}`).allowed) throw new TooManyAttempts();
 
         const email = credentials?.email as string | undefined;
         const password = credentials?.password as string | undefined;
         if (!email || !password) return null;
         // The account's own count, whatever address asks: what stops its password being guessed
-        // from many addresses at once. Four counts of five, chosen by the address: twenty tries in
-        // 15 minutes, and one address fills only its own quarter. By the address typed, whether an
-        // account bears it or not: the refusal never says that the account exists.
-        let slot = 0;
-        for (const ch of ip ?? "") slot = (slot * 31 + ch.charCodeAt(0)) % 4;
-        if (!checkRateLimit(`login:account:${email.trim().toLowerCase().slice(0, 320)}:${slot}`).allowed) throw new TooManyAttempts();
+        // from many addresses at once. By the address typed, whether an account bears it or not:
+        // the refusal never says that the account exists.
+        if (!checkRateLimit(accountKey(request.headers, "login:account:", email)).allowed) throw new TooManyAttempts();
 
-        // Only the columns this check uses (the project's rule on database reads).
-        const user = await db.query.users.findFirst({
-          columns: { id: true, email: true, name: true, image: true, passwordHash: true },
-          where: eq(users.email, email),
-        });
+        const user = await findAccountByEmail(email);
         if (!user?.passwordHash) return null;
 
         const ok = await verifyPassword(password, user.passwordHash);

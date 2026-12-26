@@ -8,9 +8,9 @@ Optimizes your site to be **cited by AI** (ChatGPT, Claude, Perplexity, Gemini, 
 - You want to **become a reference source** for the questions people ask AI in your field
 - You have already run `/seo` and want to cover the "AI" channel too
 
-## How it goes
+## How it works
 
-1. **SEO preflight**: Hypervibe first checks that the classic SEO foundations are in place (metadata, sitemap, robots.txt, JSON-LD WebSite) and reuses what `/seo` already checked. A page that Google cannot index properly will not be viewed favorably by AI either. If something is missing, Hypervibe suggests `/seo` first.
+1. **SEO preflight**: Hypervibe Code first checks that the classic SEO foundations are in place (metadata, sitemap, robots.txt, JSON-LD WebSite) and reuses what `/seo` already checked. A page that Google cannot index properly will not be viewed favorably by AI either. If something is missing, Hypervibe suggests `/seo` first.
 
 2. **Can AI robots read your pages?** The most important point, so it comes first:
   - **Text without JavaScript**: almost no AI robot runs JavaScript. Hypervibe loads your pages the way they do and checks that their main text is in the HTML. A page whose text is drawn in the browser is empty for them, however good it looks.

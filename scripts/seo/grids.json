@@ -25,7 +25,7 @@
       { "id": "content.cannibalization", "weight": 1, "label": "No two pages aim at the same keyword" },
       { "id": "content.freshness", "weight": 1, "label": "Dated content shows its dates (visible, and in its structured data)" },
       { "id": "live.indexable", "weight": 3, "label": "Online: no page kept out of the index by mistake, a missing page answers 404" },
-      { "id": "live.addresses", "weight": 3, "label": "Online: no localhost nor *.vercel.app in canonical addresses, the *.vercel.app address not doubling the site, permanent moves as 301 or 308" },
+      { "id": "live.addresses", "weight": 3, "label": "Online: no localhost nor the host's own address in canonical addresses, the host's own address not doubling the site, permanent moves as 301 or 308" },
       { "id": "live.links", "weight": 2, "label": "Online: no internal link leads nowhere" },
       { "id": "live.sitemap", "weight": 2, "label": "Online: every address of the sitemap answers, is canonical and indexable" }
     ]

@@ -4,7 +4,7 @@
 // `String.includes(project)` used to sweep up resources of OTHER projects:
 // deleting "art" matched "smart-app", deleting "bistro" matched everything of
 // "bistro-chic", and a project named "hypervibe" would have matched the
-// shared "hypervibe-jobs" worker. The bootstrap guard reuses the same
+// worker that carries the account's clock. The bootstrap guard reuses the same
 // primitives so both skills agree on what "collides" means.
 //
 // Two primitives fix that:

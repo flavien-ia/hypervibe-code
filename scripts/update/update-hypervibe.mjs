@@ -1,39 +1,137 @@
 #!/usr/bin/env node
-// update-hypervibe.mjs - Mise a jour du plugin Hypervibe (solo, open source).
+// update-hypervibe.mjs - Mise a jour du plugin Hypervibe Code (solo, open source).
 //
 // Le solo se distribue de deux facons, et une seule des deux a besoin de ce script :
-//   - installe par depot GitHub (`/plugin marketplace add flavien-ia/hypervibe-harness`)
-//     -> Claude Code met a jour tout seul, on ne touche a rien et on le dit.
+//   - installe par depot GitHub (`/plugin marketplace add flavien-ia/hypervibe-code`)
+//     -> Claude Code met a jour par ses propres commandes (seul, si la personne l'a regle ainsi) :
+//        on ne touche a rien, et on donne ces commandes.
 //   - televerse a la main dans Claude Desktop (le zip du site)
-//     -> personne ne previent l'utilisateur qu'une version est sortie : c'est notre travail.
+//     -> personne ne previent l'utilisateur qu'une version est sortie : c'est notre travail, ici
+//        quand il le demande, et par scripts/auto-update.mjs au debut d'une conversation.
 // Le mode se lit dans le registre de Claude Code (known_marketplaces.json), pas par heuristique.
 //
-//   node update-hypervibe.mjs check    [--plugin-dir DIR]
-//   node update-hypervibe.mjs download [--plugin-dir DIR]
-//   node update-hypervibe.mjs install  --zip FICHIER [--plugin-dir DIR]
+//   node update-hypervibe.mjs check
+//   node update-hypervibe.mjs download
+//   node update-hypervibe.mjs install  --zip FICHIER [--allow-downgrade] [--unless-changed]
+//   node update-hypervibe.mjs verify   [--zip FICHIER]
+//   node update-hypervibe.mjs reference
 //
-// Contrairement à Hypervibe Enterprise, aucune licence n'entre en jeu : le plugin est sous Apache 2.0,
+// Le dossier du plugin se deduit de l'emplacement de ce script. `--plugin-dir DIR` n'est pris que
+// pour les recettes : un dossier sous ~/.claude/plugins/ ou sous le dossier temporaire du systeme,
+// et nul autre (une installation ne doit pas pouvoir etre dirigee ailleurs, 21/12/2026).
+//
+// LE RETOUR EN ARRIERE (21/12/2026). `install` refuse une version plus ancienne que celle en place,
+// meme signee : une version d'avant porte les defauts corriges depuis (le garde-fou du 9/12 en est
+// un). `--allow-downgrade` le permet, quand c'est voulu, et la reponse le redit.
+//
+// CE QUI A CHANGE DEPUIS L'INSTALLATION (21/12/2026). `verify` compare l'arbre installe a l'archive
+// signee de sa version : celle qu'`install` garde dans ~/.hypervibe/updates, signature revérifiee a
+// chaque fois avec la cle de la copie qui tourne, sinon celle que le site sert quand c'est la meme
+// version. Elle dit en clair les fichiers modifies, manquants et ajoutes. Elle ne bloque rien et ne
+// remet rien : un plugin ne se protege pas contre la modification de ses propres fichiers (decision
+// du 9/12/2026), il permet de la constater.
+//
+// CE QUE LA PERSONNE A CHANGE N'EST PAS ECRASE EN SILENCE (25/12/2026). Une mise a jour remplace le
+// dossier du plugin : ce que quelqu'un y a ajoute ou modifie n'y est plus. `install` en garde donc
+// une copie hors du dossier, et le dit. Avec `--unless-changed` (les mises a jour qui s'installent
+// toutes seules), il ne pose rien : c'est a la personne de voir d'abord. La comparaison se fait avec
+// l'archive signee de la version en place, que `reference` garde sur ce poste quand elle n'y est pas.
+// Un service a soi se range ailleurs, ou aucune mise a jour ne passe (scripts/stack/modules.mjs).
+//
+// Contrairement à Hypervibe Code Enterprise, aucune licence n'entre en jeu : le plugin est sous Apache 2.0,
 // l'annonce de version se lit sur le depot public et l'archive se telecharge sans jeton.
+//
+// LA SIGNATURE DE L'AUTEUR (18/12/2026). Une archive n'est gardee, puis posee, que si elle porte la
+// signature de l'auteur, verifiee avec la cle publique que porte la copie qui tourne
+// (scripts/allowed_signers, lue par scripts/signature.mjs, le meme module que le Harness Creator) :
+// jamais avec une cle venue avec l'archive. Le site, ou n'importe quelle autre source, ne fait que
+// servir l'archive, son empreinte et sa signature : qui en prendrait la main pourrait refuser une
+// mise a jour, jamais en fabriquer une. Une version sans signature, ou sans empreinte, ne s'installe
+// plus, meme si elle a l'air bonne : refuser a tort coute une mise a jour remise a plus tard,
+// installer a tort coute le poste.
 //
 // Sortie (stdout) : un objet JSON unique.
 // Codes de sortie : 0 = commande executee, 1 = erreur, 2 = reseau injoignable.
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, renameSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, renameSync, readdirSync, copyFileSync, statSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { placeDuPlugin } from "../plugin-place.mjs";
-import { DOWNLOAD_PAGE, archiveRoot, mustInstallByHand, pluginEntry } from "./manual-install.mjs";
+import { archiveRoot, pluginEntry } from "./manual-install.mjs";
 
-const MANIFESTE_PUBLIC =
-  "https://raw.githubusercontent.com/flavien-ia/hypervibe-harness/main/.claude-plugin/marketplace.json";
-const TELECHARGEMENT = "https://hypervibe.fr/api/plugin/download-public";
+// HYPERVIBE_UPDATE_BASE : pour les bancs, qui tiennent le role du site sur ce meme ordinateur. Seule
+// une adresse de cet ordinateur est prise ; toute autre est ignoree, pour que personne (ni un
+// assistant, devant sa propre commande) ne puisse envoyer la mise a jour ailleurs. La cle qui
+// verifie la signature, elle, ne se change par aucune variable : c'est celle de la copie qui tourne.
+const BOUCLE_LOCALE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/;
+const BASE_DEMANDEE = String(process.env.HYPERVIBE_UPDATE_BASE ?? "").replace(/\/+$/, "");
+const BANC = BOUCLE_LOCALE.test(BASE_DEMANDEE) ? BASE_DEMANDEE : null;
+const SITE = BANC ?? "https://hypervibe.fr";
+const MANIFESTE_PUBLIC = BANC
+  ? `${BANC}/marketplace.json`
+  : "https://raw.githubusercontent.com/flavien-ia/hypervibe-code/main/.claude-plugin/marketplace.json";
+const TELECHARGEMENT = `${SITE}/api/plugin/download-public`;
+// Le nom du plugin depuis la 3.5.0 (`hypervibe` avant) : celui de son manifeste, du dossier racine de
+// son archive et de son entree dans le manifeste public. Une copie d'avant ce nom ne se met pas a
+// jour vers celle-ci : sa derniere version (3.4.39) dit de l'installer a la main.
+const NOM = "hypervibe-code";
 // Ce que le site annonce de la version courante : sa version et l'empreinte
 // de l'archive servie. Sert a verifier le telechargement avant de remplacer
 // une installation qui marche.
-const MANIFESTE_COURANT = "https://hypervibe.fr/api/plugin/current";
+const MANIFESTE_COURANT = `${SITE}/api/plugin/current`;
+// Le module de la signature et la cle de l'auteur, a cote de ce script dans la copie qui tourne.
+const MODULE_SIGNATURE = new URL("../signature.mjs", import.meta.url);
 const DOSSIER_TRAVAIL = path.join(homedir(), ".hypervibe", "updates");
+// Hors du dossier du plugin et de ses sauvegardes, que Claude Desktop efface : ce qu'une mise à jour
+// n'emporte pas y reste, rangé par date et par version quittée.
+const DOSSIER_ORPHELINS = path.join(homedir(), ".hypervibe", "plugin-orphelins");
+// Ce qui se reconstruit tout seul et n'est jamais le travail de quelqu'un.
+const JAMAIS_ORPHELINS = /(^|\/)(node_modules|\.git|__pycache__|\.cache)(\/|$)|\.pyc$|(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini)$/;
+
+/** Les fichiers d'un arbre, en chemins relatifs à barres obliques. */
+function fichiersDe(racine, sous = "") {
+  const out = [];
+  for (const nom of readdirSync(path.join(racine, sous))) {
+    const rel = sous ? `${sous}/${nom}` : nom;
+    if (JAMAIS_ORPHELINS.test(rel)) continue;
+    const plein = path.join(racine, rel);
+    if (statSync(plein).isDirectory()) out.push(...fichiersDe(racine, rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+/** Copie hors du dossier du plugin, AVANT le remplacement, ce que la mise a jour n'y laissera pas :
+ *  les fichiers que la nouvelle version ne porte pas (ajoutés à la main, ou retirés par elle ; une
+ *  tâche planifiée qui lançait un script rangé là a échoué sans bruit après une mise à jour,
+ *  29/11/2026) et, sous `modified/`, ceux que la personne avait changés. Jamais remis dans le nouveau
+ *  dossier. `modifies` : null quand rien ne permet de le savoir ; chaque fichier que la nouvelle version
+ *  porte autrement est alors gardé, sous `replaced/`. */
+function mettreDeCote(ancienDossier, nouveauDossier, ancienne, modifies) {
+  const rien = { fichiers: [], modifies: [], remplaces: [], dossier: null };
+  if (!existsSync(ancienDossier)) return rien;
+  const nouveaux = new Set(fichiersDe(nouveauDossier));
+  const absents = fichiersDe(ancienDossier).filter((rel) => !nouveaux.has(rel));
+  const changes = (modifies ?? []).filter((rel) => nouveaux.has(rel));
+  const autres = modifies !== null ? [] : fichiersDe(ancienDossier).filter((rel) => nouveaux.has(rel) && !readFileSync(path.join(ancienDossier, rel)).equals(readFileSync(path.join(nouveauDossier, rel))));
+  const dossier = path.join(DOSSIER_ORPHELINS, `${new Date().toISOString().slice(0, 10)}-depuis-${ancienne}`);
+  const copier = (liste, sousDossier) =>
+    liste.filter((rel) => {
+      const cible = path.join(dossier, sousDossier, rel);
+      try {
+        mkdirSync(path.dirname(cible), { recursive: true });
+        copyFileSync(path.join(ancienDossier, rel), cible);
+        return true;
+      } catch {
+        // Un fichier illisible n'arrête pas la mise à jour : il reste dans la sauvegarde.
+        return false;
+      }
+    });
+  const gardes = { fichiers: copier(absents, ""), modifies: copier(changes, "modified"), remplaces: copier(autres, "replaced") };
+  return { ...gardes, dossier: gardes.fichiers.length || gardes.modifies.length || gardes.remplaces.length ? dossier : null };
+}
 
 const args = process.argv.slice(2);
 const commande = args[0];
@@ -66,26 +164,62 @@ function comparerVersions(a, b) {
 
 // --- Reperage du plugin et de son mode d'installation -----------------------
 
-/** La version du plugin en place ("0.0.0" quand son manifeste ne se lit pas). */
-function versionEnPlace(pluginDir) {
-  try {
-    return String(lireJson(path.join(pluginDir, ".claude-plugin", "plugin.json")).version ?? "0.0.0");
-  } catch {
-    return "0.0.0";
+/** Un dossier est-il sous un autre, une fois les liens suivis (le dossier temporaire de macOS en est un) ? */
+function sous(parent, enfant) {
+  const reel = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  // Le dossier demande n'existe pas toujours encore : son parent le plus proche qui existe fait foi.
+  let cible = path.resolve(enfant);
+  const reste = [];
+  while (!existsSync(cible) && path.dirname(cible) !== cible) {
+    reste.unshift(path.basename(cible));
+    cible = path.dirname(cible);
   }
+  const rel = path.relative(reel(parent), path.join(reel(cible), ...reste));
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
+
+class DossierRefuse extends Error {}
 
 function dossierPlugin() {
   const fourni = arg("--plugin-dir");
-  if (fourni) return path.resolve(fourni);
+  if (fourni) {
+    // Reserve aux recettes : sous ~/.claude/plugins/ ou sous le dossier temporaire du systeme.
+    if (!sous(path.join(homedir(), ".claude", "plugins"), fourni) && !sous(tmpdir(), fourni)) {
+      throw new DossierRefuse(`--plugin-dir n'est pris que pour les recettes (sous ~/.claude/plugins/ ou sous le dossier temporaire du systeme) : ${path.resolve(fourni)} est refuse, rien n'a ete fait. Sans cette option, le dossier du plugin est celui de ce script.`);
+    }
+    return path.resolve(fourni);
+  }
   // Depuis scripts/update/ : deux crans au-dessus.
   const ici = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
   return path.resolve(decodeURIComponent(ici), "..", "..");
 }
 
+/** La marketplace d'ou vient ce dossier : { nom, dossier }. Claude Code range un plugin installe dans
+ *  plugins/cache/<marketplace>/<plugin>/<version> : la marketplace est le segment apres cache/, et ce
+ *  n'est pas la que vit son catalogue (dossier null). L'autre forme, marketplaces/<marketplace>/<plugin>,
+ *  est celle d'un plugin televerse. */
+function marketplaceDe(pluginDir) {
+  const segments = path.resolve(pluginDir).split(/[\\/]+/).filter(Boolean);
+  const i = segments.length - 4;
+  if (i > 0 && segments[i] === "cache" && segments[i - 1] === "plugins") return { nom: segments[i + 1], dossier: null };
+  const dossier = path.dirname(pluginDir);
+  return { nom: path.basename(dossier), dossier };
+}
+
+/** Ce qui met a jour un plugin venu d'une marketplace. */
+const commandesNatives = (marketplace) => [`claude plugin marketplace update ${marketplace}`, `claude plugin update ${NOM}@${marketplace}`];
+
+/** Les sources que Claude Code suit et met a jour par ses propres commandes. */
+const SUIVIES = new Set(["github", "git", "url"]);
+
 function modeInstallation(pluginDir) {
-  const marketDir = path.dirname(pluginDir);
-  const nomMarket = path.basename(marketDir);
+  const { nom: nomMarket, dossier: marketDir } = marketplaceDe(pluginDir);
   const registre = path.join(homedir(), ".claude", "plugins", "known_marketplaces.json");
   let source = null;
   if (existsSync(registre)) {
@@ -94,18 +228,18 @@ function modeInstallation(pluginDir) {
       const entree =
         connus[nomMarket] ||
         Object.values(connus).find(
-          (e) => String(e?.installLocation || "").toLowerCase() === marketDir.toLowerCase(),
+          (e) => marketDir !== null && String(e?.installLocation || "").toLowerCase() === marketDir.toLowerCase(),
         );
       source = entree?.source?.source ?? null;
     } catch {
       source = null;
     }
   }
-  // `directory` = televersement manuel dans Claude Desktop. `github` = depot suivi
+  // `directory` = televersement manuel dans Claude Desktop. `github`, `git`, `url` = depot suivi
   // par Claude Code, qui gere lui-meme la mise a jour. Registre absent (installation
   // exotique) : on se rabat sur le manuel, le seul cas ou notre aide sert a quelque chose.
   return {
-    mode: source === "github" ? "marketplace" : "manuel",
+    mode: SUIVIES.has(source) ? "marketplace" : "manuel",
     marketplace: nomMarket,
     marketplaceDir: marketDir,
     sourceRegistre: source,
@@ -113,9 +247,8 @@ function modeInstallation(pluginDir) {
 }
 
 // La version publiee se lit d'abord sur le site, qui sert aussi l'archive : c'est lui qui dit ce
-// qu'on telechargerait. Le depot public ne sert plus que de repli (site injoignable), et le plugin
-// s'y lit sous l'un ou l'autre de ses noms : a partir de la 3.5.0 il s'y appelle `hypervibe-code`,
-// et une copie qui n'y cherchait que `hypervibe` ne trouvait plus rien (3.4.39).
+// qu'on telechargerait. Le depot public ne sert que de repli (site injoignable), et le plugin s'y
+// lit sous l'un ou l'autre de ses noms (3.4.39).
 async function versionPubliee() {
   try {
     const r = await fetch(MANIFESTE_COURANT, { headers: { "User-Agent": "hypervibe-update" } });
@@ -131,15 +264,6 @@ async function versionPubliee() {
   const entree = pluginEntry(await reponse.json());
   if (!entree?.version) throw new Error("le plugin n'est pas dans le manifeste public");
   return entree.version;
-}
-
-/** Ce que disent `check`, `download` et `install` d'une version qui ne s'installe pas d'ici. */
-function aLaMain(locale, publiee) {
-  return {
-    manualInstall: true,
-    downloadPage: DOWNLOAD_PAGE,
-    message: `La version ${publiee} s'installe a la main, une fois : le plugin change de nom (hypervibe-code), et une mise a jour ne peut pas renommer un plugin installe. Rien n'a ete remplace : la version ${locale} continue de fonctionner.`,
-  };
 }
 
 // --- Lecture d'archive zip (sans dependance) --------------------------------
@@ -200,6 +324,203 @@ function extraire(entrees, destination) {
   }
 }
 
+// --- La signature de l'auteur ------------------------------------------------
+
+/** Ce que l'auteur a signe est-il cette archive ? Jamais d'exception : { ok } ou un refus en clair. */
+async function verifierSignature(octets, signature) {
+  let module;
+  try {
+    module = await import(MODULE_SIGNATURE.href);
+  } catch {
+    return {
+      ok: false,
+      reason: "verificateur-absent",
+      message: "La copie installee ne porte plus de quoi verifier la signature de l'auteur (scripts/signature.mjs) : rien n'est installe. Reinstaller le plugin depuis https://hypervibe.fr/plugin.",
+    };
+  }
+  const v = module.verifySignature(octets, signature);
+  if (v.ok) return v;
+  // Les mots du module parlent du Harness Creator, d'ou il vient : ceux-ci parlent du plugin.
+  const MOTS = {
+    "signature-absente": "Aucune signature de l'auteur n'accompagne cette version : rien ne prouve qu'elle vient de lui. Rien n'est installe.",
+    "signature-illisible": "La signature publiee avec cette version ne se lit pas. Rien n'est installe.",
+    "signature-fausse": "Cette archive n'est pas signee par l'auteur d'Hypervibe Code (ou elle a ete changee apres sa signature). Rien n'est installe, meme si son empreinte semble bonne.",
+    "cle-absente": "La cle publique de l'auteur manque dans le plugin installe : rien n'est installe. Reinstaller le plugin depuis https://hypervibe.fr/plugin.",
+  };
+  return { ok: false, reason: v.reason, message: MOTS[v.reason] ?? v.message, ...(v.detail ? { detail: v.detail } : {}) };
+}
+
+/** Le manifeste courant du site : { version, sha256, signature } ou null. */
+async function manifesteCourant() {
+  try {
+    const r = await fetch(MANIFESTE_COURANT, { headers: { "User-Agent": "hypervibe-update" }, cache: "no-store" });
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j || typeof j.version !== "string") return null;
+    return {
+      version: j.version,
+      sha256: typeof j.sha256 === "string" && /^[0-9a-f]{64}$/.test(j.sha256) ? j.sha256 : null,
+      signature: typeof j.signature === "string" && j.signature.trim() ? j.signature : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// --- Ce qui a change depuis l'installation ------------------------------------
+
+/** L'archive d'une version et sa signature, gardees dans ~/.hypervibe/updates (copiees si besoin). */
+function garderReference(zip, sig, version) {
+  mkdirSync(DOSSIER_TRAVAIL, { recursive: true });
+  const cible = path.join(DOSSIER_TRAVAIL, `${NOM}-${version}.zip`);
+  if (path.resolve(zip) !== path.resolve(cible)) copyFileSync(zip, cible);
+  if (path.resolve(sig) !== path.resolve(`${cible}.sig`)) copyFileSync(sig, `${cible}.sig`);
+  return cible;
+}
+
+const empreinteDe = (octets) => createHash("sha256").update(octets).digest("hex");
+
+/** Les fichiers d'une archive du plugin : { chemin relatif sous la racine -> empreinte }. */
+function empreintesArchive(entrees) {
+  const out = new Map();
+  for (const e of entrees) {
+    if (!e.nom.startsWith(`${NOM}/`)) continue;
+    const rel = e.nom.slice(NOM.length + 1);
+    if (!rel || JAMAIS_ORPHELINS.test(rel)) continue;
+    out.set(rel, empreinteDe(e.contenu));
+  }
+  return out;
+}
+
+/** L'archive de cette version gardee sur ce poste, ou null : { octets, signature, source }. */
+function referenceGardee(version) {
+  const zip = path.join(DOSSIER_TRAVAIL, `${NOM}-${version}.zip`);
+  if (!existsSync(zip)) return null;
+  return { octets: readFileSync(zip), signature: existsSync(`${zip}.sig`) ? readFileSync(`${zip}.sig`, "utf8") : null, source: zip };
+}
+
+/** L'archive de cette version prise au site, quand c'est elle qu'il sert : { octets, signature,
+ *  source }, ou { refus, code } a rendre tel quel. */
+async function referenceDuSite(version) {
+  const annonce = await manifesteCourant();
+  if (!annonce || annonce.version !== version) {
+    return {
+      refus: {
+        ok: false,
+        reason: "reference-absente",
+        version,
+        message: `Aucune archive signee de la version ${version} sur ce poste, et le site ${annonce ? `sert la ${annonce.version}` : "ne repond pas"} : rien a comparer. Donner l'archive de cette version avec --zip (sa signature a cote, en .sig).`,
+      },
+      code: 1,
+    };
+  }
+  let octets;
+  try {
+    const rep = await fetch(TELECHARGEMENT, { headers: { "User-Agent": "hypervibe-update" } });
+    if (!rep.ok) throw new Error(`le site a repondu ${rep.status}`);
+    octets = Buffer.from(await rep.arrayBuffer());
+  } catch (e) {
+    return { refus: { ok: false, offline: true, message: `Archive de reference injoignable : ${e.message}` }, code: 2 };
+  }
+  if (!annonce.sha256 || annonce.sha256 !== empreinteDe(octets)) {
+    return { refus: { ok: false, reason: "sha256-mismatch", message: "L'archive servie par le site ne correspond pas a l'empreinte qu'il publie : rien n'est compare. Une publication est peut-etre en cours : reessayer dans quelques minutes." }, code: 1 };
+  }
+  return { octets, signature: annonce.signature, source: TELECHARGEMENT };
+}
+
+/** L'installation en place face a l'archive signee de sa version : { attendus, modifies, manquants,
+ *  ajoutes }, ou { refus } quand l'archive ne peut pas servir de reference. */
+async function ecarts(pluginDir, version, { octets, signature }) {
+  const signee = await verifierSignature(octets, signature);
+  if (!signee.ok) return { refus: { ok: false, reason: signee.reason, message: `${signee.message.replace(/ Rien n'est installe\.?/, "")} L'archive de reference n'est pas prise : rien n'est compare.` } };
+  let entrees;
+  try {
+    entrees = lireArchive(octets);
+  } catch (e) {
+    return { refus: { ok: false, message: `Archive de reference inexploitable : ${e.message}` } };
+  }
+  if (archiveRoot(entrees.map((e) => e.nom)) !== NOM) return { refus: { ok: false, message: "L'archive de reference n'est pas celle de Hypervibe Code." } };
+  const versionArchive = JSON.parse(entrees.find((e) => e.nom === `${NOM}/.claude-plugin/plugin.json`).contenu.toString("utf8")).version;
+  if (versionArchive !== version) {
+    return { refus: { ok: false, reason: "autre-version", version, archiveVersion: versionArchive, message: `L'archive de reference est la ${versionArchive}, l'installation la ${version} : rien n'est compare.` } };
+  }
+  const attendu = empreintesArchive(entrees);
+  const presents = new Set(fichiersDe(pluginDir));
+  const modifies = [];
+  const manquants = [];
+  for (const [rel, empreinte] of attendu) {
+    if (!presents.has(rel)) manquants.push(rel);
+    else if (empreinteDe(readFileSync(path.join(pluginDir, rel))) !== empreinte) modifies.push(rel);
+  }
+  return { attendus: attendu.size, modifies, manquants, ajoutes: [...presents].filter((rel) => !attendu.has(rel)) };
+}
+
+const cinquante = (liste) => liste.slice(0, 50);
+
+/** Le dossier du plugin et sa version, ou null (et c'est dit). */
+function enPlace() {
+  const pluginDir = dossierPlugin();
+  const manifeste = path.join(pluginDir, ".claude-plugin", "plugin.json");
+  if (existsSync(manifeste)) return { pluginDir, version: lireJson(manifeste).version };
+  rendre({ ok: false, raison: "plugin_introuvable", pluginDir, message: `Aucun plugin Hypervibe dans ${pluginDir}.` }, 1);
+  return null;
+}
+
+async function cmdVerify() {
+  const ici = enPlace();
+  if (!ici) return;
+  const { pluginDir, version } = ici;
+
+  // La reference : une archive de CETTE version, signee par l'auteur. Celle qu'on donne, celle que
+  // ce poste garde, sinon celle du site s'il sert justement cette version.
+  const donnee = arg("--zip");
+  let reference;
+  if (donnee && existsSync(donnee)) {
+    const sig = arg("--sig") ?? `${donnee}.sig`;
+    reference = { octets: readFileSync(donnee), signature: existsSync(sig) ? readFileSync(sig, "utf8") : null, source: donnee };
+  } else reference = referenceGardee(version) ?? (await referenceDuSite(version));
+  if (reference.refus) return rendre(reference.refus, reference.code);
+
+  const e = await ecarts(pluginDir, version, reference);
+  if (e.refus) return rendre(e.refus, 1);
+  const intact = !e.modifies.length && !e.manquants.length && !e.ajoutes.length;
+  rendre({
+    ok: true,
+    version,
+    pluginDir,
+    reference: reference.source,
+    signatureVerified: true,
+    intact,
+    modified: cinquante(e.modifies),
+    missing: cinquante(e.manquants),
+    added: cinquante(e.ajoutes),
+    counts: { checked: e.attendus, modified: e.modifies.length, missing: e.manquants.length, added: e.ajoutes.length },
+    message: intact
+      ? `L'installation est exactement la version ${version} signee par l'auteur (${e.attendus} fichiers).`
+      : `Depuis l'installation de la ${version} : ${e.modifies.length} fichier(s) modifie(s), ${e.manquants.length} manquant(s), ${e.ajoutes.length} ajoute(s). Rien n'a ete change ni bloque : c'est un constat. Pour revenir a la version signee, la reinstaller.`,
+  });
+}
+
+/** Garde sur ce poste l'archive signee de la version en place, si elle n'y est pas et que le site la
+ *  sert encore : sans elle, la mise a jour suivante ne saurait pas dire ce que la personne a change.
+ *  Une archive ajoutee a la main dans l'application arrive sans elle. */
+async function cmdReference() {
+  const ici = enPlace();
+  if (!ici) return;
+  // Une archive que l'auteur n'a pas signee ne sert a rien : elle est reprise au site.
+  const gardee = referenceGardee(ici.version);
+  if (gardee && (await verifierSignature(gardee.octets, gardee.signature)).ok) return rendre({ ok: true, version: ici.version, kept: true, downloaded: false });
+  const prise = await referenceDuSite(ici.version);
+  if (prise.refus) return rendre(prise.refus, prise.code);
+  const signee = await verifierSignature(prise.octets, prise.signature);
+  if (!signee.ok) return rendre({ ok: false, reason: signee.reason, message: signee.message }, 1);
+  mkdirSync(DOSSIER_TRAVAIL, { recursive: true });
+  const zip = path.join(DOSSIER_TRAVAIL, `${NOM}-${ici.version}.zip`);
+  writeFileSync(`${zip}.sig`, prise.signature.replace(/\r\n/g, "\n"));
+  writeFileSync(zip, prise.octets);
+  rendre({ ok: true, version: ici.version, kept: true, downloaded: true });
+}
+
 // --- Commandes ---------------------------------------------------------------
 
 async function cmdCheck() {
@@ -240,16 +561,20 @@ async function cmdCheck() {
     updateAvailable: comparerVersions(publiee, locale) > 0,
     // Pour une installation suivie par Claude Code, la mise a jour lui appartient :
     // remplacer les fichiers dans son dos le mettrait en desaccord avec son registre.
-    commandeNative: install.mode === "marketplace" ? `/plugin marketplace update ${install.marketplace}` : null,
-    // Une copie televersee a la main ne franchit pas le changement de nom de la 3.5.0 : elle le
-    // dit, et ne propose pas de s'installer elle-meme. Claude Code, lui, suit le renommage que le
-    // depot declare : une installation qu'il suit n'est pas concernee.
-    ...(install.mode === "manuel" && mustInstallByHand(locale, publiee) ? aLaMain(locale, publiee) : {}),
+    // Deux commandes, dans cet ordre (24/12/2026, essaye sur un poste) : la premiere ne rafraichit que la
+    // liste de la marketplace, c'est la seconde qui installe la version qu'elle annonce.
+    commands: install.mode === "marketplace" ? commandesNatives(install.marketplace) : [],
   });
 }
 
 async function cmdDownload() {
   mkdirSync(DOSSIER_TRAVAIL, { recursive: true });
+  // Ce que le site annonce de la version courante : son numero, l'empreinte de son archive et la
+  // signature de l'auteur. Lu AVANT l'archive : c'est a cette annonce que l'archive recue doit repondre.
+  const annonce = await manifesteCourant();
+  if (!annonce) {
+    return rendre({ ok: false, offline: true, message: "Le site ne dit pas quelle version il sert (manifeste injoignable) : rien n'est telecharge. Reessayer plus tard." }, 2);
+  }
   let reponse;
   try {
     reponse = await fetch(TELECHARGEMENT, { headers: { "User-Agent": "hypervibe-update" } });
@@ -268,62 +593,28 @@ async function cmdDownload() {
     return rendre({ ok: false, message: `Archive inexploitable : ${e.message}` }, 1);
   }
   const racine = archiveRoot(entrees.map((e) => e.nom));
-  if (!racine) {
-    return rendre({ ok: false, message: "L'archive ne contient pas de plugin Hypervibe." }, 1);
+  if (racine !== NOM) {
+    return rendre({ ok: false, message: racine ? "L'archive est celle d'une version d'avant la 3.5.0 (le plugin s'y appelle encore hypervibe) : rien n'a ete installe." : "L'archive ne contient pas de plugin Hypervibe Code." }, 1);
   }
-  const version = JSON.parse(entrees.find((e) => e.nom === `${racine}/.claude-plugin/plugin.json`).contenu.toString("utf8")).version;
-  // Une archive d'apres le changement de nom n'est jamais posee par cette copie (voir check).
-  const ici = versionEnPlace(dossierPlugin());
-  if (racine !== "hypervibe" || mustInstallByHand(ici, version)) {
-    return rendre({ ok: false, reason: "manual-install", version, ...aLaMain(ici, version) }, 1);
-  }
-
+  const manifeste = entrees.find((e) => e.nom === `${NOM}/.claude-plugin/plugin.json`);
+  const version = JSON.parse(manifeste.contenu.toString("utf8")).version;
   const empreinte = createHash("sha256").update(buf).digest("hex");
 
-  // Verification d'integrite. Le site publie l'empreinte de l'archive qu'il
-  // sert ; on refait le calcul sur ce qu'on a recu. Un ecart signifie que le
-  // telechargement n'est pas ce qui a ete publie (transfert corrompu, cache
-  // intermediaire, archive substituee) : on ne remplace pas une installation
-  // qui marche par un fichier dont on ne sait pas ce qu'il est.
-  //
-  // Portee exacte, pour ne pas se raconter d'histoires : la meme origine sert
-  // le fichier et son empreinte, donc ceci prouve l'integrite du transfert,
-  // pas l'authenticite si le site lui-meme est compromis. Le canal independant
-  // est la release GitHub, qui porte la meme empreinte.
-  //
-  // Une version publiee avant ce mecanisme n'a pas d'empreinte : on installe
-  // alors sans verifier, plutot que de bloquer une mise a jour legitime.
-  //
-  // La comparaison n'a de sens que si le manifeste decrit LA MEME version que
-  // l'archive recue. Sinon (cache pas encore rafraichi, ou release survenue
-  // entre les deux appels), les deux empreintes different legitimement : on
-  // installe sans verifier plutot que de refuser a tort. Refuser une mise a
-  // jour valide est la pire des deux erreurs.
-  let attendue = null;
-  try {
-    const r = await fetch(MANIFESTE_COURANT, { headers: { "User-Agent": "hypervibe-update" } });
-    if (r.ok) {
-      const j = await r.json();
-      if (
-        j &&
-        j.version === version &&
-        typeof j.sha256 === "string" &&
-        j.sha256.length === 64
-      ) {
-        attendue = j.sha256;
-      }
-    }
-  } catch {
-    // Manifeste injoignable : on continue sans verifier (le telechargement,
-    // lui, a reussi). Ne jamais faire dependre la mise a jour d'un second
-    // appel reseau facultatif.
+  // Une version publiee entre les deux lectures (ou un cache pas encore rafraichi) : l'annonce ne
+  // parle pas de l'archive recue, donc rien ne la verifie. Rien n'est garde ; cela passe en quelques minutes.
+  if (annonce.version !== version) {
+    return rendre({ ok: false, reason: "version-changee", announced: annonce.version, got: version, message: `Le site annonce la version ${annonce.version} et a servi la ${version} : une publication est en cours. Rien n'est installe ; reessayer dans quelques minutes.` }, 1);
   }
-  if (attendue && attendue !== empreinte) {
+  // L'empreinte : que le fichier recu est celui que le site annonce (un transfert abime, un cache).
+  if (!annonce.sha256) {
+    return rendre({ ok: false, reason: "sha256-absent", message: "Le site ne publie pas l'empreinte de cette version : rien ne prouve que le fichier recu est celui qui a ete publie. Rien n'est installe." }, 1);
+  }
+  if (annonce.sha256 !== empreinte) {
     return rendre(
       {
         ok: false,
         reason: "sha256-mismatch",
-        expected: attendue,
+        expected: annonce.sha256,
         got: empreinte,
         message:
           "L'archive telechargee ne correspond pas a l'empreinte publiee par le site. Rien n'a ete installe. Reessayer plus tard, et si l'ecart persiste, verifier l'empreinte sur la release GitHub avant d'installer quoi que ce soit.",
@@ -331,23 +622,54 @@ async function cmdDownload() {
       1,
     );
   }
+  // La signature : que le fichier est celui de l'auteur. L'empreinte venait du meme endroit que
+  // l'archive, elle ne prouve que le transfert ; la signature se verifie avec la cle de cette copie.
+  const signee = await verifierSignature(buf, annonce.signature);
+  if (!signee.ok) return rendre({ ok: false, reason: signee.reason, version, message: signee.message, ...(signee.detail ? { detail: signee.detail } : {}) }, 1);
 
-  const fichier = path.join(DOSSIER_TRAVAIL, `hypervibe-${version}.zip`);
+  const fichier = path.join(DOSSIER_TRAVAIL, `${NOM}-${version}.zip`);
   writeFileSync(fichier, buf);
+  // La signature a cote : `install` la verifie de nouveau, par lui-meme.
+  writeFileSync(`${fichier}.sig`, annonce.signature.replace(/\r\n/g, "\n"));
   rendre({
     ok: true,
     file: fichier,
+    signatureFile: `${fichier}.sig`,
     version,
     files: entrees.length,
     sizeBytes: buf.length,
     sha256: empreinte,
-    sha256Verified: attendue !== null,
+    sha256Verified: true,
+    signatureVerified: true,
   });
 }
 
-function cmdInstall() {
+/** Renomme un dossier, en laissant a Windows le temps de le lacher : un antivirus ou l'indexation y
+ *  tient souvent un fichier une fraction de seconde, et le renommage est alors refuse (EPERM). Vu sur
+ *  un poste charge le 25/12/2026, la mise a jour abandonnait du premier coup. Six secondes en tout. */
+function renommer(de, vers) {
+  const attentes = [50, 100, 200, 400, 800, 1500, 3000];
+  for (let i = 0; ; i += 1) {
+    try {
+      return renameSync(de, vers);
+    } catch (e) {
+      if (i >= attentes.length || !["EPERM", "EACCES", "EBUSY"].includes(e?.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attentes[i]);
+    }
+  }
+}
+
+async function cmdInstall() {
   const zip = arg("--zip");
   if (!zip || !existsSync(zip)) return rendre({ ok: false, message: "Archive absente : passer --zip <fichier>." }, 1);
+  // La signature se verifie encore ici, par ce script : une archive donnee a la main (ou changee
+  // depuis le telechargement) n'est posee que si l'auteur l'a signee.
+  const fichierSignature = arg("--sig") ?? `${zip}.sig`;
+  const octets = readFileSync(zip);
+  const signee = await verifierSignature(octets, existsSync(fichierSignature) ? readFileSync(fichierSignature, "utf8") : null);
+  if (!signee.ok) {
+    return rendre({ ok: false, reason: signee.reason, message: `${signee.message} L'installation en place n'a pas bouge.`, ...(signee.detail ? { detail: signee.detail } : {}) }, 1);
+  }
   const pluginDir = dossierPlugin();
   const install = modeInstallation(pluginDir);
   if (install.mode === "marketplace" && !args.includes("--force")) {
@@ -355,7 +677,8 @@ function cmdInstall() {
       {
         ok: false,
         raison: "gere_par_claude_code",
-        message: `Ce plugin est suivi par Claude Code : /plugin marketplace update ${install.marketplace}.`,
+        commands: commandesNatives(install.marketplace),
+        message: `Ce plugin vient d'une marketplace, c'est Claude Code qui le met a jour : ${commandesNatives(install.marketplace).join(", puis ")}.`,
       },
       1,
     );
@@ -366,15 +689,14 @@ function cmdInstall() {
 
   let entrees;
   try {
-    entrees = lireArchive(readFileSync(zip));
+    entrees = lireArchive(octets);
   } catch (e) {
     return rendre({ ok: false, message: `Archive inexploitable : ${e.message}` }, 1);
   }
-  // Une archive d'apres le changement de nom, donnee a la main par --zip : refusee avant tout
-  // deballage. Posee ici, elle laisserait un plugin qui porte un nom sur le disque et un autre
-  // dans l'application.
-  if (archiveRoot(entrees.map((e) => e.nom)) === "hypervibe-code") {
-    return rendre({ ok: false, reason: "manual-install", ...aLaMain(ancienne, "3.5.0 ou suivante") }, 1);
+  // Une archive d'avant le changement de nom (dossier `hypervibe/`) n'est jamais posee ici : elle
+  // laisserait un plugin qui porte un nom sur le disque et un autre dans l'application.
+  if (archiveRoot(entrees.map((e) => e.nom)) !== NOM) {
+    return rendre({ ok: false, message: "L'archive n'est pas celle de Hypervibe Code (3.5.0 ou suivante) : rien n'a ete remplace." }, 1);
   }
 
   // On deballe et on controle AVANT de toucher au plugin en place : tant que la
@@ -385,7 +707,7 @@ function cmdInstall() {
   let nouvelle;
   try {
     extraire(entrees, temporaire);
-    const racine = path.join(temporaire, "hypervibe");
+    const racine = path.join(temporaire, NOM);
     nouvelle = lireJson(path.join(racine, ".claude-plugin", "plugin.json")).version;
     // Les trois piliers du plugin. Pas de `commands/` : ici ce sont les skills qui
     // portent les commandes. Une archive valide mais amputee est ainsi refusee avant
@@ -400,14 +722,73 @@ function cmdInstall() {
     return rendre({ ok: false, message: `Nouvelle version incomplete, rien n'a ete remplace : ${e.message}` }, 1);
   }
 
+  // Une version plus ancienne que celle en place n'est posee que si on le demande : elle porte les
+  // defauts corriges depuis. Decide ici, l'installation en place n'a pas encore bouge.
+  const retour = ancienne !== "inconnue" && comparerVersions(nouvelle, ancienne) < 0;
+  if (retour && !args.includes("--allow-downgrade")) {
+    rmSync(temporaire, { recursive: true, force: true });
+    return rendre(
+      {
+        ok: false,
+        reason: "retour-en-arriere",
+        oldVersion: ancienne,
+        version: nouvelle,
+        message: `L'archive est la version ${nouvelle}, plus ancienne que celle en place (${ancienne}) : rien n'a ete remplace. Revenir en arriere reinstalle les defauts corriges depuis, garde-fous compris. Si c'est voulu, relancer avec --allow-downgrade.`,
+      },
+      1,
+    );
+  }
+
+  // Ce que la personne a change dans le dossier du plugin, d'apres l'archive signee de la version en
+  // place. Sans elle (ou si elle ne vaut rien), on ne sait pas : c'est dit, et rien n'est suppose.
+  const reference0 = ancienne === "inconnue" ? null : referenceGardee(ancienne);
+  const vu = reference0 ? await ecarts(pluginDir, ancienne, reference0) : null;
+  const touches = vu && !vu.refus ? { modified: vu.modifies, added: vu.ajoutes } : null;
+  if (args.includes("--unless-changed") && !touches) {
+    rmSync(temporaire, { recursive: true, force: true });
+    return rendre(
+      {
+        ok: false,
+        reason: "changes-unknown",
+        oldVersion: ancienne,
+        version: nouvelle,
+        message: `Rien sur ce poste ne dit si des fichiers du plugin ont ete changes depuis l'installation de la ${ancienne} (pas d'archive signee de cette version) : rien n'a ete installe tout seul. Une installation demandee garde une copie de ce qu'elle remplace, et les suivantes sauront comparer.`,
+      },
+      1,
+    );
+  }
+  if (args.includes("--unless-changed") && (touches.modified.length || touches.added.length)) {
+    rmSync(temporaire, { recursive: true, force: true });
+    return rendre(
+      {
+        ok: false,
+        reason: "files-changed",
+        oldVersion: ancienne,
+        version: nouvelle,
+        modified: cinquante(touches.modified),
+        added: cinquante(touches.added),
+        counts: { modified: touches.modified.length, added: touches.added.length },
+        message: `Des fichiers du plugin ont ete changes sur ce poste (${touches.modified.length} modifie(s), ${touches.added.length} ajoute(s)), et une mise a jour les remplacerait : rien n'a ete installe. A voir avec la personne ; une installation demandee en garde une copie.`,
+      },
+      1,
+    );
+  }
+
+  // Ce que la nouvelle version ne laissera pas est mis de côté avant que le dossier ne change.
+  let deCote = { fichiers: [], modifies: [], remplaces: [], dossier: null };
+  try {
+    deCote = mettreDeCote(pluginDir, path.join(temporaire, NOM), ancienne, touches?.modified ?? null);
+  } catch {
+    deCote = { fichiers: [], modifies: [], remplaces: [], dossier: null };
+  }
   const sauvegarde = `${pluginDir}-backup-${ancienne}`;
   rmSync(sauvegarde, { recursive: true, force: true });
   try {
-    if (existsSync(pluginDir)) renameSync(pluginDir, sauvegarde);
-    renameSync(path.join(temporaire, "hypervibe"), pluginDir);
+    if (existsSync(pluginDir)) renommer(pluginDir, sauvegarde);
+    renommer(path.join(temporaire, NOM), pluginDir);
   } catch (e) {
     // Permutation ratee : on remet l'ancienne en place plutot que de laisser un trou.
-    if (!existsSync(pluginDir) && existsSync(sauvegarde)) renameSync(sauvegarde, pluginDir);
+    if (!existsSync(pluginDir) && existsSync(sauvegarde)) renommer(sauvegarde, pluginDir);
     rmSync(temporaire, { recursive: true, force: true });
     return rendre({ ok: false, message: `Remplacement impossible, version precedente restauree : ${e.message}` }, 1);
   }
@@ -416,17 +797,17 @@ function cmdInstall() {
   const posee = lireJson(path.join(pluginDir, ".claude-plugin", "plugin.json")).version;
   if (posee !== nouvelle) {
     rmSync(pluginDir, { recursive: true, force: true });
-    renameSync(sauvegarde, pluginDir);
+    renommer(sauvegarde, pluginDir);
     return rendre({ ok: false, message: "Verification finale en echec, version precedente restauree." }, 1);
   }
 
   // Catalogue local : par NOM, jamais par index (il porte aussi les plugins d'equipe).
   let catalogue = false;
-  const fichierCatalogue = path.join(install.marketplaceDir, ".claude-plugin", "marketplace.json");
-  if (existsSync(fichierCatalogue)) {
+  const fichierCatalogue = install.marketplaceDir ? path.join(install.marketplaceDir, ".claude-plugin", "marketplace.json") : null;
+  if (fichierCatalogue && existsSync(fichierCatalogue)) {
     try {
       const j = lireJson(fichierCatalogue);
-      const entree = (j.plugins || []).find((p) => p.name === "hypervibe");
+      const entree = pluginEntry(j);
       if (entree) {
         entree.version = nouvelle;
         writeFileSync(fichierCatalogue, JSON.stringify(j, null, 2) + "\n");
@@ -437,11 +818,23 @@ function cmdInstall() {
     }
   }
 
+  // L'archive posee et sa signature restent dans ~/.hypervibe/updates : c'est la reference de
+  // `verify`, qui revérifie la signature a chaque fois. Un echec ici ne defait rien.
+  let reference = null;
+  try {
+    reference = garderReference(zip, fichierSignature, nouvelle);
+  } catch {
+    reference = null;
+  }
+
   // La sauvegarde n'est promise que dans un dossier de marketplace : le registre des plugins
   // televerses de Claude Desktop l'efface en quelques minutes (voir scripts/plugin-place.mjs).
-  const { place, backupKept, desktop } = placeDuPlugin(pluginDir, "hypervibe");
+  const { place, backupKept, desktop } = placeDuPlugin(pluginDir, NOM);
   rendre({
     ok: true,
+    signatureVerified: true,
+    ...(retour ? { downgrade: true, message: `Retour en arriere vers la ${nouvelle}, demande par --allow-downgrade : les defauts corriges depuis la ${nouvelle} sont de retour. Reinstaller la version publiee des que possible.` } : {}),
+    ...(reference ? { reference } : {}),
     oldVersion: ancienne,
     version: nouvelle,
     pluginDir,
@@ -450,14 +843,26 @@ function cmdInstall() {
     desktop,
     place,
     catalogueMisAJour: catalogue,
+    // Les fichiers de l'ancienne installation absents de la nouvelle : à dire à la personne, avec
+    // l'endroit où ils sont gardés (la skill les liste ; un script qu'une tâche lançait est à recopier).
+    ...(deCote.fichiers.length ? { foreignFiles: deCote.fichiers.slice(0, 50), foreignCount: deCote.fichiers.length, foreignKeptIn: deCote.dossier } : {}),
+    // Ceux que la personne avait changés, remplacés par ceux de la nouvelle version : la copie des
+    // siens est sous `modified/`. `changesKnown: false` : rien ne permettait de le savoir.
+    ...(deCote.modifies.length ? { changedFiles: cinquante(deCote.modifies), changedCount: deCote.modifies.length, changedKeptIn: path.join(deCote.dossier, "modified") } : {}),
+    changesKnown: touches !== null,
+    // Rien a quoi comparer : l'ancienne version de chaque fichier remplace est sous `replaced/`.
+    ...(deCote.remplaces.length ? { replacedCount: deCote.remplaces.length, replacedKeptIn: path.join(deCote.dossier, "replaced") } : {}),
   });
 }
 
 try {
   if (commande === "check") await cmdCheck();
   else if (commande === "download") await cmdDownload();
-  else if (commande === "install") cmdInstall();
-  else rendre({ ok: false, message: "Commande attendue : check | download | install" }, 1);
+  else if (commande === "install") await cmdInstall();
+  else if (commande === "verify") await cmdVerify();
+  else if (commande === "reference") await cmdReference();
+  else rendre({ ok: false, message: "Commande attendue : check | download | install | verify | reference" }, 1);
 } catch (e) {
-  rendre({ ok: false, message: e?.message || String(e) }, 1);
+  if (e instanceof DossierRefuse) rendre({ ok: false, reason: "plugin-dir-refuse", message: e.message }, 1);
+  else rendre({ ok: false, message: e?.message || String(e) }, 1);
 }

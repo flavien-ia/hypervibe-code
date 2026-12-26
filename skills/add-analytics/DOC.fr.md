@@ -10,7 +10,7 @@ Active **Google Analytics** sur votre site, avec une **bannière cookies RGPD-co
 
 ## Comment ça se passe
 
-1. **Vérification** : si GA4 est déjà en place, Hypervibe vous propose un menu (changer de propriété GA, réinstaller la bannière cookies, configurer un rapport email, etc.).
+1. **Vérification** : si GA4 est déjà en place, Hypervibe Code vous propose un menu (changer de propriété GA, réinstaller la bannière cookies, configurer un rapport email, etc.).
 
 2. **Conseil sur le domaine** : si vous êtes encore sur une URL Vercel, Hypervibe vous recommande de connecter votre vrai domaine d'abord (`/add-domain`). Possible quand même de continuer avec l'URL Vercel, vous mettrez à jour le flux web côté GA4 plus tard.
 

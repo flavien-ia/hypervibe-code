@@ -6,7 +6,7 @@
 // Outputs a single line on stdout:
 //   OK         → already installed + configured (no-op)
 //   INSTALLED  → fresh setup completed (binary + hook + config + git config)
-//   ERROR: <reason> → something went wrong (non-fatal - /start continues)
+//   ERROR: <reason> → something went wrong (non-fatal - /start-hypervibe-code continues)
 //
 // Cross-platform: Windows, macOS, Linux. Node stdlib only (no extra deps).
 // Respects the "no setx PATH" rule on Windows (uses [Environment]::SetEnvironmentVariable).
@@ -20,9 +20,10 @@ import {
   readFileSync,
   unlinkSync,
   createWriteStream,
+  readdirSync,
 } from "node:fs";
 import { homedir, tmpdir, platform, arch as osArch } from "node:os";
-import { join } from "node:path";
+import { join, relative, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import https from "node:https";
 import { chainBlock, ensureHooksChain } from "./ensure-hooks-chain.mjs";
@@ -41,11 +42,19 @@ const CONFIG_PATH = join(HOME, ".gitleaks.toml");
 const HOOK_MARKER = "# hypervibe-managed gitleaks pre-commit";
 const CONFIG_MARKER = "# hypervibe-managed gitleaks config";
 
+// On Windows, in the user's home, never under %LOCALAPPDATA% (until 3.5.0). The Claude app for
+// Windows is a packaged app (MSIX): what a program it starts writes under AppData lands in the
+// app's private copy (AppData\Local\Packages\<app>\LocalCache\Local\...), which the person's own
+// terminal never sees. The hook then found no binary for the person's own commits and let them
+// through without a word (3.5.0 beta, 30/11/2026). The home folder itself is not redirected.
+const LOCAL_APPDATA = process.env.LOCALAPPDATA || join(HOME, "AppData", "Local");
 const INSTALL_DIR = IS_WIN
-  ? join(process.env.LOCALAPPDATA || join(HOME, "AppData", "Local"), "gitleaks")
+  ? join(HOME, ".hypervibe", "bin")
   : join(HOME, ".local", "bin");
 const BIN_NAME = IS_WIN ? "gitleaks.exe" : "gitleaks";
 const BIN_PATH_DEFAULT = join(INSTALL_DIR, BIN_NAME);
+// Where the versions before 3.5.0 installed it on Windows: still used when it is really there.
+const BIN_PATH_LEGACY = IS_WIN ? join(LOCAL_APPDATA, "gitleaks", BIN_NAME) : null;
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
@@ -65,14 +74,49 @@ function run(cmd) {
   }
 }
 
-function findGitleaks() {
-  // 1. In PATH (which/where)
+/** Whether a file under %LOCALAPPDATA% exists only in a packaged app's private copy of that
+ *  folder (AppData\Local\Packages\<app>\LocalCache\Local\<same path>): seen from here, it exists;
+ *  seen from the person's terminal, it does not. Always false outside Windows. */
+export function privateCopyOnly(p, { win = IS_WIN, localAppData = LOCAL_APPDATA } = {}) {
+  if (!win || !p) return false;
+  const rel = relative(localAppData, p);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return false;
+  let apps = [];
+  try {
+    apps = readdirSync(join(localAppData, "Packages"));
+  } catch {
+    return false;
+  }
+  return apps.some((app) => existsSync(join(localAppData, "Packages", app, "LocalCache", "Local", rel)));
+}
+
+/** The binary the current hook names, when the hook is ours: its `GITLEAKS="..."` line, brought
+ *  back to a Windows path (the hook writes /c/Users/..., Git Bash style). */
+export function hookBinary(hookText, win = IS_WIN) {
+  if (!hookText || !hookText.includes(HOOK_MARKER)) return null;
+  const m = hookText.match(/^GITLEAKS="([^"]+)"/m);
+  if (!m) return null;
+  return win ? m[1].replace(/^\/([a-zA-Z])\//, (_, d) => `${d.toUpperCase()}:/`) : m[1];
+}
+
+/** A binary that is really there for the person and answers its version. */
+function usable(bin) {
+  return Boolean(bin) && existsSync(bin) && !privateCopyOnly(bin) && Boolean(getGitleaksVersion(bin));
+}
+
+function findGitleaks(currentHook) {
+  // 1. The binary the hook already uses: kept while it works, so that a re-run never moves a
+  //    working hook (nor undoes one the person pointed elsewhere by hand).
+  // 2. In PATH (which/where), every answer, in order.
+  // 3. This install's location, then the one of the versions before 3.5.0.
   const lookup = IS_WIN ? "where gitleaks" : "command -v gitleaks";
-  const v = run(lookup);
-  if (v) return v.split(/\r?\n/)[0].trim();
-  // 2. Default install location
-  if (existsSync(BIN_PATH_DEFAULT)) return BIN_PATH_DEFAULT;
-  return null;
+  const candidates = [
+    hookBinary(currentHook),
+    ...(run(lookup) ?? "").split(/\r?\n/).map((l) => l.trim()),
+    BIN_PATH_DEFAULT,
+    BIN_PATH_LEGACY,
+  ];
+  return candidates.find(usable) ?? null;
 }
 
 function getGitleaksVersion(bin) {
@@ -93,7 +137,7 @@ function gitleaksScanCmd(version) {
   return "git --staged";
 }
 
-async function httpsRequest(url, depth = 0) {
+async function httpsRequest(url, depth = 0, accept = null) {
   if (depth > 5) throw new Error("Too many redirects");
   return new Promise((resolve, reject) => {
     https
@@ -102,7 +146,7 @@ async function httpsRequest(url, depth = 0) {
         {
           headers: {
             "User-Agent": "hypervibe-setup-gitleaks",
-            Accept: "application/json,application/octet-stream,*/*",
+            Accept: accept ?? "application/json,application/octet-stream,*/*",
           },
         },
         (res) => {
@@ -112,7 +156,7 @@ async function httpsRequest(url, depth = 0) {
             res.headers.location
           ) {
             res.resume();
-            httpsRequest(res.headers.location, depth + 1).then(resolve, reject);
+            httpsRequest(res.headers.location, depth + 1, accept).then(resolve, reject);
             return;
           }
           resolve(res);
@@ -122,8 +166,26 @@ async function httpsRequest(url, depth = 0) {
   });
 }
 
+// GitHub answers a 5xx or a 429 now and then, or drops the connection, on a request that passes a
+// moment later (bench of 08/11/2026: a 504 on the release archive, and /start-hypervibe-code ended without the
+// guard). Such a failure is asked again three times (2, 5 then 10 s) before it is said.
+async function getPatiently(url, accept = null) {
+  for (const wait of [2, 5, 10, 0]) {
+    let res = null;
+    try {
+      res = await httpsRequest(url, 0, accept);
+    } catch (e) {
+      if (!wait) throw e;
+    }
+    if (res && !(res.statusCode >= 500 || res.statusCode === 429)) return res;
+    if (!wait) return res;
+    res?.resume();
+    await new Promise((done) => setTimeout(done, wait * 1000));
+  }
+}
+
 async function fetchJson(url) {
-  const res = await httpsRequest(url);
+  const res = await getPatiently(url, null);
   if (res.statusCode !== 200) {
     throw new Error(`HTTP ${res.statusCode} on ${url}`);
   }
@@ -133,8 +195,8 @@ async function fetchJson(url) {
   return JSON.parse(data);
 }
 
-async function fetchText(url) {
-  const res = await httpsRequest(url);
+async function fetchText(url, accept = null) {
+  const res = await getPatiently(url, accept);
   if (res.statusCode !== 200) {
     throw new Error(`HTTP ${res.statusCode} on ${url}`);
   }
@@ -144,8 +206,8 @@ async function fetchText(url) {
   return data;
 }
 
-async function downloadFile(url, dest) {
-  const res = await httpsRequest(url);
+async function downloadFile(url, dest, accept = null) {
+  const res = await getPatiently(url, accept);
   if (res.statusCode !== 200) {
     throw new Error(`HTTP ${res.statusCode} downloading ${url}`);
   }
@@ -188,11 +250,23 @@ async function installGitleaks() {
     );
   }
 
+  // A piece of the release is read by its public link, and by the API when that link fails (bench
+  // of 08/11/2026: github.com's release pages answered 504 for minutes while the API answered).
+  // Same file either way: the checksum below proves it.
+  const fromAsset = async (a, read) => {
+    try {
+      return await read(a.browser_download_url, null);
+    } catch (e) {
+      if (!a.url) throw e;
+      return read(a.url, "application/octet-stream");
+    }
+  };
+
   mkdirSync(INSTALL_DIR, { recursive: true });
   const tmpFile = join(tmpdir(), asset.name);
-  await downloadFile(asset.browser_download_url, tmpFile);
+  await fromAsset(asset, (u, accept) => downloadFile(u, tmpFile, accept));
 
-  const attendu = (await fetchText(sums.browser_download_url))
+  const attendu = (await fromAsset(sums, (u, accept) => fetchText(u, accept)))
     .split(/\r?\n/)
     .map((l) => l.trim().split(/\s+/))
     .find((parts) => parts.length >= 2 && parts[parts.length - 1] === asset.name)?.[0];
@@ -209,14 +283,7 @@ async function installGitleaks() {
   }
 
   if (IS_WIN) {
-    // PowerShell zip extract - overwrites silently
-    const cmd =
-      `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ` +
-      `"Expand-Archive -LiteralPath '${tmpFile}' -DestinationPath '${INSTALL_DIR}' -Force"`;
-    const r = spawnSync(cmd, { shell: true, encoding: "utf8" });
-    if (r.status !== 0) {
-      throw new Error(`PowerShell extract failed: ${r.stderr || r.stdout}`);
-    }
+    expandZip(tmpFile, INSTALL_DIR);
   } else {
     const r = spawnSync(
       "tar",
@@ -301,15 +368,14 @@ function toPosixPath(p) {
   );
 }
 
-function writeHook(gitleaksPath, version) {
-  if (!existsSync(HOOK_DIR)) mkdirSync(HOOK_DIR, { recursive: true });
-
+/** The hook's text for this binary and this version. */
+export function hookContent(gitleaksPath, version) {
   const binPosix = toPosixPath(gitleaksPath);
   const scanCmd = gitleaksScanCmd(version);
 
-  const hook = `#!/usr/bin/env sh
+  return `#!/usr/bin/env sh
 ${HOOK_MARKER}
-# Auto-installed by Hypervibe /start. Scans staged changes for secrets.
+# Auto-installed by Hypervibe /start-hypervibe-code. Scans staged changes for secrets.
 # Bypass exceptionally with: git commit --no-verify
 # Allowlist false positives in ~/.gitleaks.toml
 # Uninstall: git config --global --unset core.hooksPath && rm "$0"
@@ -320,9 +386,14 @@ if [ ! -x "$GITLEAKS" ]; then
   ALT=$(command -v gitleaks 2>/dev/null)
   [ -n "$ALT" ] && GITLEAKS="$ALT"
 fi
+# No scanner, no commit (until 3.5.0 the commit went through, with a line nobody saw): a guard
+# that vanishes in silence is worse than none, since the person believes they are protected.
 if [ -z "$GITLEAKS" ] || [ ! -x "$GITLEAKS" ]; then
-  echo "[gitleaks] binary not found at $GITLEAKS - skipping scan." 1>&2
-  exit 0
+  echo "" 1>&2
+  echo "[gitleaks] Commit BLOCKED - gitleaks was not found at ${binPosix}: the secret scan cannot run." 1>&2
+  echo "[gitleaks] Run /start-hypervibe-code again (Hypervibe) to reinstall it." 1>&2
+  echo "[gitleaks] For this commit only, knowingly: git commit --no-verify" 1>&2
+  exit 1
 fi
 
 # The config flag is written inline, never through a variable: an unquoted
@@ -345,8 +416,17 @@ if [ $RC -ne 0 ]; then
 fi
 exit 0
 `;
+}
+
+/** Writes the hook only when its text changes, and says whether it did: a re-run that rewrote
+ *  the hook used to answer OK all the same (3.5.0 beta, 30/11/2026). */
+function writeHook(gitleaksPath, version, currentHook) {
+  const hook = hookContent(gitleaksPath, version);
+  if (hook === currentHook) return false;
+  if (!existsSync(HOOK_DIR)) mkdirSync(HOOK_DIR, { recursive: true });
   writeFileSync(HOOK_PATH, hook);
   if (!IS_WIN) chmodSync(HOOK_PATH, 0o755);
+  return true;
 }
 
 function writeConfigIfMissing() {
@@ -393,6 +473,18 @@ regexes = [
   return "CREATED";
 }
 
+/** Unpacks a zip on Windows, over what is there. A quote in a path (an account named O'Brien) is
+ *  doubled, as PowerShell reads it in a quoted text; no shell in between. */
+export function expandZip(zip, dir) {
+  const quoted = (p) => `'${String(p).replace(/'/g, "''")}'`;
+  const r = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${quoted(zip)} -DestinationPath ${quoted(dir)} -Force`],
+    { encoding: "utf8", windowsHide: true },
+  );
+  if (r.status !== 0) throw new Error(`PowerShell extract failed: ${r.stderr || r.stdout}`);
+}
+
 function ensureHooksPath() {
   const current = run("git config --global --get core.hooksPath");
   // Git for Windows has a quirk: if core.hooksPath uses MSYS/Cygwin-style
@@ -413,6 +505,11 @@ function ensureHooksPath() {
   }
   if (current === target) return { state: "ALREADY" };
   run(`git config --global core.hooksPath "${target}"`);
+  // Read back: git may refuse to write (its settings locked or read-only), and a protection that
+  // is not on must never be said to be.
+  if (run("git config --global --get core.hooksPath") !== target) {
+    throw new Error("git did not keep core.hooksPath: the scan before each commit is NOT on (git's global settings may be locked or read-only)");
+  }
   return { state: "SET" };
 }
 
@@ -421,8 +518,15 @@ function ensureHooksPath() {
 async function main() {
   let installedBin = false;
 
+  // 0) The hook as it stands (its binary is the first one tried, and its text tells whether
+  //    anything changes).
+  let currentHook = null;
+  try {
+    currentHook = readFileSync(HOOK_PATH, "utf8");
+  } catch {}
+
   // 1) Discover / install gitleaks
-  let bin = findGitleaks();
+  let bin = findGitleaks(currentHook);
   if (!bin) {
     try {
       bin = await installGitleaks();
@@ -449,21 +553,17 @@ async function main() {
   }
 
   // 4) Hook
-  let hookExisted = existsSync(HOOK_PATH);
-  let hookIsOurs = false;
-  if (hookExisted) {
-    try {
-      hookIsOurs = readFileSync(HOOK_PATH, "utf8").includes(HOOK_MARKER);
-    } catch {}
-  }
+  const hookExisted = existsSync(HOOK_PATH);
+  const hookIsOurs = Boolean(currentHook?.includes(HOOK_MARKER));
   if (hookExisted && !hookIsOurs) {
     return bail(
       `~/.git-hooks/pre-commit already exists and is not Hypervibe-managed. Manual merge required.`,
     );
   }
-  // Always rewrite the hook (idempotent - same content if re-run)
+  // Written only when its text changes, and then said (INSTALLED, never OK).
+  let hookWritten;
   try {
-    writeHook(bin, version);
+    hookWritten = writeHook(bin, version, currentHook);
   } catch (e) {
     return bail(`hook write failed: ${e.message}`);
   }
@@ -491,7 +591,7 @@ async function main() {
 
   // 6b) The pre-push chain hook: hands over to each repository's own
   //     .hooks/pre-push (the recette installed by /add-test). Written here so
-  //     that every /start equips the machine for it, alongside the scan.
+  //     that every /start-hypervibe-code equips the machine for it, alongside the scan.
   //     A foreign pre-push is left alone: it must not fail the gitleaks setup.
   let chainState = "OK";
   try {
@@ -507,6 +607,7 @@ async function main() {
     installedBin ||
     !hookExisted ||
     !hookIsOurs ||
+    hookWritten ||
     cfgState === "CREATED" ||
     hp.state === "SET" ||
     pathState === "ADDED" ||
@@ -514,4 +615,25 @@ async function main() {
   console.log(changed ? "INSTALLED" : "OK");
 }
 
-main().catch((e) => bail(e.message || String(e)));
+// ─── Launched as a script, or imported ────────────────────────────────────────
+// Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
+// they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
+// temporary folder, a ~/.claude kept by a configuration repository): the script then did
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
+// Both are read to their real path. The same block in every script, held by
+// tests/test-entry-point.mjs.
+import { realpathSync as realPathOf } from "node:fs";
+import { fileURLToPath as pathOfUrl } from "node:url";
+function launchedDirectly() {
+  try {
+    if (!process.argv[1]) return false;
+    const self = realPathOf(pathOfUrl(import.meta.url));
+    const launched = realPathOf(process.argv[1]);
+    return process.platform === "win32" ? self.toLowerCase() === launched.toLowerCase() : self === launched;
+  } catch {
+    return false;
+  }
+}
+
+// Run as a script only: a recette imports the helpers above without installing anything.
+if (launchedDirectly()) main().catch((e) => bail(e.message || String(e)));

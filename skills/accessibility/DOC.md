@@ -1,6 +1,6 @@
 # /accessibility
 
-Audits your app's accessibility and fixes the problems you approve. Hypervibe reads your code, measures your pages online and explains each problem in plain words: what it is, and who it shuts out (the people who see, hear, move or read differently).
+Audits your app's accessibility and fixes the problems you approve. Hypervibe Code reads your code, measures your pages online and explains each problem in plain words: what it is, and who it shuts out (the people who see, hear, move or read differently).
 
 ## When to use it
 
@@ -8,7 +8,7 @@ Audits your app's accessibility and fixes the problems you approve. Hypervibe re
 - Your business sells to consumers in the EU: since 28 June 2025, the **European Accessibility Act** makes accessibility a legal requirement for many digital services (micro-businesses providing services are exempt)
 - After `/seo`: search engines read the same structure a screen reader does, accessibility and visibility go together
 
-## How it goes
+## How it works
 
 1. **Reading the code**: Hypervibe goes through every page, including those behind a login that no outside measure reaches. It spots what shuts someone out: an image with no text alternative, a button that is only an icon with no name, a form field with no label, a clickable element the keyboard cannot reach, a focus outline removed, zoom blocked on mobile, headings that skip a level.
 

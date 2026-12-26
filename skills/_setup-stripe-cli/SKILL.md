@@ -3,7 +3,7 @@ name: _setup-stripe-cli
 description: Internal helper to install and authenticate the Stripe CLI on the user's machine. Triggered automatically by /add-stripe (and any other skill that needs Stripe CLI access) when `stripe --version` fails or when the user is not logged in. Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Setup Stripe CLI - Internal helper
@@ -94,9 +94,27 @@ Expected output: `stripe version X.Y.Z`. If not, the install failed - investigat
 ## Step 4 - Authenticate
 
 Tell the user:
-> I will now connect you to your Stripe account. A window will open in your browser - log in (or create an account if you do not have one yet) and then approve the authorization. If you do not have a Stripe account yet, go to https://dashboard.stripe.com/register.
+> I will now connect you to your Stripe account. A Stripe page will open in your browser with a short code: check that it shows the same code as the one I give you, log in (or create an account if you do not have one yet), check the account's name at the top of the page, then approve. If you do not have a Stripe account yet, go to https://dashboard.stripe.com/register.
 
-Run:
+**First, which login this Stripe CLI has.** Its login changed (CLI 1.50, seen on 16/11/2026): from this shell, whose input is not a terminal, `stripe login` no longer opens a browser and waits; it prints a code and exits at once, and the login is finished by a SECOND command that waits while the person approves. Read it in the CLI's own help, never from its version number:
+
+```bash
+stripe login --help 2>&1 | grep -q -- "--non-interactive" && echo "two-step" || echo "classic"
+```
+
+### `two-step` (a recent CLI)
+
+1. Start the login (add `--project-name <NAME>` in named profile mode):
+   ```bash
+   stripe login --non-interactive
+   ```
+   It prints one JSON object and exits: `browser_url` (the page to open), `verification_code` (the code the page shows) and `next_step` (the command that finishes the login). An older two-step CLI prints the code and names `stripe login --complete-device` instead: that command is its `next_step`.
+2. **Right away, before telling the user anything**, run `next_step` exactly as printed (with `--project-name <NAME>` added when the first command had it and `next_step` does not), with `run_in_background: true`: it waits while the person approves. The code lives a few minutes only; started after the person has looked for the right account, it had expired (16/11/2026).
+3. Open the page for the user (`node "${CLAUDE_SKILL_DIR}/../../scripts/open-url.mjs" "<browser_url>"`) and give them `<browser_url>` and `<verification_code>` in the chat, in their language: *"Stripe's page is open: check that it shows the code **<verification_code>**, check the account's name at the top, then approve. Tell me when it is done."*
+4. Wait for the user to say it is done, and for the background command to end. It ended well → Step 5. It failed or the code expired → say so plainly, and start again at 1 (a new code): never reuse an old one.
+
+### `classic` (an older CLI)
+
 ```bash
 stripe login
 ```
@@ -106,17 +124,23 @@ In named profile mode:
 stripe login --project-name <NAME>
 ```
 
-This opens a browser for OAuth. Wait for the user to confirm. With several Stripe accounts, the account paired is the one selected in the dashboard at the moment the authorization is approved: tell the user to check the account's name at the top of that page before approving.
+This opens a browser for OAuth and waits. Wait for the user to confirm.
+
+In both cases, with several Stripe accounts, the account paired is the one selected in the dashboard at the moment the authorization is approved: tell the user to check the account's name at the top of that page before approving.
 
 **Never run a bare `stripe login` when a `default` profile is already paired with an account the user still works with**: it would replace that pairing, and every other project's `stripe` commands would silently move to the new account. Pair a named profile instead.
 
-## Step 5 - Verify authentication
+## Step 5 - Verify authentication, and the account
 
 ```bash
 stripe config --list 2>/dev/null | grep -E '^\[|^[[:space:]]*(display_name|account_id)[[:space:]]*='
 ```
 
 Should show the profile (`[default]`, or `[<NAME>]` in named profile mode) with the name of the account just paired. If not, the auth failed - re-run the login of Step 4. Keep the filter: unfiltered, `stripe config --list` prints the CLI's test key in clear, into the conversation.
+
+**Then read back WHICH account was authorized, and have the user confirm it before going on.** On a login with several accounts, the authorization page names them unclearly ("New business") and the wrong one is easily approved (seen on 16/11/2026: "Sage Formations" instead of "SAGE Boutique", found only by reading the configuration by hand). Ask ONE question, in the user's language: *"The CLI is now connected to the Stripe account **<display_name>** (`<account_id>`). Is that the account this project must be paid on?"*
+- Yes → Step 6.
+- No → the pairing is wrong: say so, and pair again with Step 4, asking the user to pick the other account at the top of the page (`--new-session` on the first command when the CLI's help lists it, to choose afresh). Never return to the calling skill on an account the user has not confirmed.
 
 ## Step 6 - Done
 

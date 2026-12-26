@@ -1,0 +1,58 @@
+name: Preview
+
+# On push to any branch EXCEPT the default one ({{DEFAULT_BRANCH}}, read at the forge when this
+# automation was written): deploy a PREVIEW of the site, backed by that branch's OWN
+# database where the organisation's database module makes copies (its script makes it). Each collaborator works on
+# `collab/<user>` and gets a full sandbox: preview reads and writes never touch production.
+#
+# The branch's database address reaches the deployment in ITS environment only (the database
+# module's script runs it, then names it with --pass-env): never on a command line, never in the
+# log, never in an output of a step. The host's script
+# (.github/scripts/host-ci.mjs, shipped by the organisation's host module) passes it to the build
+# and to the running preview.
+#
+# Required repository secrets (posted by the administrator's harness):
+#   HOST_TOKEN · HOST_SPACE · HOST_SITE   (as in deploy.yml: a key limited to this site)
+#   and the database module's own, where it makes a branch its copy (a key limited to this project)
+
+on:
+  push:
+    branches-ignore: [{{DEFAULT_BRANCH}}]
+
+# The run's own key only reads the repository: the preview goes through the site's key, and the
+# branch's database through the database's.
+permissions:
+  contents: read
+
+# One in-flight preview per branch; a newer push cancels the older run.
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    # A run that hangs stops here, not after six hours of the month's shared minutes.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The run's key is not left in the copy: nothing here pushes, and the host's tool runs in it.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          # No automatic cache: with a package manager declared in package.json, setup-node looks
+          # for it before anything installed it, and the run stops here (trial of 30/09/2026).
+          package-manager-cache: false
+
+      - name: Deploiement preview
+        env:
+          HOST_TOKEN: ${{ secrets.HOST_TOKEN }}
+          HOST_SPACE: ${{ secrets.HOST_SPACE }}
+          HOST_SITE: ${{ secrets.HOST_SITE }}
+          {{COPY_SECRETS}}
+        run: |
+          echo "Preview de la branche $GITHUB_REF_NAME (commit $GITHUB_SHA)"
+          {{PREVIEW_DEPLOY}}

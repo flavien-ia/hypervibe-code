@@ -1,21 +1,11 @@
 ---
 name: add-storage
-description: Add Cloudflare R2 file/image storage to an existing T3 project. Asks upfront what will be stored to infer public/private + propose UI build at the end.
+description: Add file and image storage to an existing T3 project, in an S3-compatible bucket kept in the European Union by default. Asks upfront what will be stored to infer public/private, sets what browser uploads need, and proposes to build the user-facing layer at the end.
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
-
-## ⚠️ Before any call to `wrangler` (to be done BEFORE any other wrangler command in this skill)
-
-```bash
-eval "$(node "${CLAUDE_SKILL_DIR}/../../scripts/wrangler-env-init.mjs")"
-```
-
-This line loads `CLOUDFLARE_API_TOKEN` from User scope (Windows registry / shell rc on Mac/Linux) if it is not in `process.env`, and adds the pnpm bin to the PATH (for bash sessions where `pnpm setup` has not propagated yet). Without it, `wrangler` fails with "command not found" on Mac (Spotlight), or may use a different Cloudflare account than the one the user expects.
-
-
-# Add Storage - Cloudflare R2 Configuration
+# Add Storage - file storage for the project
 
 ## Communication
 - Detect the user's language from the conversation (the user's own messages, anywhere in the session - not just this invocation: a bare slash command like `/bootstrap` carries no language signal by itself). If nothing in the conversation gives a signal, fall back to the OS locale (`node -e "console.log(Intl.DateTimeFormat().resolvedOptions().locale)"`) before defaulting to English. ALWAYS reply in that language for every user-facing message: questions, progress, confirmations, summaries, errors - including any example text quoted in this skill, which is illustrative and must be translated, never sent verbatim.
@@ -23,80 +13,75 @@ This line loads `CLOUDFLARE_API_TOKEN` from User scope (Windows registry / shell
 - When generating user-facing content for the scaffolded project (UI labels, emails, copy), write it in the user's language too.
 - Show progress as a short natural-language checklist (in-progress and done states).
 
-Adds Cloudflare R2 bucket and S3-compatible upload utility, then proposes to build the user-facing layer (upload field, gallery, download link, etc.) adapted to what the user wants to store.
+Adds a storage bucket and an S3-compatible upload utility to the project, then proposes to build the user-facing layer (upload field, gallery, download link, etc.) adapted to what the user wants to store.
+
+**Every operation on the storage goes through the storage facade** (`$STORAGE` below). It knows which provider keeps the project's files (today's default, unless the project or the machine chose another), and it carries each bucket's **residency**, where its files live. Never type a provider's own command-line tool in this skill. What belongs to the provider alone (enabling the service, creating the access keys, connecting a domain) is in its setup notes, whose path `status` returns as `setup`: when an answer names a `procedure` or a `productionProcedure`, read that section of the notes and guide the user through it in plain words.
+
+**Another provider, only when the user says so.** Never offer one on your own: the default provider is the only one proposed. If the user says of their own accord that they keep their files elsewhere, `node "$STORAGE" providers` lists the storage modules this machine can use, with their presets. Read the `#choose` section of that module's setup notes (its `setup` in that answer), follow it with the user, then run `status` again. A service that list does not name can be added as a module of the person's own: `/add-module`.
+
+```bash
+STORAGE="${CLAUDE_SKILL_DIR}/../../scripts/storage/storage.mjs"
+LAUNCH="${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs"
+```
+
+Every facade command prints one JSON object. Exit codes: `0` done; `2` or `3` the vault is closed (follow `_ensure-vault`, then run the same command again); `6` the provider cannot do this through the harness (the JSON carries the `procedure` to follow by hand); `7` something is not set up yet (same); `1` anything else (relay the `error`, translated).
 
 ---
 
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Preflight - vault open
 
-This skill reads the Cloudflare (R2) token from the vault → first, make sure it is unlocked (follow **`_ensure-vault`**): `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" status` → if `locked`/`expired`, run `launch.mjs unlock`; if the vault does not exist, delegate to `_add-keyring`.
+The storage is managed with the account key kept in the vault. First make sure the vault is unlocked: follow **`_ensure-vault`**.
 
 ---
 
-## Step 0 - Preflight: R2 already configured?
+## Step 0 - Preflight: storage already configured?
 
-**First of all**, invoke `_check-deps storage` to detect whether R2 is already in place:
+**First of all**, invoke `_check-deps storage` to detect whether storage is already in place:
 
 ```bash
 result=$(node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" storage)
 storage_ok=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).storage.ok)")
 storage_bucket=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).storage.bucket || '(not set)')")
-storage_jurisdiction=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).storage.jurisdiction || 'unknown')")
-storage_warning=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).storage.jurisdictionWarning || '')")
+storage_residency=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).storage.residency || 'unknown')")
+storage_warning=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).storage.residencyWarning || '')")
 ```
 
 ### If `storage_ok = true` → reconfiguration mode
 
-R2 is already in place (bucket: `$storage_bucket`, jurisdiction: `$storage_jurisdiction`). Do NOT recreate the S3 client, nor rewrite the upload utility.
+Storage is already in place (bucket: `$storage_bucket`, residency: `$storage_residency`). Do NOT recreate the S3 client, nor rewrite the upload utility.
 
-**If `$storage_jurisdiction != "eu"`** (default or unknown jurisdiction) → first show a warning BEFORE the menu:
-
-> ⚠️ **R2 jurisdiction warning**: your bucket `$storage_bucket` is in the default jurisdiction (Cloudflare global), not the strict EU jurisdiction. In practice, the files may be stored in any Cloudflare datacenter (USA included), which is not optimal from a GDPR standpoint. A migration to the EU jurisdiction is recommended (option 5 of the menu below).
+**If `$storage_warning` is not empty**, show it first, before the menu, in plain words: the files of this bucket may be stored outside the European Union (or where they live is not recorded), which is not optimal from a GDPR standpoint, and a move to the EU residency is recommended (option 5 below).
 
 Then show the menu:
 
-> ## 📦 R2 storage (Cloudflare) is already in place on your project (bucket: **$storage_bucket**)
+> ## 📦 File storage is already in place on your project (bucket: **$storage_bucket**)
 >
 > What do you want to do?
 >
-> 1. **Switch bucket** (e.g. go from a private bucket to a public bucket with a public URL) - I create the new bucket and switch `R2_BUCKET_NAME`
-> 2. **Regenerate the R2 access keys** (security rotation, or if you fear a leak)
-> 3. **Change the public URL** (`R2_PUBLIC_URL`) after connecting a custom domain to the bucket
-> 4. **Start over from scratch** (only useful if the R2 config is broken - first remove the `R2_*` keys from the local `.env`)
-> 5. **Migrate to the EU jurisdiction** (recommended if not done yet - copies the content to a strict EU bucket + switches the env vars, ~5-30 min depending on the size)
+> 1. **Switch bucket** (e.g. go from a private bucket to a public bucket with a public address)
+> 2. **Regenerate the access keys** (security rotation, or if you fear a leak)
+> 3. **Use your own domain for the files** (after connecting it to the bucket)
+> 4. **Start over from scratch** (only useful if the storage configuration is broken)
+> 5. **Move the files to the European Union** (recommended if not done yet)
 > 6. **Something else** - tell me what you want
 
-Wait for the answer.
-
-**Depending on the answer**:
+Wait for the answer, then:
 
 | Choice | Action |
 |---|---|
-| 1 (switch bucket) | Ask for the new bucket name + public/private. Create it via `wrangler r2 bucket create <nom> -J eu` (strict EU jurisdiction, GDPR - NEVER omit `-J eu`). Push `R2_BUCKET_NAME=<nouveau>` via `_push-env-vars`, then the `csp.mjs storage` command (Step 6). Remind that the files in the old bucket are not migrated automatically. |
-| 2 (key rotation) | Guide to the Cloudflare dashboard → R2 → Manage R2 API tokens → Revoke the old one + Create new token with the same permissions on the bucket. Collect the two new keys through the masked window of Step 8 (`_collect-secret`, entry « Cloudflare R2 - bucket token »), never in the conversation. |
-| 3 (update public URL) | Ask for the new public URL (e.g. `https://assets.mydomain.com`). Push `R2_PUBLIC_URL=<url>` via `_push-env-vars`, then the `csp.mjs storage` command (Step 6). Remind that on the Cloudflare side, a custom domain must have been connected to the bucket via the R2 dashboard. |
-| 4 (start over) | Abort: ask the user to manually clean up their R2 env vars, then re-run. |
-| 5 (migrate to EU) | Start the migration - see **"Option 5 in detail"** just below. In short: create the EU twin **under the same name**, copy the objects ONCE, switch the env vars, then delete the old bucket. |
+| 1 (switch bucket) | Ask for the new bucket name and public/private. Create it like Step 4 (`create`, then `public` or `cors`), in the default residency. Push the variables `env` gives for it, then the `csp` command (Step 6). Remind that the files of the old bucket are not moved automatically. |
+| 2 (key rotation) | `node "$STORAGE" credentials "$storage_bucket" --residency $storage_residency --project-dir "<PROJECT_ROOT>" --rotate`, then read the answer as in Step 8. **Exit `0`**: a new key was made beside the old one, which keeps working (`previousKeys` says how many), so the site online is never cut: push the new values to the hosting (`_push-env-vars`), have the site redeployed (how the project goes online is asked first, `node "${CLAUDE_SKILL_DIR}/../../scripts/host/publish.mjs" --check --project-dir "<PROJECT_ROOT>"`: at `how: "host"` follow its `do`, a push publishes nothing there), check it reads its files, and only then run the same command with `--retire-old` in place of `--rotate` (`retired` says how many old keys were deleted; they are refused from that moment). When `keyExpiresAt` is a date, register the reminder of Step 8 again: it replaces the old date. If the person fears a leak, say that the old key works until `--retire-old`, and do the steps without waiting. **Exit `6`**: the key is made by a person: revoke the old key where it was created, create a new one on the same bucket, type both values in the masked window (Step 8, exit `6`). |
+| 3 (own domain) | Guide the user through the `#custom-domain` section of the setup notes, then `node "$STORAGE" env "$storage_bucket" --residency $storage_residency --project-dir "<PROJECT_ROOT>"`: when `publicUrlKind` is `custom`, push the public address variable it gives (`_push-env-vars`), then `node "$STORAGE" csp --project-dir "<PROJECT_ROOT>" --web-dir "<WEB_DIR>"` (Step 6). |
+| 4 (start over) | Abort: ask the user to remove the storage variables from the local `.env` (their names: `node "$STORAGE" env-names --project-dir "<PROJECT_ROOT>"`), then re-run. |
+| 5 (move to the EU) | Follow the `#copy-between-residencies` section of the setup notes, step by step, with the user. The old bucket is only destroyed at the very end, after a backup, with `destroy` (the facade asks for the exact name and the backup). |
 | 6 (something else) | Ask for clarification. Do not run the full flow by default. |
 
 **At the end**, jump directly to the **final summary**.
-
-### Option 5 in detail - migrating a bucket to the EU jurisdiction
-
-The two jurisdictions are **separate namespaces**: the same bucket name can live in `global` AND in `eu` at the same time (verified on 2026-08-02 on an account holding `acme-assets` in both). So there is no temporary bucket and no double copy - create the EU twin directly under the **same name**:
-
-1. `wrangler r2 bucket create <bucket> -J eu` - the global bucket keeps serving traffic, untouched
-2. Copy the objects **once**, global → EU: Node script with `@aws-sdk/client-s3` and two S3 clients, source endpoint `https://<account-id>.r2.cloudflarestorage.com`, destination `https://<account-id>.eu.r2.cloudflarestorage.com` (pattern of a real migration, 2026-05-13)
-3. If the bucket is public: `wrangler r2 bucket dev-url enable <bucket> -J eu` → note the new `pub-<hash>.r2.dev` URL
-4. Switch the app via `_push-env-vars`: `R2_ENDPOINT` (with the `.eu.`), `R2_PUBLIC_URL` (new hash), and the new S3 keys (see pitfall **(a)**)
-5. Check that the app reads AND writes correctly on the EU bucket, and only then empty + delete the old one (`wrangler r2 bucket delete <bucket>`, no `-J`; Cloudflare refuses to delete a bucket that still holds objects)
-
-**Two pitfalls, both verified on 2026-08-02:**
-
-**(a) An R2 S3 token is scoped to ONE bucket.** After the migration it answers `AccessDenied 403` on the EU bucket even though the name is identical: the scope targets the bucket id, not its name. A new "Object Read & Write" token must be created on the EU bucket (Step 8 procedure below) and pushed as `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`. This step cannot be automated: the Cloudflare API token from the vault does NOT carry the "API Tokens Write" permission required to mint an R2 token (Cloudflare answers `code 9109`), so the user creates it by hand in the dashboard.
-
-**(b) The public URL `pub-<hash>.r2.dev` CHANGES.** The hash derives from the bucket id, and the EU twin is a brand-new bucket. Every hard-coded occurrence of the old URL has to be rewritten: source code, **database rows storing absolute URLs**, exported or cached files. Grep the code AND the database for `pub-` before deleting the old bucket. Links inside already-sent emails cannot be fixed: either keep the old bucket alive for a while, or accept that those images break.
 
 ### If `storage_ok = false` (not configured yet)
 
@@ -106,37 +91,21 @@ Continue normally to Step 1. This is the initial installation flow.
 
 ## Step 1 - Check prerequisites
 
-Invoke the `_detect-project-root` internal skill to get `PROJECT_NAME`, `WEB_DIR`, `IS_NEXTJS`. Abort if `IS_NEXTJS=no`.
+Invoke the `_detect-project-root` internal skill to get `PROJECT_NAME`, `WEB_DIR`, `IS_NEXTJS`, and the project root (`PROJECT_ROOT`, where `.hypervibe/` and the `.env` live). Abort if `IS_NEXTJS=no`.
 
-### 1.a - Check the Cloudflare token
-
-R2 is managed by Cloudflare, so the skill requires Cloudflare to already be connected to your environment. We check via `_check-deps cloudflare` (which validates both the presence AND the validity of the token):
+Then ask the storage where it stands:
 
 ```bash
-result=$(node "${CLAUDE_SKILL_DIR}/../../scripts/check-deps.mjs" cloudflare)
-cf_ok=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).cloudflare.ok)")
+node "$STORAGE" status --project-dir "<PROJECT_ROOT>"
 ```
 
-**If `cf_ok = false`** → route to `/start` (same pattern as `/add-domain` and `/new-email-address`). `/start` installs Wrangler and configures `CLOUDFLARE_API_TOKEN` in one go - no need to do it again here:
-
-> R2 storage goes through Cloudflare, and I need your Cloudflare account connected to your computer. That is not done yet.
->
-> Run **`/start`** - it installs Wrangler (the Cloudflare CLI) and configures the API token in 2 guided minutes. Then re-run `/add-storage` and I will pick up here.
-
-Do not continue until `cf_ok = true`.
-
-### 1.b - Safety: is Wrangler properly present?
-
-The token is there. In 99% of cases, Wrangler was also installed by `/start` (it is one of the 6 essentials). We check anyway in case the user uninstalled it manually:
-
-```bash
-wrangler --version 2>/dev/null
-wrangler whoami 2>/dev/null
-```
-
-**If either of the two commands fails** → fallback: invoke `_setup-wrangler` to (re)install and re-verify. Then re-check `wrangler whoami` before continuing.
-
-**If both pass** → Wrangler is ready, continue to Step 2.
+- Exit `2`/`3` → the vault is closed: `_ensure-vault`, then run it again.
+- **`signedIn: false` with a `procedure`** → read that section of the setup notes (`setup`) and guide the user through it (keys always go in through the window, never the conversation), then run `status` again.
+- **`signedIn: false` without one** → the storage provider's account is not connected on this computer. Route to `/start-hypervibe-code` (same pattern as `/add-domain`):
+  > Storage goes through <displayName>, and your account is not connected to your computer yet. Run **`/start-hypervibe-code`**: it connects it in two guided minutes. Then re-run `/add-storage` and I will pick up here.
+  Do not continue until it is done.
+- **`storageEnabled: false`** → the service was never enabled on the account. Read the section `procedure` names in the setup notes (`setup`), guide the user through it, wait for their confirmation, then run `status` again.
+- **`storageEnabled: true`** → continue. Keep `displayName`, `freeTier` and `setup` for what follows.
 
 ## Step 2 - Context: what will be stored?
 
@@ -171,66 +140,63 @@ Ask in natural language:
 
 Store `<storage_context>` = `{types, visibility, db_tracking}` for the following Steps.
 
-## Step 3 - Check existing buckets and inform about pricing
-
-List existing R2 buckets **in both jurisdictions** (default + EU) and sum them for the total count, because the skill always creates the new buckets in the strict EU jurisdiction but the user may have existing buckets in both jurisdictions:
+## Step 3 - Existing buckets and pricing
 
 ```bash
-wrangler r2 bucket list 2>&1          # default jurisdiction
-wrangler r2 bucket list -J eu 2>&1    # EU jurisdiction
+node "$STORAGE" list --project-dir "<PROJECT_ROOT>"
 ```
 
-The main purpose of this double listing is (a) to detect whether R2 is enabled on the account and (b) to display a correct total count in the pricing message below.
+Count the `buckets` (every residency). Then say what the storage costs, **before** the bucket is created, translated into their language:
 
-### 3.a - If R2 is not yet enabled on the account
+- **`freeTier` is set** (Step 1) → its free plan:
 
-If the command fails with a message like `R2 is not enabled`, `must purchase R2`, `subscription required`, `must sign up for R2`, or `10000` (the Cloudflare error code when R2 is not enabled) → R2 has never been enabled on this Cloudflare account. It is free up to 10 GB but Cloudflare requires a credit card to enable the service (never charged as long as you stay within the free tier).
+  > You currently have X storage bucket(s) with <displayName>. Its free plan: <freeTier.summary>. Details: <freeTier.url>
 
-Show to the user:
+- **`freeTier` is `null`** → this provider has no free plan: never write "Its free plan: ..." with nothing behind it, and never a figure from memory. Read the "Before you start" section of its setup sheet (`setup` from Step 1, section `#prepare`: its **Cost** line, with the day and the page it was read on) and say it as an order of magnitude, dated:
 
-> R2 is not yet enabled on your Cloudflare account. To enable it (free up to 10 GB, but Cloudflare asks for a credit card to open the service - it is not charged as long as you stay within the free tier):
->
-> 1. Go to **https://dash.cloudflare.com/**
-> 2. In the left menu: **Storage & Databases** → **R2 Object Storage** → **Overview**
-> 3. Click on **"Add R2 subscription to my account"**
-> 4. Enter your credit card (required to enable, but no charge as long as you do not exceed the free tier)
-> 5. Once validated, click on **"Continue to R2"**
->
-> Tell me when it is done and I will pick up again.
+  > You currently have X storage bucket(s) with <displayName>. It has no free plan: <the Cost line of its sheet, in plain words, with its date>. Shall I create the bucket?
 
-Wait for the user's confirmation, then re-try `wrangler r2 bucket list`. If it passes → continue. If it still fails with the same error → ask the user to check that they have actually finalized the activation on the dashboard side.
+  Wait for the yes: nothing that is billed is created before the person has heard what it costs.
 
-### 3.b - R2 is enabled: inform about pricing
+## Step 4 - Create the bucket
 
-Inform the user:
-
-> You currently have X R2 storage bucket(s). The Cloudflare R2 free plan includes:
-> - **10 GB** of storage / month
-> - **1M** write operations / month
-> - **10M** read operations / month
-> - **No charge** when a file is downloaded (free egress)
->
-> Beyond the free tier: $0.015/GB/month. Check your usage on https://dash.cloudflare.com/ → R2 → Overview.
-
-## Step 4 - Create R2 bucket
-
-**Always in strict EU jurisdiction** (`-J eu`) for GDPR compliance. The data stored in this bucket can never leave the European Union, unlike the default global jurisdiction which may place the files in any Cloudflare datacenter (USA included).
+**Where the files will live.** `node "$STORAGE" residencies` lists them: use the one marked `default` (the European Union, where the files never leave the Union), unless the user explicitly asks for another. If they do, say plainly that their files may then be stored outside the EU, and keep that choice for the CLAUDE.md of Step 7. Call the chosen id `<RESIDENCY>`, and always pass it: the facade never guesses it.
 
 ```bash
-wrangler r2 bucket create <PROJECT_NAME>-assets -J eu
+node "$STORAGE" create "<PROJECT_NAME>-assets" --residency <RESIDENCY> --project-dir "<PROJECT_ROOT>"
 ```
 
-**If `<storage_context>.visibility = "public"`**: also enable public access on this bucket to allow direct URLs (`https://pub-<hash>.r2.dev/<key>`). The `-J eu` flag is MANDATORY here too, otherwise Wrangler looks in the global jurisdiction and does not find the bucket:
+`created: true` (or `false`: it already existed there, which is fine). `manifest: "recorded"` means the bucket and its residency are now in the project's manifest, which `/save-project` and `/delete-project` read first. If it says `not recorded`, relay why.
+
+**If `<storage_context>.visibility = "public"`**, open the bucket to direct addresses:
+
 ```bash
-wrangler r2 bucket dev-url enable <PROJECT_NAME>-assets -J eu
+node "$STORAGE" public "<PROJECT_NAME>-assets" --residency <RESIDENCY> --on
 ```
-Retrieve the returned `pub-...r2.dev` URL and store it as `R2_PUBLIC_URL`.
 
-**If `<storage_context>.visibility = "private"`**: do NOT enable public access. All downloads will go through signed URLs generated server-side (the Step 5 code does this).
+It returns `publicUrl`, a `publicUrlKind` and a `productionProcedure`:
 
-**⚠️ Important for what follows**: any future `wrangler r2 ...` command on this bucket (info, delete, dev-url disable, etc.) must include `-J eu`. Without this flag, Wrangler returns "bucket not found" because it queries the global jurisdiction. To be documented in the project's CLAUDE.md in Step 7.
+- **`development`**: the provider's **development** address. Say it plainly: this address works at once, but it is limited and meant for development. **Before the site goes to production**, the files should be served from the user's own domain (e.g. `files.<their-domain>`): offer to do it now or later, following the section `productionProcedure` names in the setup notes, then option 3 of the menu above.
+- **`provider`**: the provider's own address, which serves production as it is. Say where the files will be served from. A domain of their own stays possible later (the section `productionProcedure` names), never required.
+
+**If `<storage_context>.visibility = "private"`**, do NOT open it: every download goes through a signed address generated server-side. But the browser **uploads straight to the bucket** through a signed address, and the bucket must accept the site's origin for that (CORS), or every upload fails in the browser. Set it now, with the production address and the local one:
+
+```bash
+node "$STORAGE" cors "<PROJECT_NAME>-assets" --residency <RESIDENCY> \
+  --origins "<PRODUCTION_URL>,http://localhost:3000" --methods GET,PUT
+```
+
+`<PRODUCTION_URL>`: the site's production address, **read** at its host: `url` in the answer of `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address --project-dir "<PROJECT_ROOT>"`. Never composed from the project's name, never taken from the local `.env` (locally, it holds the development address). Scheme and host only. Exit code 4: the site was never put into production; set the local origin alone for now, and run the same command again with the production origin once the site is online. Exact origins only, never a wildcard (the facade refuses one). When the site later gets another domain, run the same command again with the new origin added.
 
 ## Step 5 - Install S3 client and create upload utility
+
+The variable names the project uses:
+
+```bash
+node "$STORAGE" env-names --project-dir "<PROJECT_ROOT>"
+```
+
+`names` gives them. A new project gets the neutral ones (`S3_ENDPOINT`, `S3_REGION`, `S3_FORCE_PATH_STYLE`, `S3_BUCKET`, `S3_PUBLIC_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`); a project created before keeps its older names. Write the code with **exactly these names**.
 
 ```bash
 pnpm add @aws-sdk/client-s3
@@ -238,50 +204,58 @@ pnpm add @aws-sdk/client-s3
 
 (If visibility = private, also add `pnpm add @aws-sdk/s3-request-presigner` for the signed URLs.)
 
-Create `<WEB_DIR>/src/server/storage.ts` with the S3-compatible R2 client and the appropriate helpers:
-- `uploadObject(key, body, contentType)` - upload from the server (common to both modes)
-- `deleteObject(key)` - deletion (common)
-- **If public**: `getPublicUrl(key)` - returns `<R2_PUBLIC_URL>/<key>` directly
-- **If private**: `getSignedUploadUrl(key, contentType, expiresIn=3600)` - for direct uploads from the browser, AND `getSignedDownloadUrl(key, expiresIn=3600)` - for temporary downloads
+Declare the variables in the project's env validation (`src/env.js`, server side), then create `<WEB_DIR>/src/server/storage.ts` with the S3 client built from them:
 
-## Step 6 - Push non-secret env vars
-
-Invoke `_push-env-vars` with:
-- `CLOUDFLARE_ACCOUNT_ID=<from wrangler whoami>`
-- `R2_BUCKET_NAME=<PROJECT_NAME>-assets`
-- `R2_ENDPOINT=https://<account-id>.eu.r2.cloudflarestorage.com` (note the `.eu.` - the S3 endpoint of a bucket in EU jurisdiction is different from the global endpoint)
-- **If public**: also add `R2_PUBLIC_URL=<the pub-...r2.dev URL retrieved in Step 4>`
-
-**Do NOT push `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` here** - created manually by the user in Step 8.
-
-Then let the addresses of the files through the site's Content-Security-Policy (images, media and uploads from the browser, in its reported part, which only watches). They are read from the `R2_*` variables just written:
-
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/csp.mjs" storage --project-dir "<PROJECT_ROOT>" --web-dir "<WEB_DIR>"
+```ts
+const s3 = new S3Client({
+  region: env.<REGION name> ?? "auto",
+  endpoint: env.<ENDPOINT name>,
+  forcePathStyle: env.<FORCE_PATH_STYLE name> === "true",
+  credentials: { accessKeyId: env.<ACCESS_KEY_ID name>, secretAccessKey: env.<SECRET_ACCESS_KEY name> },
+});
 ```
 
-`state` `written` or `current` → nothing to say. `own` → the project sets a policy of its own, never touched: pass on `reason` (the addresses to add by hand). `review` → pass on its `reason`. Run it again whenever the bucket, its endpoint (the move to the EU, option 5) or its public address changes: it replaces what the storage had asked for before.
+(A project with the older names has no region or path-style variable: use `"auto"` and `forcePathStyle: true`.) Then the helpers:
+- `uploadObject(key, body, contentType)` - upload from the server (common to both modes)
+- `deleteObject(key)` - deletion (common)
+- **If public**: `getPublicUrl(key)` - returns `<public address>/<key>` directly
+- **If private**: `getSignedUploadUrl(key, contentType, expiresIn=3600)` - for direct uploads from the browser, AND `getSignedDownloadUrl(key, expiresIn=3600)` - for temporary downloads
+
+## Step 6 - Push the non-secret variables
+
+```bash
+node "$STORAGE" env "<PROJECT_NAME>-assets" --residency <RESIDENCY> --project-dir "<PROJECT_ROOT>"
+```
+
+Invoke `_push-env-vars` with every pair of `vars` (endpoint, region, path style, bucket, and the public address when the bucket is public). None of them is secret. **Never the two keys here**: they come in Step 8.
+
+Then let the addresses of the files through the site's Content-Security-Policy (images, media and uploads from the browser, in its reported part, which only watches). They are read from the variables just written, whatever the provider:
+
+```bash
+node "$STORAGE" csp --project-dir "<PROJECT_ROOT>" --web-dir "<WEB_DIR>"
+```
+
+`csp.state` `written` or `current` → nothing to say. `own` → the project sets a policy of its own, never touched: pass on `csp.reason` (the addresses to add by hand). `review` → pass on its `reason`. Run it again whenever the bucket or its public address changes: it replaces what the storage had asked for before.
 
 ## Step 7 - Update CLAUDE.md
 
+```bash
+node "$STORAGE" rules --residency <RESIDENCY>
+```
+
 Invoke `_update-claude-md` with:
-- `stack`: `- **Storage**: Cloudflare R2 ([public|private] depending on context, strict EU jurisdiction, util in \`<WEB_DIR>/src/server/storage.ts\`)`
+- `stack`: `- **Storage**: <displayName> ([public|private] depending on context, residency <RESIDENCY>: <its label>, util in \`<WEB_DIR>/src/server/storage.ts\`)`
 - `conventions`:
-  - `- R2 storage: when deleting a record (or a field) that references an uploaded file, **always** also delete the corresponding R2 object via \`deleteObject(key)\` (from \`~/server/storage\`) in the same operation. Never delete only the database row: that leaves orphaned files in the bucket (storage cost that grows + data that survives its deletion, a GDPR problem). Same for a file replacement: delete the old R2 object after uploading the new one. For a multiple deletion (e.g. deleting a product with 5 photos), delete all the associated R2 keys.`
-- `env-vars`:
-  - `- \`CLOUDFLARE_ACCOUNT_ID\` - Cloudflare account ID`
-  - `- \`R2_ACCESS_KEY_ID\` - R2 API token access key (created manually)`
-  - `- \`R2_SECRET_ACCESS_KEY\` - R2 API token secret (created manually)`
-  - `- \`R2_BUCKET_NAME\` - R2 bucket name`
-  - `- \`R2_ENDPOINT\` - S3-compatible R2 endpoint (EU format: \`.eu.r2.cloudflarestorage.com\`)`
-  - **If public**: `- \`R2_PUBLIC_URL\` - public URL of the bucket to serve files directly`
+  - `- Storage: when deleting a record (or a field) that references an uploaded file, **always** also delete the corresponding stored object via \`deleteObject(key)\` (from \`~/server/storage\`) in the same operation. Never delete only the database row: that leaves orphaned files in the bucket (storage cost that grows + data that survives its deletion, a GDPR problem). Same for a file replacement: delete the old object after uploading the new one. For a multiple deletion (e.g. deleting a product with 5 photos), delete all the associated keys.`
+  - each line of `rules`, as it comes
+- `env-vars`: one line per name of `env-names`, the two keys marked "created by hand, typed in the masked window, never pasted in a conversation"
 - `custom`:
-  - heading: `## R2 storage - context`
+  - heading: `## File storage - context`
   - body: content based on `<storage_context>` from Step 2. Format:
     ```
-    Bucket: <PROJECT_NAME>-assets ([public | private with signed URLs], **strict EU jurisdiction** - data guaranteed in the EU, never moved outside the European Union)
+    Bucket: <PROJECT_NAME>-assets ([public | private with signed URLs]), residency <RESIDENCY> (<its label>)
 
-    Important: any `wrangler r2 ...` command on this bucket must include the `-J eu` flag (otherwise Wrangler queries the global jurisdiction and returns "bucket not found").
+    Every operation on the bucket goes through the harness's storage facade, with this residency.
 
     Types of files stored:
     - <type 1 provided by the user>
@@ -290,31 +264,35 @@ Invoke `_update-claude-md` with:
 
     DB tracking: [yes (table to create) | no (just a url field)]
 
-    UI: [in place | to build - see CLAUDE.md "To do" if skipped]
+    UI: [in place | to build]
     ```
 
-## Step 8 - Manual: API credentials
+## Step 8 - The two access keys
 
-R2 requires S3 credentials separate from the Cloudflare API token (Cloudflare limitation). This step must be done by the user:
-
-> To finish wiring up R2, I need 2 keys that you have to create yourself (Cloudflare does not allow generating them automatically):
->
-> 1. Go to **https://dash.cloudflare.com/**
-> 2. In the left bar, click on **Storage & databases** → **R2 Object Storage** → **Overview**
-> 3. On the page that opens, at the bottom right in the **"Account details"** box, click on **"{} Manage"**
-> 4. Click on **"Create account API token"**
-> 5. **Rename the token** with the name of the application (`<PROJECT_NAME>`) + **Permissions**: **"Object Read & Write"** + select **"Apply to specific buckets only"** and choose the bucket that was just created (`<PROJECT_NAME>-assets`)
-> 6. Click on **"Create Account API Token"** at the bottom
-> 7. Cloudflare shows three values, the **Secret Access Key** only once. A small window will open on your machine: paste the **Access Key ID** and the **Secret Access Key** in there (not the Token value), not in our conversation, so that they are never written into this chat.
-
-Then open the masked window (`_collect-secret`, entry « Cloudflare R2 - bucket token »). It writes both keys into `.env` and the hosting itself:
+The project's code reaches its bucket with a pair of keys scoped to that bucket alone:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" collect-env --lang <LANG> \
-  --keys "R2_ACCESS_KEY_ID:secret,R2_SECRET_ACCESS_KEY:secret" --project-dir "<WEB_DIR>"
+node "$STORAGE" credentials "<PROJECT_NAME>-assets" --residency <RESIDENCY> --project-dir "<PROJECT_ROOT>"
 ```
 
-Read the exit code: non-zero means the user cancelled, storage is not wired yet. **Never ask for these keys in the conversation.**
+- **Exit `0`**: the key was made for the person, with nothing to click: a key of the bucket's own, limited to its objects, tried on the bucket before being written into the project's `.env` (the names are in `written`; the values are never in the answer). Say it in one line ("↳ Your site has its own key, limited to this storage space ✅"), then push them to the hosting with `_push-env-vars`, reading the values from the `.env` without ever displaying them.
+  - `existing: true` with an empty `written` → the project already holds its key: nothing was made, nothing to push.
+  - `keyExpiresAt` is a date → the provider's account caps the life of its keys: the site stops reading its files that day unless the key is renewed before. Put the date on the clock, which emails a reminder 30, 14, 7, 3 and 1 day(s) before (the guardrail asks: say first what is about to happen):
+    ```bash
+    CLOCK="${CLAUDE_SKILL_DIR}/../../scripts/clock/clock.mjs"
+    printf '%s' '{"project":"<PROJECT_NAME>","task":"expiry-storage-keys","kind":"expiry","schedule":"0 7 * * *","expiresAt":"<keyExpiresAt>","what":"storage-keys"}' | node "$CLOCK" register
+    ```
+    `registered: true` → add to the summary "⏰ Your site's storage key expires on <date>: you'll get an email 30 days before" (plus "no address receives the clock's emails yet: `/quotas` sets one" when `alert` is `missing`). `registered: false`, or a non-zero exit → "⚠️ Your site's storage key expires on <date>, and nothing will remind you: before that day, ask Claude to renew the storage keys". To renew it then: option 2 of the menu above.
+- **Exit `1` with `reason: "not-bounded"`**: nothing was made, on purpose. Other storage spaces of the same account (`buckets`) have no access rule of their own, so the site's key would reach them too, and "limited to this storage space" would be false. Say it in plain words, naming them, and read the section `procedure` names: it says how each one gets its access rule, and what that changes for whoever reads it today (the person decides: they may be someone else's). Then run the command again. Never go on with a key that reaches more than its bucket.
+- **Exit `1` with `reason: "not-reaching"`**: the key made did not reach the bucket, and everything made for it was taken back. Relay the message, then make the key by hand as for exit `6` (the `procedure` it names).
+- **Exit `6`**: this provider's keys are created by a person (or, with `reason: "account-rights"`, the account's key may not make keys: say so, the same section says which right it lacks). Read the section `procedure` names in the setup notes and guide the user through it in plain words (it opens the right page of their dashboard), **down to its last step**: with some providers the section ends with a facade command that names the new key in its bucket's access policy, and without it the key is refused. The two values go in through the masked window, **once**: where the section already has that step, that is the moment, and the window is not opened a second time. It takes the two names `env-names` gave under `keys`:
+
+  ```bash
+  node "$LAUNCH" collect-env --lang <LANG> --project-dir "<PROJECT_ROOT>" \
+    --keys "<ACCESS_KEY_NAME>:secret,<SECRET_KEY_NAME>:secret"
+  ```
+
+  The window writes them to the project's `.env` and to the hosting. **Never ask the user to paste a key in the conversation.** If they do anyway, say so plainly and advise revoking that key and creating another one: a key written in a conversation is kept in its history.
 
 ## Step 9 - Propose to build the user-facing layer
 
@@ -339,16 +317,16 @@ User prompt format (to adapt):
 > I can build all of this for you now, or do you prefer to do it yourself later?
 
 **If yes**:
-- Read `<storage_context>` (and the "R2 storage - context" section of the CLAUDE.md)
-- Check whether add-db is in place - if so and `db_tracking = true`, create the appropriate table (e.g. `documents` with `owner_id`, `r2_key`, `name`, `mime_type`, `size`, `created_at`)
+- Read `<storage_context>` (and the "File storage - context" section of the CLAUDE.md)
+- Check whether add-db is in place - if so and `db_tracking = true`, create the appropriate table (e.g. `documents` with `owner_id`, `storage_key`, `name`, `mime_type`, `size`, `created_at`)
 - **Detect whether i18n is active**: check the existence of `src/i18n/routing.ts`. If so, generate all the displayed text of the components via `useTranslations("storage")` (or another logical namespace) and add the FR + EN keys to each `messages/<locale>.json` as you go. Example keys: `"Choose a file"`, `"Drag and drop here"`, `"Uploading…"`, `"Error during upload"`, `"Delete"`, etc. Without active i18n, keep hard-coded strings in the user's language. The goal: prevent `/add-i18n` from having to retro-extract these strings later.
 - Build the UI components with the project's style (read `globals.css` + available shadcn components in `~/components/ui/`):
   - **Upload component**: drag-drop or file picker, preview for images, progress bar, size/type validation
-  - **tRPC procedure**: for private uploads, return a signed URL for direct upload to R2; for public ones, upload via the server then return the public URL
+  - **tRPC procedure**: for private uploads, return a signed URL for direct upload to the bucket; for public ones, upload via the server then return the public URL
   - **Display**: Next.js `<Image>` for public images, `<a>` link or download button for private ones (with on-the-fly signed URL generation)
-  - **Deletion (CRITICAL)**: if the UI allows **deleting** a file (a "Delete" button on a photo, removing a product, replacing an avatar…), the deletion tRPC procedure **must call `deleteObject(key)` on R2**, not just remove the database row. Pattern: delete the R2 object first (or in parallel), then the DB record; in case of R2 failure, log without blocking the DB deletion (but never skip the `deleteObject` call). For a cascade deletion (e.g. deleting a product = deleting its N photos), iterate `deleteObject` over all the keys. For a file **replacement**: upload the new one, update the reference, then `deleteObject` on the old key. Goal: zero orphaned object in the bucket (cost + GDPR).
+  - **Deletion (CRITICAL)**: if the UI allows **deleting** a file (a "Delete" button on a photo, removing a product, replacing an avatar…), the deletion tRPC procedure **must call `deleteObject(key)`**, not just remove the database row. Pattern: delete the stored object first (or in parallel), then the DB record; in case of a storage failure, log without blocking the DB deletion (but never skip the `deleteObject` call). For a cascade deletion (e.g. deleting a product = deleting its N photos), iterate `deleteObject` over all the keys. For a file **replacement**: upload the new one, update the reference, then `deleteObject` on the old key. Goal: zero orphaned object in the bucket (cost + GDPR).
   - **Security (private)**: auth check in the tRPC procedure (the user must be the owner or have the rights)
-- Update the "## R2 storage - context" section of the CLAUDE.md with "UI: in place ✅"
+- Update the "## File storage - context" section of the CLAUDE.md with "UI: in place ✅"
 
 **If no / later**:
 - Mention it explicitly in the Step 10 Summary as a remaining manual action
@@ -356,67 +334,58 @@ User prompt format (to adapt):
 
 ## GDPR - Privacy policy
 
-Add Cloudflare R2 to the project's GDPR subprocessor registry:
+Add the storage provider to the project's GDPR subprocessor registry, with the entry its module words for the residency chosen:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --add cloudflare-r2
+node "$STORAGE" subprocessor --residency <RESIDENCY> --apply --project-dir "<PROJECT_ROOT>"
 ```
 
-The helper is idempotent. If the `politique-de-confidentialite/page.tsx` page exists (created by `/bootstrap`), it updates automatically. Otherwise, only the registry is created - `/rgpd-audit` can generate the page later.
+Idempotent: the entry replaces the provider's previous one. With the EU residency, the privacy page says that the stored files never leave the European Union (and, when the provider's legal entity is outside the EU, the entry says that too). If the `politique-de-confidentialite/page.tsx` page exists (created by `/bootstrap`), it updates automatically. Otherwise, only the registry is created - `/rgpd-audit` can generate the page later.
 
 ## Step 9.bis - Verify the bucket really answers
 
-Do not claim the storage works without checking it. Run the bundled probe:
+Do not claim the storage works without checking it:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/r2-check.mjs" --project-dir "<PROJECT_DIR>"
+node "$STORAGE" check --project-dir "<PROJECT_ROOT>"
 ```
 
-It reads the `R2_*` vars from the project's `.env.local`/`.env`, lists a few objects, and
-signs a URL when the presigner is installed. Last stdout line is JSON; exit codes: `0` OK,
-`2` env vars missing, `3` `@aws-sdk/client-s3` not installed in the project, `4` bucket
-unreachable or credentials rejected. Each non-zero code prints a `hint` naming what to fix.
+It reads the project's storage variables from its env files and lists a few objects with its own keys, straight from the harness: nothing to install in the project for it. Exit `0`: the bucket answers. Exit `7` with `reason: "keys-missing"`: the keys of Step 8 are not there yet. Exit `1`: its `error` names what to fix (a refused key, a bucket missing at that address, an endpoint out of reach).
 
-If Step 8 was skipped (the user has not created the R2 keys yet), skip this step too and say
-so in the summary rather than running a check that cannot pass.
-
-**Never hand-write a throwaway check script for this.** A script placed outside the project
-(a temp folder, a scratchpad) cannot resolve `@aws-sdk/client-s3`: Node walks up from the
-script's own directory looking for `node_modules`, and the project's is nowhere on that path,
-so a bare `import` dies with `ERR_MODULE_NOT_FOUND` even though the package is correctly
-installed. `r2-check.mjs` resolves the SDK from the project's `package.json` precisely to
-avoid that trap.
+If Step 8 was skipped (the user has not created the keys yet), skip this step too and say so in the summary rather than running a check that cannot pass.
 
 ## Step 10 - Summary
 
 Present to the user:
 
-> ✅ **Cloudflare R2 storage configured.**
+> ✅ **File storage configured** (<displayName>).
 >
-> **Bucket**: `<PROJECT_NAME>-assets` ([public - direct URL available | private - access via signed URLs])
-> **Free tier**: 10 GB / month (more than enough to get started)
+> **Bucket**: `<PROJECT_NAME>-assets` ([public - direct address available | private - access via signed URLs]), files kept <in the European Union | where the chosen residency says>
+> **Free tier**: <freeTier.summary>
+
+The "Free tier" line only when `freeTier` is set (Step 1): where it is `null`, write in its place the order of magnitude said before the bucket was created, with its day ("**Cost**: about ..., read on <date>"), never an empty line.
+
+If the key was made for the person in Step 8 (exit `0`):
+> - 🔑 Your site has its own key, limited to this storage space. Nothing to keep: it is in the project and on the hosting.
+
+and, when it has an end date, the ⏰ or ⚠️ line Step 8 worded.
+
+If public, and the address is still the development one:
+> - 🌐 **Before going to production**: serve the files from your own domain (I can guide you, it takes a few minutes).
 
 If UI built in Step 9:
 > - 🎨 The interface to add and view your `<types>` is in place. You can test it on the relevant pages.
 
 If UI skipped:
-> - 🎨 **User interface not created** - when you are ready to add it, tell me *"add the upload feature"* and I will build the pages with the right design (the context is already noted in `CLAUDE.md` → "R2 storage - context").
+> - 🎨 **User interface not created** - when you are ready to add it, tell me *"add the upload feature"* and I will build the pages with the right design (the context is already noted in `CLAUDE.md` → "File storage - context").
 
-If the user has not yet created the R2 credentials (Step 8):
-> - 🔑 **Remaining manual step**: create the 2 R2 keys in the Cloudflare dashboard (instructions given above). Without these keys, no upload can work.
-
+If the user has not yet created the keys (Step 8):
+> - 🔑 **Remaining manual step**: create the 2 access keys (instructions given above), then type them in the window. Without these keys, no upload can work.
 
 ---
 
 ## Resource manifest (always)
 
-Every cloud resource this skill creates or adopts is recorded in the project resource manifest (`.hypervibe/resources.json`, versioned with the code) - it is what `/save-project` and `/delete-project` read first, instead of guessing resources by name. Run the recording right after the resource exists; it is idempotent, silent on success, and stores identifiers only (never secrets). Full reference: the `_track-resource` skill.
+Every cloud resource this skill creates or adopts is recorded in the project resource manifest (`.hypervibe/resources.json`, versioned with the code) - it is what `/save-project` and `/delete-project` read first, instead of guessing resources by name. For the bucket, `create` records it itself, with its residency (the same name can exist in two residencies). Full reference: the `_track-resource` skill.
 
-Record the bucket with its jurisdiction - the same name can exist in both namespaces:
-
-```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/manifest/manifest.mjs" add --project-dir "<project-root>" \
-  --kind r2-bucket --name "<bucket>" --field jurisdiction=eu --added-by add-storage
-```
-
-When the skill switches buckets (option 1) or migrates jurisdictions (option 5), also `remove` the entry of the bucket the project no longer uses, with its `--jurisdiction`.
+When the skill switches buckets (option 1) or moves the files to another residency (option 5), the entry of a bucket the project no longer uses leaves the manifest when that bucket is destroyed with `destroy`. If the old bucket is kept for a while, leave its entry: it is still the project's.

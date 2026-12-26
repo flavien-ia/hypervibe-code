@@ -2,7 +2,7 @@
 // update-project-claude-md.mjs - Keep the Hypervibe rule block in a project's
 // own CLAUDE.md in step with the plugin.
 //
-// These are the rules that only mean something inside a T3/Next/Neon project:
+// These are the rules that only mean something inside a T3/Next project and its database:
 // typing, JSX, responsive, slugs, database reads, the pre-production audit.
 // They used to live in the global block, which is read at the start of every
 // session in every folder, including the ones that have nothing to do with a
@@ -18,12 +18,14 @@
 //
 // Usage:
 //   node scripts/rules/update-project-claude-md.mjs [--dir <project>]
-//                                                   [--with-neon] [--dry-run]
+//                                                   [--with-db] [--dry-run] [--reset <ids>]
 //
 // stdout: one JSON line, same shape as the global script.
 
-import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { databaseRules, databaseWired } from "../db/project-rules.mjs";
+import { emailRules } from "../email/project-rules.mjs";
+import { vaultRules } from "../vault/vault-rules.mjs";
 import { buildRuleSets } from "./rules.mjs";
 import { PROJECT_BLOCK } from "./blocks.mjs";
 import { syncManagedBlock } from "./managed-block.mjs";
@@ -32,38 +34,25 @@ const argv = process.argv.slice(2);
 const args = new Set(argv);
 const dirIdx = argv.indexOf("--dir");
 const dir = resolve(dirIdx >= 0 ? argv[dirIdx + 1] : process.cwd());
+// A rule kept as the person's that names an old copy of the plugin (the answer's `stalePaths`) is put
+// back to the plugin's wording only when named here, on the person's yes.
+const resetIdx = argv.indexOf("--reset");
+const reset = resetIdx >= 0 ? String(argv[resetIdx + 1] ?? "").split(",").map((s) => s.trim()).filter(Boolean) : [];
 
-/** The Neon rule is only true where a database is actually wired. Detected
- *  from the project itself so /bootstrap, /add-db and /update-hypervibe agree
- *  without passing the flag around. */
-function neonWired() {
-  if (args.has("--with-neon")) return true;
-  try {
-    const env = join(dir, ".env");
-    if (existsSync(env) && /^DATABASE_URL=.*neon\.tech/m.test(readFileSync(env, "utf8"))) {
-      return true;
-    }
-    const pkg = join(dir, "package.json");
-    if (existsSync(pkg)) {
-      const json = JSON.parse(readFileSync(pkg, "utf8"));
-      const deps = { ...json.dependencies, ...json.devDependencies };
-      if (deps["@neondatabase/serverless"] || deps["drizzle-orm"]) return true;
-    }
-  } catch {
-    // A malformed package.json is not this script's problem: no Neon rule.
-  }
-  return false;
-}
-
+// The database rules are only true where a database is actually wired (databaseWired), and
+// the ones that depend on the provider come from the project's database module. The sender's
+// quirks come from the module of the sender the project holds (scripts/email/project-rules.mjs, lot
+// 8, step 8g): none for a project that sends no mail, and another sender's taken away untouched.
 const flags = new Set();
-if (neonWired()) flags.add("--with-neon");
+if (args.has("--with-db") || (await databaseWired(dir))) flags.add("--with-db");
 
 const file = join(dir, "CLAUDE.md");
 const report = syncManagedBlock({
   file,
   ...PROJECT_BLOCK,
-  ...buildRuleSets("project", flags),
+  ...buildRuleSets("project", flags, [...(await databaseRules(dir)), ...(await emailRules(dir)), ...(await vaultRules())]),
   dryRun: args.has("--dry-run"),
+  reset,
 });
 
 console.log(JSON.stringify({ ...report, file }));

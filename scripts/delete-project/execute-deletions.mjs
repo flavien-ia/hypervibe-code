@@ -10,42 +10,82 @@
 //   --inventory  : path to the JSON file produced by discover-resources.mjs
 //   --confirm    : the project name, typed again, and matched against the
 //                  inventory. Nothing here can be undone: the database, its
-//                  backups, the stored files and the DNS records all go at
-//                  once. Naming the target is the cheapest possible proof that
+//                  backups and the stored files all go at once. Naming the target is the cheapest possible proof that
 //                  this run is the one the user asked for, and it is what
 //                  stops a stale command line from deleting the wrong project.
 //                  /delete-project passes it after its own double confirmation.
 //   --scope      : JSON array of categories to delete. Subset of:
-//                  ["vercel","neon","r2","workers","dns","db-backup",
-//                   "cron-jobs","render","stripe-webhooks","upstash",
-//                   "email-routing","memory","github"]
-//                  Pass ["all"] as a shortcut to delete everything.
-//                  "github" deletes the repository /bootstrap created for
-//                  this project and declared in its manifest, and no other
-//                  (_github-repo.mjs): any other repository stays a manual
-//                  step, whatever the scope says.
-//   --vercel-project : optional, comma-separated Vercel project ids. Required
-//                  when the inventory flags `vercel.ambiguous` (several
-//                  projects answer to the name, in different teams): the ids
-//                  the user picked among those candidates. Projects designated
+//                  ["host","db","storage","workers","dns","db-backup",
+//                   "cron-jobs","stripe-webhooks","upstash",
+//                   "email-routing","email-keys","email-domains","memory","repository","former-stack"]
+//                  "former-stack" destroys what the manifest declares at a provider the
+//                  project no longer uses (a former stack, read at the inventory by the
+//                  module of its own provider, _former.mjs), under the same --db-backup and
+//                  --storage-backup answers as the project's own database and storage.
+//                  Pass ["all"] as a shortcut to delete everything, except what
+//                  the project leaves in the DNS and the routing of its
+//                  addresses, its sending domain, and the Workers of an earlier
+//                  version (lot 8, decision D2): "dns", "email-routing",
+//                  "email-domains" and "workers" delete only what is NAMED
+//                  below, and naming an item puts its category in the scope.
+//                  "email-keys" revokes the project's own key at its sender
+//                  (decision D1), and only a key its manifest records as the
+//                  project's. A project without a forge (`repository.none`)
+//                  has no "repository" category: it leaves the scope.
+//   --dns-records, --zones, --routes, --workers, --email-domains : optional,
+//                  comma-separated: the records (their id), the zones (their
+//                  name), the routed addresses (their rule's id), the Workers
+//                  (their name) and the sending domains (their name; only one
+//                  the inventory says `revocable`, serving this project alone,
+//                  18/12/2026) the person named, as the inventory lists them.
+//                  Anything else is refused before the first deletion.
+//                  "repository" deletes the repository /bootstrap created
+//                  for this project and declared in its manifest, and no
+//                  other (rule 13 of the forge contract, _repository.mjs):
+//                  any other repository stays a manual step, whatever the
+//                  scope says.
+//   --storage-backup : yes | refused. Required when the scope holds "storage": the
+//                  files of a bucket are in no other backup, so a bucket is only
+//                  destroyed once /save-project has copied it (yes) or the person
+//                  has explicitly refused a copy (refused). Through the storage
+//                  facade, which also refuses a bucket the manifest declares shared.
+//   --db-backup : yes | refused. Required when the scope holds "db": a database is only
+//                  destroyed after a backup of its data or the person's explicit
+//                  refusal of one. The bucket of its weekly exports (copies of the
+//                  database, made by the repository) goes with it, under the same
+//                  answer (decision 19 of the pass before lot 9), and so do the copies
+//                  its backup on the clock kept apart from it, then the project's scope
+//                  at the provider once empty (decision of 21/11/2026, _db.mjs).
+//   --host-site : optional, comma-separated site ids. Required when the
+//                  inventory flags `host.ambiguous` (several sites answer to
+//                  the name, in different spaces of the host's account): the
+//                  ids the user picked among those candidates. Sites designated
 //                  by the folder's link or by the manifest are always kept.
 //
 // Outputs a JSON report to stdout:
 //   {
-//     deleted: { vercel: {...}, neon: {...}, ... },
+//     deleted: { host: {...}, db: {...}, ... },
 //     failed:  { ... },
 //     skipped: { ... }
 //   }
 //
 // Design:
 // - Parallel where safe (3.1-3.5 + 3.7-3.10 all independent).
-// - Sequential where needed: db-backup AFTER neon (since the db-backup
-//   removal references the Neon projectId), cron-jobs AFTER db-backup (both
-//   commit + redeploy the same ~/.hypervibe-jobs registry, never in
-//   parallel), memory, then the GitHub repository LAST: a run that stops
-//   half way leaves the code where it was.
+// - Sequential where needed: db-backup AFTER db (since the db-backup
+//   removal references the database's id), cron-jobs and the reminders AFTER
+//   db-backup (each change deploys the same clock, through its facade, never
+//   two at once), memory, then the repository AT THE END: everything else is
+//   gone or reported before the code is.
+// - The project's scope at the host, when a site's deletion says it stays (`remains`
+//   with a `scope`), is removed by the host's module at the very end, after everything
+//   that may live in it, with or without a database in the scope (08/12/2026): the
+//   script waits for the host to empty it, a few minutes at most, and says so on the
+//   error output.
 // - Each operation is fault-tolerant: one failure doesn't abort the whole
-//   batch. The user can re-run with a narrower scope to retry.
+//   batch. The user can re-run with a narrower scope to retry. A category
+//   where everything failed is `failed`, never `partial` (_outcome.mjs).
+// - A database that is still there keeps its backup, its weekly export and
+//   the reminders about them; so does any credential whose deletion failed.
 // - NEVER touches the local project dir (sandbox blocks it). The LLM
 //   reports the path in the final summary instead.
 
@@ -54,12 +94,26 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { missingScript } from "../plugin-check.mjs";
+import { isGone, outcomeOf } from "./_outcome.mjs";
+import { openDb } from "../db/db.mjs";
+import { openClock } from "../clock/clock.mjs";
+import { REMINDER_FOLLOWS, removeBackup, removeReminders, removeRoutes } from "./_clock.mjs";
+import { DESTROY_OPTIONS, dbFolderOf, destroyExports, destroyedEntry, providerChanged, removeEmptyScopes, settleExportsLeft, settleRemains, toDestroy } from "./_db.mjs";
 import { getSecret, sessionStatus } from "../vault/vault.mjs";
+import { KEPT_IN as FACADE_KEYS_IN } from "../db/credentials.mjs";
+import { KEPT_IN as CLOCK_KEYS_IN } from "../clock/credentials.mjs";
 import { tokenMatches, moreSpecificOwner } from "../_match.mjs";
 import { spawnSpec } from "../_spawn.mjs";
-import { vercelContext, deleteProject } from "../_vercel-projects.mjs";
+import { openHost } from "../host/host.mjs";
+import { openForge } from "../forge/forge.mjs";
 import { trimIndex } from "./_memory-index.mjs";
-import { deleteRight, repositoryToDelete } from "./_github-repo.mjs";
+import { deleteProjectRepository, pauseExportAutomation } from "./_repository.mjs";
+import { openDns } from "../dns/dns.mjs";
+import { KEPT_IN as DNS_KEYS_IN } from "../dns/credentials.mjs";
+import { KEPT_IN as EMAIL_KEYS_IN } from "../email/credentials.mjs";
+import { removeNamedRecords, removeNamedRoutes, revokeNamedDomains, revokeOwnKeys, unlistedNamed } from "./_zone.mjs";
+import { destroyFormerStack } from "./_former.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -74,7 +128,19 @@ function arg(name) {
 const INVENTORY_PATH = arg("--inventory");
 const SCOPE_JSON = arg("--scope");
 const CONFIRM = arg("--confirm");
-const VERCEL_CHOICE = (arg("--vercel-project") || "").split(",").map((s) => s.trim()).filter(Boolean);
+const STORAGE_BACKUP = arg("--storage-backup");
+const DB_BACKUP = arg("--db-backup");
+const HOST_CHOICE = (arg("--host-site") || "").split(",").map((s) => s.trim()).filter(Boolean);
+const listArg = (name) => (arg(name) || "").split(",").map((s) => s.trim()).filter(Boolean);
+// What the project leaves in the DNS and the routing of its addresses, and the Workers of an
+// earlier version, go only when named (decision D2), each by what the inventory calls it.
+const NAMED = {
+  records: listArg("--dns-records"),
+  zones: listArg("--zones").map((z) => z.toLowerCase().replace(/\.$/, "")),
+  routes: listArg("--routes"),
+  workers: listArg("--workers").map((w) => w.toLowerCase()),
+  emailDomains: listArg("--email-domains").map((d) => d.toLowerCase().replace(/\.$/, "")),
+};
 if (!INVENTORY_PATH || !SCOPE_JSON) {
   console.error("Usage: node execute-deletions.mjs --inventory <path.json> --scope <json-array> --confirm <project-name>");
   process.exit(1);
@@ -91,13 +157,13 @@ try {
   inventory = JSON.parse(readFileSync(INVENTORY_PATH, "utf8"));
 } catch (e) {
   console.error(
-    `Refuse : l'inventaire ${INVENTORY_PATH} est illisible (${e.message}). Rien n'est supprime.\n` +
-      "Relancer la phase d'inventaire, puis cette commande avec le chemin qu'elle affiche.",
+    `Refused: the inventory ${INVENTORY_PATH} cannot be read (${e.message}). Nothing was deleted.\n` +
+      "Run the inventory phase again, then this command with the path it prints.",
   );
   process.exit(7);
 }
 if (!inventory || typeof inventory !== "object" || typeof inventory.project !== "string" || !inventory.project.trim()) {
-  console.error(`Refuse : l'inventaire ${INVENTORY_PATH} ne dit pas quel projet il decrit. Rien n'est supprime.`);
+  console.error(`Refused: the inventory ${INVENTORY_PATH} does not say which project it describes. Nothing was deleted.`);
   process.exit(7);
 }
 let scope;
@@ -107,8 +173,18 @@ try {
   console.error(`Invalid --scope JSON: ${SCOPE_JSON}`);
   process.exit(1);
 }
-const ALL_CATEGORIES = ["vercel", "neon", "r2", "workers", "dns", "db-backup", "cron-jobs", "render", "stripe-webhooks", "upstash", "email-routing", "memory", "github"];
-if (scope.length === 1 && scope[0] === "all") scope = ALL_CATEGORIES;
+const ALL_CATEGORIES = ["host", "db", "storage", "workers", "dns", "db-backup", "cron-jobs", "stripe-webhooks", "upstash", "email-routing", "email-keys", "email-domains", "memory", "repository", "former-stack"];
+// Kept unless named (decision D2): "all" leaves them out, and naming an item puts its category in.
+const NAMED_ONLY = ["dns", "email-routing", "email-domains", "workers"];
+// A project without a forge (the European stack needs none: its host builds the site from this
+// machine) has no repository: the category is not part of its deletion, and nothing is said of it.
+const NO_FORGE = inventory.repository?.none === true;
+if (scope.length === 1 && scope[0] === "all") scope = ALL_CATEGORIES.filter((c) => !NAMED_ONLY.includes(c));
+if (NAMED.records.length || NAMED.zones.length) scope = [...new Set([...scope, "dns"])];
+if (NAMED.routes.length) scope = [...new Set([...scope, "email-routing"])];
+if (NAMED.workers.length) scope = [...new Set([...scope, "workers"])];
+if (NAMED.emailDomains.length) scope = [...new Set([...scope, "email-domains"])];
+if (NO_FORGE) scope = scope.filter((c) => c !== "repository");
 const scopeSet = new Set(scope);
 
 const PROJECT = inventory.project;
@@ -116,9 +192,28 @@ const PROJECT = inventory.project;
 // real target is known.
 if (!CONFIRM || CONFIRM.trim().toLowerCase() !== String(PROJECT).trim().toLowerCase()) {
   console.error(
-    `Refuse : ces suppressions sont irreversibles et visent le projet "${PROJECT}".\n` +
-      "Relancer avec --confirm \"" + PROJECT + "\" pour confirmer la cible.",
+    `Refused: these deletions cannot be undone, and they aim at the project "${PROJECT}".\n` +
+      "Run again with --confirm \"" + PROJECT + "\" to confirm the target.",
   );
+  process.exit(7);
+}
+// A category nobody knows deletes nothing, silently: refused instead, before anything leaves.
+const unknownCategories = [...scopeSet].filter((c) => !ALL_CATEGORIES.includes(c));
+if (unknownCategories.length) {
+  console.error(`Invalid --scope: unknown categor${unknownCategories.length > 1 ? "ies" : "y"} ${unknownCategories.join(", ")} (known: ${ALL_CATEGORIES.join(", ")}). Nothing was deleted.`);
+  process.exit(1);
+}
+// An inventory written before the host's facade names its site section otherwise: the site would
+// be skipped as "not found". Refused, with the remedy.
+if (scopeSet.has("host") && !("host" in inventory)) {
+  console.error("Refused: this inventory comes from an earlier version (it has no host section for the site). Run the inventory phase again. Nothing was deleted.");
+  process.exit(7);
+}
+// A named item the inventory does not list is refused before anything is deleted: an identifier
+// typed by hand, or taken from another project's inventory, never reaches the zone.
+const unlisted = unlistedNamed(inventory, NAMED);
+if (unlisted.length) {
+  console.error(`Refused: ${unlisted.join(", ")}: not in this project's inventory, or kept as shared. Nothing was deleted.`);
   process.exit(7);
 }
 const CF_ACCOUNT_ID = inventory.cloudflareAccountId;
@@ -129,63 +224,81 @@ const OWNER_CANDIDATES = Array.isArray(inventory.ownerCandidates) ? inventory.ow
 // ─── env ───────────────────────────────────────────────────────────────────
 function readUserEnvSync(name) {
   const helper = join(PLUGIN_ROOT, "scripts", "_read-user-env.mjs");
-  if (!existsSync(helper)) return process.env[name] || "";
+  // Missing, the plugin is damaged: never read as "no such key here" (a deletion would be skipped).
+  { const damaged = missingScript(helper); if (damaged) throw new Error(damaged); }
   const r = spawnSync("node", [helper, name], { encoding: "utf8" });
   if (r.status !== 0) return process.env[name] || "";
   return (r.stdout || "").trim();
 }
 // What in the inventory says a category has something to delete. A key is read
-// only for a category that is in scope AND has something: a run limited to
-// Vercel, or a project that only has a site, never touches the vault (which
-// also lets the recette drive it).
+// only for a category that is in scope AND has something: a run limited to the
+// site, or a project that only has a site, never touches the vault itself (the
+// host's facade reads its own credential), which also lets the recette drive it.
 const HAS = {
-  neon: () => inventory.neon?.found === true,
-  r2: () => inventory.r2?.found === true,
-  workers: () => inventory.workers?.found === true,
-  dns: () => inventory.dns?.found === true,
+  db: () => inventory.db?.found === true,
+  storage: () => inventory.storage?.found === true,
+  workers: () => NAMED.workers.length > 0,
+  dns: () => NAMED.records.length > 0 || NAMED.zones.length > 0,
   "db-backup": () => inventory.dbBackup?.isTarget === true,
   "cron-jobs": () => inventory.cronJobs?.found === true,
-  "email-routing": () => inventory.emailRouting?.found === true,
-  render: () => inventory.render?.found === true,
+  "email-routing": () => NAMED.routes.length > 0,
+  // A key not read at the inventory (found: null) is deleted by its id too (_zone.mjs, 22/11/2026).
+  "email-keys": () => (inventory.email?.keys ?? []).some((k) => k.found === true || k.found === null),
+  "email-domains": () => NAMED.emailDomains.length > 0,
   "stripe-webhooks": () => inventory.stripe?.webhooksFound === true,
+  "former-stack": () => inventory.formerStack?.found === true,
 };
 const toDelete = (...categories) => categories.filter((c) => scopeSet.has(c) && HAS[c]?.() === true);
 const needs = (...categories) => toDelete(...categories).length > 0;
-// The categories each vault key serves. "db-backup" is here although this file
-// never uses the token for it: its removal redeploys the shared worker, and the
-// script it delegates to reads the same key in the same vault.
-const CLOUDFLARE_CATEGORIES = ["r2", "workers", "dns", "db-backup", "cron-jobs", "email-routing"];
-const CLOUDFLARE_API_TOKEN = !needs(...CLOUDFLARE_CATEGORIES) ? "" : (() => { try { return getSecret("CLOUDFLARE", "api_token"); } catch { return readUserEnvSync("CLOUDFLARE_API_TOKEN") || readUserEnvSync("CF_API_TOKEN") || process.env.CLOUDFLARE_API_TOKEN || ""; } })();
-const NEON_API_KEY = !needs("neon") ? "" : (() => { try { return getSecret("NEON", "api_key"); } catch { return readUserEnvSync("NEON_API_KEY") || process.env.NEON_API_KEY || ""; } })();
-// Render: the vault first, where `_setup-render` stores the key.
-const RENDER_API_KEY = !needs("render") ? "" : (() => { try { return getSecret("RENDER", "api_key"); } catch { return readUserEnvSync("RENDER_API_KEY") || process.env.RENDER_API_KEY || ""; } })();
+// The keys this file reads itself (every other one is read by a facade), each with the
+// categories that wait for it: read only when one of them has something to delete.
+const directKeys = [];
+function directKey(categories, read) {
+  const value = needs(...categories) ? read() : "";
+  directKeys.push({ categories, value });
+  return value;
+}
+const CLOUDFLARE_API_TOKEN = directKey(["workers"], () => { try { return getSecret("CLOUDFLARE", "api_token"); } catch { return readUserEnvSync("CLOUDFLARE_API_TOKEN") || readUserEnvSync("CF_API_TOKEN") || process.env.CLOUDFLARE_API_TOKEN || ""; } });
 const STRIPE_SECRET_KEY = !needs("stripe-webhooks") ? "" : readUserEnvSync("STRIPE_SECRET_KEY") || process.env.STRIPE_SECRET_KEY || "";
 
 // ─── the vault, before anything is deleted ─────────────────────────────────
-// With the vault locked or expired and no key in the environment, this run
-// used to delete what needs no key (the site at its host), then fail on the
-// rest behind "NEON_API_KEY missing": half a deletion, and a message that sends
-// the person looking for a key that exists (seen on 25/09/2026 and 29/09/2026:
-// the vault had expired between the scope's validation and the execution).
-// Refused as a whole instead, before the first deletion, with the vault's own
-// exit codes (2 locked, 3 expired): unlock it, then run the same command again.
-// A key that is truly absent from an OPEN vault is another matter: that
-// category fails by itself, with its message, and the others go on.
-const KEYED = [
-  { item: "CLOUDFLARE", value: CLOUDFLARE_API_TOKEN, waiting: toDelete(...CLOUDFLARE_CATEGORIES) },
-  { item: "NEON", value: NEON_API_KEY, waiting: toDelete("neon") },
-  { item: "RENDER", value: RENDER_API_KEY, waiting: toDelete("render") },
+// With the vault locked or expired, this run used to delete what needs nothing
+// from it (the site, at a host that keeps its own sign-in), then fail on the
+// rest behind a closed vault: half a deletion, and a message that sends the
+// person looking for a key that exists (seen on 25/09/2026 and 29/09/2026: the
+// vault had expired between the scope's validation and the execution). Refused
+// as a whole instead, before the first deletion, with the vault's own exit
+// codes (2 locked, 3 expired): open it, then run the same command again.
+// The database, the storage and the clock read their key through their facade,
+// where a closed vault is never a reason to look elsewhere. The keys read
+// above keep their fallback on the environment: they only count when they
+// could not be read. A key truly absent from an OPEN vault is another matter:
+// that category fails by itself, with its message, and the others go on.
+const NEED_THE_VAULT = [
+  ...(FACADE_KEYS_IN === "vault" ? toDelete("db", "storage", "former-stack") : []),
+  ...(CLOCK_KEYS_IN === "vault" ? toDelete("db-backup", "cron-jobs") : []),
+  ...(DNS_KEYS_IN === "vault" ? toDelete("dns", "email-routing") : []),
+  ...(EMAIL_KEYS_IN === "vault" ? toDelete("email-keys", "email-domains") : []),
+  ...directKeys.filter((k) => !k.value).flatMap((k) => toDelete(...k.categories)),
 ];
-const unread = KEYED.filter((k) => k.waiting.length > 0 && !k.value);
-if (unread.length > 0) {
+if (NEED_THE_VAULT.length > 0) {
   const vault = (() => { try { return sessionStatus(); } catch { return "unknown"; } })();
   if (vault === "locked" || vault === "expired") {
     console.error(
-      `Refuse : le coffre est ${vault === "expired" ? "expire" : "verrouille"}, et ${unread.flatMap((k) => k.waiting).join(", ")} ` +
-        `ne peuvent pas etre supprimes sans les cles qu'il garde (${unread.map((k) => k.item).join(", ")}). RIEN n'est supprime, le site compris.\n` +
-        "Ouvrir le coffre (_ensure-vault), puis relancer cette commande telle quelle : l'inventaire reste valable.",
+      `Refused: the vault is ${vault === "expired" ? "expired" : "locked"}, and ${NEED_THE_VAULT.join(", ")} ` +
+        "cannot be deleted without the keys it keeps. NOTHING was deleted, the site included.\n" +
+        "Open the vault (_ensure-vault), then run this command again as it is: the inventory stays valid.",
     );
     process.exit(vault === "expired" ? 3 : 2);
+  }
+  // A tool that did not answer in time: the vault is not closed, and nothing starts all the same,
+  // since a deletion that cannot read its keys would stop halfway. A code of its own (9).
+  if (vault === "unresponsive") {
+    console.error(
+      `Stopped: the vault's tool did not answer in time, and ${NEED_THE_VAULT.join(", ")} cannot be deleted without the keys the vault keeps. NOTHING was deleted, the site included.\n` +
+        "The vault is NOT closed: do not unlock it again. The computer may be too busy, or its network not there yet: run this command again as it is in a moment, the inventory stays valid.",
+    );
+    process.exit(9);
   }
 }
 
@@ -213,91 +326,110 @@ function runCmdSync(cmd, args, opts = {}) {
 
 // ─── deletion functions ────────────────────────────────────────────────────
 
-// By id and team, never by bare name: `vercel project rm <name>` acts on the
-// team the CLI is set to, which missed a project living in the account's other
-// team (2026-09-17). Projects designated by the folder's link or by the
-// manifest are always deleted; candidates found by their name alone only when
-// there is no doubt, or when the user picked them (--vercel-project).
+// By identifier and space, through the host's facade, never by a bare name: a name designates a
+// site inside ONE space of the host's account, and a deletion aimed by name once missed a site
+// living in the account's other space (2026-09-17). Sites designated by the folder's link or by
+// the manifest are always deleted; candidates found by their name alone only when there is no
+// doubt, or when the user picked them (--host-site). Each deletion is checked at the host.
 const isTrusted = (p) => p.via !== "name" || p.declared === true;
 
-async function deleteVercel() {
-  const v = inventory.vercel;
-  if (!v?.found) return { status: "skipped", reason: "not found in inventory" };
-  if (!Array.isArray(v.projects) || v.projects.length === 0) {
-    return {
-      status: "failed",
-      error: "this inventory does not say which team each Vercel project belongs to (older version): run the inventory again",
-    };
+/** The host's module the sites were deleted with, kept for what is asked of it once everything
+ *  else of the project is gone (the project's empty scope, below). */
+let hostModule = null;
+
+async function deleteHost() {
+  const h = inventory.host;
+  if (!h?.found) return { status: "skipped", reason: "not found in inventory" };
+  if (!Array.isArray(h.projects) || h.projects.length === 0 || h.projects.some((p) => !p.id)) {
+    return { status: "failed", error: "this inventory does not list each site with its identifier (older version): run the inventory again" };
   }
-  const trusted = v.projects.filter(isTrusted);
-  const guesses = v.projects.filter((p) => !isTrusted(p));
+  const trusted = h.projects.filter(isTrusted);
+  const guesses = h.projects.filter((p) => !isTrusted(p));
   let chosen = guesses;
-  if (VERCEL_CHOICE.length) {
-    const unknown = VERCEL_CHOICE.filter((id) => !v.projects.some((p) => p.id === id));
+  if (HOST_CHOICE.length) {
+    const unknown = HOST_CHOICE.filter((id) => !h.projects.some((p) => p.id === id));
     if (unknown.length) {
-      return { status: "failed", error: `--vercel-project names projects the inventory does not list: ${unknown.join(", ")}` };
+      return { status: "failed", error: `--host-site names sites the inventory does not list: ${unknown.join(", ")}` };
     }
-    chosen = guesses.filter((p) => VERCEL_CHOICE.includes(p.id));
-  } else if (v.ambiguous) {
+    chosen = guesses.filter((p) => HOST_CHOICE.includes(p.id));
+  } else if (h.ambiguous) {
     return {
       status: "failed",
       needsChoice: true,
-      error: "several Vercel projects answer to this name: nothing deleted until the user picks (--vercel-project <id>)",
-      choices: guesses.map(({ id, name, teamId, teamSlug, teamName }) => ({ id, name, teamId, teamSlug, teamName })),
+      error: "several sites answer to this name: nothing deleted until the user picks (--host-site <id>)",
+      choices: guesses.map(({ id, name, scope, space }) => ({ id, name, scope: scope ?? null, space: space ?? null })),
     };
   }
   const targets = [...trusted, ...chosen];
-  if (targets.length === 0) return { status: "skipped", reason: "no Vercel project picked" };
+  if (targets.length === 0) return { status: "skipped", reason: "no site picked" };
 
-  const ctx = vercelContext();
+  let st;
+  try {
+    st = await openHost({ projectDir: inventory.localDir?.exists && inventory.localDir.path ? inventory.localDir.path : process.cwd() });
+  } catch (e) {
+    return { status: "failed", error: `the host could not be reached: ${e?.message || e}${e?.procedure ? ` (procedure: ${e.procedure})` : ""}` };
+  }
+  if (h.provider && h.provider !== st.provider) {
+    return { status: "failed", error: `the inventory was made with the host ${h.provider}, this project now resolves ${st.provider}: run the inventory again` };
+  }
+  hostModule = st.module;
   const results = [];
   for (const t of targets) {
-    const team = t.teamSlug || t.teamName || t.teamId || "personal scope";
-    results.push({ id: t.id, name: t.name, team, ...(await deleteProject(ctx, t)) });
+    const space = t.space || t.scope || "personal space";
+    try {
+      const r = await st.module.destroyApp({ id: t.id, name: t.name, scope: t.scope ?? null }, { confirm: t.name });
+      // The keys limited to this site, made for its continuous integration (/add-collab), are the
+      // account's: they would outlive the site in its list of keys. Removed once the site is gone,
+      // best effort (a refusal is said, the deletion stands).
+      let keys = {};
+      if (typeof st.module.removeProjectAccess === "function") {
+        try {
+          const removed = (await st.module.removeProjectAccess({ id: t.id, name: t.name, scope: t.scope ?? null })).removed;
+          if (removed.length) keys = { keysRemoved: removed };
+        } catch (e) {
+          keys = { keysNote: `the site's keys could not be removed: ${String(e?.message || e).slice(0, 200)}${e?.procedure ? ` (procedure: ${e.procedure})` : ""}` };
+        }
+      }
+      results.push({ id: t.id, name: t.name, space, status: r.absent ? "absent" : "deleted", verified: r.absent ? true : r.verified, ...(r.reason ? { note: r.reason } : {}), ...(Array.isArray(r.remains) && r.remains.length ? { remains: r.remains } : {}), ...keys });
+    } catch (e) {
+      results.push({ id: t.id, name: t.name, space, status: "failed", error: `${e?.message || e}${e?.procedure ? ` (procedure: ${e.procedure})` : ""}` });
+    }
   }
   const failures = results.filter((r) => r.status === "failed");
   if (failures.length === results.length) {
-    return { status: "failed", results, error: failures.map((r) => `${r.name} (${r.team}): ${r.error}`).join(" | ") };
+    return { status: "failed", results, error: failures.map((r) => `${r.name} (${r.space}): ${r.error}`).join(" | ") };
   }
   return { status: failures.length ? "partial" : "deleted", results };
 }
 
-async function deleteNeon() {
-  if (!inventory.neon?.found) return { status: "skipped", reason: "not found in inventory" };
-  if (!NEON_API_KEY) return { status: "failed", error: "NEON_API_KEY missing" };
+async function deleteDatabase() {
+  const section = inventory.db;
+  if (!section?.found) return { status: "skipped", reason: "not found in inventory" };
+  // Rule 3 of scripts/db/contract.mjs: a database is only destroyed after a backup of its
+  // data, or the person's explicit refusal of one. The stored files had this gate, the
+  // database (the one resource whose loss is total, its backups included) had none.
+  if (DB_BACKUP !== "yes" && DB_BACKUP !== "refused") {
+    return { status: "failed", error: "--db-backup yes|refused is required: destroying the database destroys its automatic backups with it" };
+  }
+  let db;
+  try {
+    // The project's folder, as the inventory read it (revue finale, 2.6), and the same provider.
+    db = await openDb({ projectDir: dbFolderOf(inventory, process.cwd()) });
+  } catch (e) {
+    return { status: "failed", error: e?.message || String(e) };
+  }
+  const changed = providerChanged(section, db.provider);
+  if (changed) return { status: "failed", error: changed };
   const results = [];
-  for (const p of inventory.neon.projects) {
-    const r = await fetch(`https://console.neon.tech/api/v2/projects/${p.id}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${NEON_API_KEY}` },
-    });
-    if (r.ok) {
-      results.push({ id: p.id, name: p.name, status: "deleted" });
-    } else {
-      results.push({ id: p.id, name: p.name, status: "failed", error: await r.text().catch(() => `HTTP ${r.status}`) });
+  for (const p of section.projects) {
+    try {
+      const r = await db.module.destroyDatabase(toDestroy(p), { confirm: p.name, backedUp: DB_BACKUP === "yes" ? true : "refused", ...DESTROY_OPTIONS });
+      results.push(destroyedEntry(p, r));
+    } catch (e) {
+      results.push({ id: p.id, name: p.name, status: "failed", error: e?.message || String(e) });
     }
   }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
-}
-
-// REST API, not `wrangler r2 bucket delete`: wrangler reads its credentials from
-// the process ENV, and since the vault migration the token only lives in the
-// CLOUDFLARE_API_TOKEN constant above - every wrangler call failed with
-// "necessary to set a CLOUDFLARE_API_TOKEN…" (same root cause as the scanR2 bug).
-// The EU jurisdiction is selected by the `cf-r2-jurisdiction` header, the REST
-// equivalent of wrangler's `-J eu`.
-//
-// Cloudflare refuses to delete a bucket that still holds objects, so it is
-// emptied first. No S3 key pair is needed for that: the account API token can
-// list AND delete objects through the v4 API (`/objects`), something the
-// wrangler CLI cannot do - it has get/put/delete but no `list`.
-// Careful with this endpoint family: a failed object delete answers HTTP 200
-// with `success: false` in the body, so the HTTP status alone is not a verdict.
-function r2Headers(jurisdiction) {
-  const headers = { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` };
-  if (jurisdiction === "eu") headers["cf-r2-jurisdiction"] = "eu";
-  return headers;
+  return { status: outcomeOf(results), results };
 }
 
 function cfErrorMessage(body, fallback) {
@@ -308,122 +440,97 @@ function cfErrorMessage(body, fallback) {
   return (body || "").slice(0, 300) || fallback;
 }
 
-// Encode each path segment but keep the "/" separators of the key.
-const encodeKey = (key) => key.split("/").map(encodeURIComponent).join("/");
-
-async function emptyR2Bucket(bucketName, jurisdiction) {
-  const headers = r2Headers(jurisdiction);
-  const base = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/r2/buckets/${encodeURIComponent(bucketName)}`;
-  let deleted = 0;
-  const errors = [];
-  // Re-list from scratch after each batch: a cursor taken before the deletions
-  // would no longer be valid. Bounded to stay safe on a runaway bucket.
-  for (let round = 0; round < 200; round++) {
-    const res = await fetch(`${base}/objects?per_page=1000`, { headers }).catch((e) => ({ ok: false, statusText: String(e) }));
-    if (!res.ok) {
-      errors.push(`list: ${res.status ? `HTTP ${res.status}` : res.statusText}`);
-      break;
-    }
-    const body = await res.json().catch(() => null);
-    if (!body || body.success === false) {
-      errors.push(`list: ${cfErrorMessage(JSON.stringify(body || {}), "unreadable response")}`);
-      break;
-    }
-    const keys = (body.result || []).map((o) => o.key);
-    if (keys.length === 0) return { emptied: true, deleted, errors };
-
-    // Modest concurrency: fast enough on thousands of objects, gentle on the API.
-    const CONCURRENCY = 8;
-    let cursor = 0;
-    let deletedThisRound = 0;
-    await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, keys.length) }, async () => {
-        while (cursor < keys.length) {
-          const key = keys[cursor++];
-          const d = await httpDelete(`${base}/objects/${encodeKey(key)}`, headers);
-          // HTTP 200 + success:false = the delete did NOT happen.
-          let ok = d.ok;
-          if (ok && d.body) {
-            try { ok = JSON.parse(d.body).success !== false; } catch {}
-          }
-          if (ok) {
-            deleted++;
-            deletedThisRound++;
-          } else if (errors.length < 10) {
-            errors.push(`${key}: ${cfErrorMessage(d.body, `HTTP ${d.status}`)}`);
-          }
-        }
-      }),
-    );
-    // A full round that removed nothing will never converge: stop there.
-    if (deletedThisRound === 0) {
-      errors.push(`${keys.length} object(s) left: none could be deleted`);
-      break;
-    }
+// The storage, through the storage facade (scripts/storage/storage.mjs): each bucket of
+// the inventory is emptied then destroyed, with its residency, only after a backup or
+// the person's explicit refusal of one, and never when the manifest declares it shared.
+async function deleteStorage() {
+  if (!inventory.storage?.found) return { status: "skipped", reason: "not found in inventory" };
+  if (STORAGE_BACKUP !== "yes" && STORAGE_BACKUP !== "refused") {
+    return { status: "failed", error: "--storage-backup yes|refused is required: the stored files are in no other backup" };
   }
-  return { emptied: errors.length === 0, deleted, errors };
-}
-
-async function deleteR2() {
-  if (!inventory.r2?.found) return { status: "skipped", reason: "not found in inventory" };
-  if (!CLOUDFLARE_API_TOKEN) return { status: "failed", error: "CLOUDFLARE_API_TOKEN missing (vault locked?)" };
-  if (!CF_ACCOUNT_ID) return { status: "failed", error: "Cloudflare account id missing from the inventory" };
+  const storageFacade = await import("../storage/storage.mjs");
+  const st = await storageFacade.openStorage({ projectDir: inventory.storage.projectDir || process.cwd() });
   const results = [];
-  for (const bucket of inventory.r2.buckets) {
-    const empty = await emptyR2Bucket(bucket.name, bucket.jurisdiction);
-    const r = await httpDelete(
-      `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/r2/buckets/${encodeURIComponent(bucket.name)}`,
-      r2Headers(bucket.jurisdiction),
-    );
-    if (r.ok) {
-      results.push({ ...bucket, status: "deleted", objectsDeleted: empty.deleted });
-    } else {
-      results.push({
-        ...bucket,
-        status: "failed",
-        objectsDeleted: empty.deleted,
-        error: `HTTP ${r.status} - ${cfErrorMessage(r.body, "no detail")}` +
-          (empty.errors.length ? ` | emptying: ${empty.errors.slice(0, 3).join("; ")}` : ""),
+  for (const bucket of inventory.storage.buckets) {
+    try {
+      const r = await storageFacade.destroy(st, { name: bucket.name, residency: bucket.residency }, {
+        confirm: bucket.name,
+        backedUp: STORAGE_BACKUP === "yes" ? true : "refused",
       });
+      // The site's own key the harness made for the bucket goes with it; what could not be removed is said.
+      results.push({ ...bucket, status: "deleted", objectsDeleted: r.objectsDeleted, ...(r.siteKeyRemoved ? { siteKeyRemoved: r.siteKeyRemoved } : {}), ...(r.siteKeyLeft ? { siteKeyLeft: r.siteKeyLeft } : {}) });
+    } catch (e) {
+      results.push({ ...bucket, status: "failed", error: e.message, ...(e.objectsDeleted ? { objectsDeleted: e.objectsDeleted } : {}) });
     }
   }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
+  return { status: outcomeOf(results), results };
 }
 
+// What the manifest declares at a provider the project no longer uses, with the module of its
+// own provider (_former.mjs). A database and stored files there wait for the same answers about
+// a backup as the project's own: without them, they are not touched.
+async function deleteFormerStack() {
+  if (!inventory.formerStack?.found) return { status: "skipped", reason: "nothing of a former stack in the inventory" };
+  const storageFacade = await import("../storage/storage.mjs");
+  const answer = (a) => (a === "yes" ? true : a === "refused" ? "refused" : null);
+  return destroyFormerStack(inventory.formerStack, {
+    projectDir: inventory.localDir?.exists && inventory.localDir.path ? inventory.localDir.path : process.cwd(),
+    backups: { db: answer(DB_BACKUP), storage: answer(STORAGE_BACKUP) },
+    open: { openHost, openDb, openStorage: storageFacade.openStorage, storageDestroy: storageFacade.destroy },
+  });
+}
+
+// The Workers an earlier version left, those the person named and only them (decision D2).
 async function deleteWorkers() {
-  if (!inventory.workers?.found) return { status: "skipped", reason: "not found in inventory" };
+  const named = (inventory.workers?.workers ?? []).filter((w) => NAMED.workers.includes(String(w.id).toLowerCase()));
+  if (!named.length) return { status: "skipped", reason: "kept: no Worker named" };
   if (!CLOUDFLARE_API_TOKEN) return { status: "failed", error: "CLOUDFLARE_API_TOKEN missing" };
   const results = [];
-  for (const w of inventory.workers.workers) {
+  for (const w of named) {
     const r = await httpDelete(
       `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/${w.id}`,
       { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` },
     );
     results.push({ id: w.id, status: r.ok ? "deleted" : "failed", ...(r.ok ? {} : { error: r.body.slice(0, 300) }) });
   }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
+  return { status: outcomeOf(results), results };
 }
 
-async function deleteDns() {
-  if (!inventory.dns?.found) return { status: "skipped", reason: "not found in inventory" };
-  if (!CLOUDFLARE_API_TOKEN) return { status: "failed", error: "CLOUDFLARE_API_TOKEN missing" };
-  const results = [];
-  for (const rec of inventory.dns.records) {
-    const r = await httpDelete(
-      `https://api.cloudflare.com/client/v4/zones/${rec.zoneId}/dns_records/${rec.recordId}`,
-      { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` },
-    );
-    results.push({ recordId: rec.recordId, name: rec.name, status: r.ok ? "deleted" : "failed", ...(r.ok ? {} : { error: r.body.slice(0, 300) }) });
+// The zone host, opened once (its key read then) for what the person named in the zone and in the
+// routing of its addresses (_zone.mjs: only those, each read back gone).
+let zoneHost = null;
+const theZoneHost = () => (zoneHost ??= openDns({ projectDir: inventory.localDir?.path || process.cwd() }));
+// A record a registrar wrote (D3) needs no zone host: it is removed at its registrar, the project's
+// folder given for its manifest (C2).
+const deleteDns = () => removeNamedRecords(theZoneHost, inventory.dns, { ...NAMED, projectDir: inventory.localDir?.path || process.cwd() });
+
+// ─── the clock: backups, scheduled routes, reminders ───────────────────────
+// Through the clock facade, one change at a time (each one deploys the clock), after the
+// database. What is removed, and how, lives in _clock.mjs (its recette runs in memory); here the
+// clock is opened once, its key read at that moment, after the parallel batch.
+let clockSt = null;
+async function theClock() {
+  clockSt ??= await openClock({ projectDir: inventory.localDir?.path || process.cwd(), eager: true });
+  return clockSt.module;
+}
+
+/** Runs one of _clock.mjs's removals on the opened clock; a clock that cannot be opened (no key,
+ *  a closed vault) is a failure of that step, never a crash of the others. */
+async function onClock(run) {
+  let clock;
+  try {
+    clock = await theClock();
+  } catch (e) {
+    return { status: "failed", error: String(e?.message || e).slice(0, 500) };
   }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
+  return run(clock);
 }
 
 async function deleteDbBackup() {
-  if (!inventory.dbBackup?.isTarget) return { status: "skipped", reason: "not a backup target" };
-  // Delegate to the dedicated script
+  const b = inventory.dbBackup;
+  if (!b?.isTarget) return { status: "skipped", reason: "not a backup target" };
+  if (b.source === "clock") return onClock((clock) => removeBackup(clock, b));
+  // The standalone backup worker of versions before 2.5: its own script.
   const r = runCmdSync("node", [
     join(__dirname, "db-backup-remove-target.mjs"),
     "--project",
@@ -439,122 +546,19 @@ async function deleteDbBackup() {
   }
 }
 
-// Re-read the shared-worker registry from disk (post-removal guard for the
-// per-project secret). Returns the jobs array, or null when unreadable.
-function readRegistryJobs() {
-  const jobsPath = join(homedir(), ".hypervibe-jobs", "jobs.js");
-  if (!existsSync(jobsPath)) return null;
-  try {
-    const raw = readFileSync(jobsPath, "utf8");
-    const m = raw.match(/export default\s*([\s\S]*?);?\s*$/);
-    if (!m) return null;
-    const registry = JSON.parse(m[1]);
-    return Array.isArray(registry.jobs) ? registry.jobs : null;
-  } catch {
-    return null;
-  }
-}
-
-function readSharedWorkerName() {
-  try {
-    const toml = readFileSync(join(homedir(), ".hypervibe-jobs", "wrangler.toml"), "utf8");
-    const m = toml.match(/^\s*name\s*=\s*"([^"]+)"/m);
-    if (m) return m[1];
-  } catch {}
-  return "hypervibe-jobs";
-}
-
 async function deleteCronJobs() {
-  if (!inventory.cronJobs?.found) return { status: "skipped", reason: "no cron jobs on the shared worker" };
-  const registerPath = join(PLUGIN_ROOT, "scripts", "shared-worker", "register.mjs");
-  // Make the Cloudflare token visible to register.mjs even when this process
-  // resolved it from the vault (readUserEnv checks process.env first).
-  const spawnEnv = { ...process.env };
-  if (CLOUDFLARE_API_TOKEN) {
-    spawnEnv.CLOUDFLARE_API_TOKEN = CLOUDFLARE_API_TOKEN;
-    spawnEnv.CF_API_TOKEN = CLOUDFLARE_API_TOKEN;
-  }
-
-  const results = [];
-  for (const job of inventory.cronJobs.jobs) {
-    // Remove by REGISTRY name (composite <project>-<task> since 2026-07-05);
-    // the jobs were matched by their `project` field at discovery time.
-    const r = spawnSync("node", [registerPath, "--remove", "--name", job.name], {
-      encoding: "utf8",
-      env: spawnEnv,
-    });
-    let rep = null;
-    try {
-      const line = (r.stdout || "").trim().split("\n").filter(Boolean).pop();
-      rep = line ? JSON.parse(line) : null;
-    } catch {
-      rep = null;
-    }
-    if (r.status === 0 && rep && rep.ok) {
-      results.push({ name: job.name, url: job.url, status: "deleted", workerDeployed: rep.deployed === true });
-    } else if (rep && /No job named/i.test(rep.error || "")) {
-      // Registry changed between discovery and execution: already gone.
-      results.push({ name: job.name, url: job.url, status: "deleted", note: "already absent from the registry" });
-    } else {
-      results.push({
-        name: job.name,
-        url: job.url,
-        status: "failed",
-        error: ((rep && rep.error) || r.stderr || r.stdout || "").slice(0, 300),
-      });
-    }
-  }
-
-  // Drop the per-project worker secret (CRON_SECRET_<PROJECT>) once NO
-  // registry job of the project remains. Re-read from disk: a failed removal
-  // above (or a concurrent registration) must keep the secret alive.
-  const secretName = inventory.cronJobs.secretName;
-  let secret = null;
-  if (secretName) {
-    const remaining = readRegistryJobs();
-    const stillUsed = remaining === null
-      ? true // cannot verify the registry: do not touch the secret
-      : remaining.some(
-          (j) =>
-            j.secretName === secretName ||
-            (j.kind === "ping" && (j.project || "").toLowerCase() === PROJECT.toLowerCase()),
-        );
-    if (stillUsed) {
-      secret = {
-        name: secretName,
-        status: "kept",
-        reason: remaining === null ? "registry unreadable, not verified" : "still referenced by a registry job",
-      };
-    } else if (!CLOUDFLARE_API_TOKEN || !CF_ACCOUNT_ID) {
-      secret = { name: secretName, status: "kept", reason: "Cloudflare token or account id missing" };
-    } else {
-      const workerName = readSharedWorkerName();
-      const r = await httpDelete(
-        `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/${workerName}/secrets/${secretName}`,
-        { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` },
-      );
-      if (r.ok) secret = { name: secretName, status: "deleted", worker: workerName };
-      else if (r.status === 404) secret = { name: secretName, status: "absent", worker: workerName };
-      else secret = { name: secretName, status: "failed", error: r.body.slice(0, 300) };
-    }
-  }
-
-  const anyFail = results.some((x) => x.status === "failed") || secret?.status === "failed";
-  return { status: anyFail ? "partial" : "deleted", results, secret };
+  const c = inventory.cronJobs;
+  if (!c?.found) return { status: "skipped", reason: "no scheduled task on the clock" };
+  return onClock((clock) => removeRoutes(clock, c, PROJECT));
 }
 
-async function deleteRender() {
-  if (!inventory.render?.found) return { status: "skipped", reason: "not found in inventory" };
-  if (!RENDER_API_KEY) return { status: "failed", error: "RENDER_API_KEY missing" };
-  const results = [];
-  for (const s of inventory.render.services) {
-    const r = await httpDelete(`https://api.render.com/v1/services/${s.id}`, {
-      Authorization: `Bearer ${RENDER_API_KEY}`,
-    });
-    results.push({ id: s.id, name: s.name, status: r.ok ? "deleted" : "failed", ...(r.ok ? {} : { error: r.body.slice(0, 300) }) });
-  }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
+async function deleteReminders() {
+  const rem = inventory.reminders;
+  if (!rem?.found) return { status: "skipped", reason: "no reminder on the clock" };
+  // Only the credentials that are really gone: one whose deletion failed still expires one day.
+  const gone = new Set([...scopeSet].filter((c) => isGone(c, report, inventory)));
+  if (!rem.jobs.some((j) => gone.has(REMINDER_FOLLOWS[j.what]))) return { status: "skipped", reason: "the credentials they are about are kept" };
+  return onClock((clock) => removeReminders(clock, rem, PROJECT, gone));
 }
 
 async function deleteStripeWebhooks() {
@@ -568,8 +572,7 @@ async function deleteStripeWebhooks() {
     });
     results.push({ id: w.id, url: w.url, status: r.ok ? "deleted" : "failed", ...(r.ok ? {} : { error: r.body.slice(0, 300) }) });
   }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
+  return { status: outcomeOf(results), results };
 }
 
 async function deleteUpstash() {
@@ -590,24 +593,14 @@ async function deleteUpstash() {
     });
     results.push({ id: db.id, name: db.name, status: r.ok ? "deleted" : "failed", ...(r.ok ? {} : { error: r.body.slice(0, 300) }) });
   }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
+  return { status: outcomeOf(results), results };
 }
 
-async function deleteEmailRouting() {
-  if (!inventory.emailRouting?.found) return { status: "skipped", reason: "not found in inventory" };
-  if (!CLOUDFLARE_API_TOKEN) return { status: "failed", error: "CLOUDFLARE_API_TOKEN missing" };
-  const results = [];
-  for (const rule of inventory.emailRouting.rules) {
-    const r = await httpDelete(
-      `https://api.cloudflare.com/client/v4/zones/${rule.zoneId}/email/routing/rules/${rule.tag}`,
-      { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` },
-    );
-    results.push({ tag: rule.tag, name: rule.name, status: r.ok ? "deleted" : "failed", ...(r.ok ? {} : { error: r.body.slice(0, 300) }) });
-  }
-  const anyFail = results.some((r) => r.status === "failed");
-  return { status: anyFail ? "partial" : "deleted", results };
-}
+const deleteEmailRouting = () => removeNamedRoutes(theZoneHost, inventory.emailRouting, NAMED.routes);
+const deleteEmailKeys = () => revokeOwnKeys(inventory.email, { projectDir: inventory.localDir?.path || process.cwd() });
+// The sending domains the person named, each one the inventory read as serving this project alone
+// (_zone.mjs): in the parallel batch, before the project's scope at the host is asked to leave.
+const deleteEmailDomains = () => revokeNamedDomains(inventory.email, NAMED.emailDomains, { projectDir: inventory.localDir?.path || process.cwd() });
 
 async function deleteMemory() {
   if (!inventory.memory?.files || inventory.memory.files.length === 0) {
@@ -657,68 +650,75 @@ async function deleteMemory() {
       results.push({ file: "MEMORY.md (index)", status: "failed", error: String(e) });
     }
   }
-  const failed = results.some((r) => r.status === "failed");
+  const status = outcomeOf(results);
   // Nothing deleted and nothing failed: every file that mentions the project was
   // kept for review. "deleted" for a run that deleted nothing read as a memory
   // that had been cleaned; the report says what really happened.
-  if (!failed && !results.some((r) => r.status === "deleted")) {
+  if (status === "deleted" && !results.some((r) => r.status === "deleted")) {
     const kept = results.filter((r) => r.status === "kept").length;
     return { status: "skipped", reason: `${kept} file(s) mention the project and were kept for review`, results };
   }
-  return { status: failed ? "partial" : "deleted", results };
+  return { status, results };
 }
 
-// gh, or in a recette the stand-in HYPERVIBE_GH_BIN names (a .mjs run by node, the same hook as
-// scripts/vercel-github-app.mjs).
-function runGh(args) {
-  const standin = process.env.HYPERVIBE_GH_BIN;
-  if (standin && standin.endsWith(".mjs")) {
-    const r = spawnSync(process.execPath, [standin, ...args], { encoding: "utf8", windowsHide: true });
-    return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+// The repository /bootstrap created for this project, and only that one (rule 13 of the forge
+// contract): decided again here from the inventory's facts and the manifest, at the project's
+// forge, the right read again; any other stays a manual step, with the module's procedure
+// (_repository.mjs).
+async function deleteRepository() {
+  if (!inventory.repository?.exists) return { status: "skipped", reason: "no repository in the inventory" };
+  let forge;
+  try {
+    forge = await openForge({ projectDir: inventory.localDir?.exists && inventory.localDir.path ? inventory.localDir.path : process.cwd() });
+  } catch (e) {
+    return { status: "failed", manual: true, repository: inventory.repository.repo, url: inventory.repository.url ?? null, error: `the project's forge could not be opened: ${String(e?.message ?? e).slice(0, 200)}` };
   }
-  return runCmdSync("gh", args, { timeout: 120000 });
+  return deleteProjectRepository({ section: inventory.repository, declared: inventory.manifest?.resources ?? [], forge });
 }
-const GONE = /Could not resolve to a Repository|HTTP 404/i;
 
-// The repository /bootstrap created for this project, and only that one: decided again here from
-// the inventory's facts (the folder's remote, the manifest), never from a flag the inventory
-// carries. gh needs the delete_repo right, which /delete-project asks for before the execution;
-// without it, the repository stays a manual step and the report says why.
-async function deleteGitHub() {
-  const g = inventory.github;
-  if (!g?.exists) return { status: "skipped", reason: "no repository in the inventory" };
-  const target = repositoryToDelete(g, inventory.manifest?.resources ?? []);
-  if (!target.deletable) return { status: "skipped", manual: true, url: g.url ?? null, reason: target.reason };
-  const right = await deleteRight(async (_cmd, args) => runGh(args));
-  if (right.ok !== true) {
-    return {
-      status: "failed",
-      manual: true,
-      repository: target.repository,
-      url: g.url ?? null,
-      ...(right.ok === false ? { needsScope: "delete_repo", ...(right.fromEnvironment ? { fromEnvironment: true } : {}) } : {}),
-      error:
-        right.ok === false
-          ? `gh is signed in${right.account ? ` as ${right.account}` : ""} without the right to delete a repository (delete_repo): nothing was asked of GitHub`
-          : right.reason,
-    };
+// The weekly export of the database, once the database is destroyed (revue finale 2.4, then
+// decision 19 of the pass before lot 9): its bucket holds copies of the database, which the backup
+// asked for at the start of the deletion covers too. It goes with the database, under the same
+// answer (--db-backup), through the storage facade, and only once every database of the inventory
+// is destroyed: a database still there keeps its copies. The key the copies were written with,
+// made by hand at the provider, is taken away there by the person: the report keeps where. Its
+// automation, in a repository the person keeps, is paused at the forge and read back, so that it
+// does not fail every week against a database and a bucket that are gone.
+async function exportsAfterTheDatabase(repositoryGoes, dbWhole) {
+  const listed = inventory.storage?.exports ?? [];
+  const kept = (reason) => listed.map((b) => ({ name: b.name, residency: b.residency ?? null, objectCount: b.objectCount ?? null, sizeBytes: b.sizeBytes ?? null, kept: true, reason, ...(b.key ? { key: b.key } : {}) }));
+  let buckets = [];
+  if (listed.length && !dbWhole) buckets = kept("a database of the project was not destroyed: its copies stay with it");
+  else if (listed.length) {
+    try {
+      const storageFacade = await import("../storage/storage.mjs");
+      const st = await storageFacade.openStorage({ projectDir: inventory.storage?.projectDir || process.cwd() });
+      buckets = await destroyExports((bucket, opts) => storageFacade.destroy(st, bucket, opts), listed, DB_BACKUP === "yes" ? true : "refused");
+    } catch (e) {
+      buckets = listed.map((b) => ({ name: b.name, residency: b.residency ?? null, status: "failed", error: `the storage could not be opened: ${String(e?.message ?? e).slice(0, 200)}`, ...(b.key ? { key: b.key } : {}) }));
+    }
   }
-  const r = runGh(["repo", "delete", target.repository, "--yes"]);
-  if (r.code !== 0) {
-    const said = `${r.stderr}${r.stdout}`.trim();
-    if (GONE.test(said)) return { status: "deleted", results: [{ repository: target.repository, status: "absent" }] };
-    return { status: "failed", manual: true, repository: target.repository, url: g.url ?? null, error: said.slice(0, 300) || `gh exited with ${r.code}` };
+  // No forge, no repository: nothing runs the export there, and nothing is said of one.
+  if (NO_FORGE) return { buckets };
+  if (repositoryGoes) return { buckets, automation: { status: "skipped", reason: "the repository is deleted with the rest" } };
+  if (!inventory.repository?.exists) return { buckets, automation: { status: "skipped", reason: "no repository in the inventory" } };
+  // The database is still there: its export goes on.
+  if (!dbWhole) return { buckets, automation: { status: "skipped", reason: "a database of the project was not destroyed: its export goes on" } };
+  let forge;
+  try {
+    forge = await openForge({ projectDir: inventory.localDir?.exists && inventory.localDir.path ? inventory.localDir.path : process.cwd() });
+  } catch (e) {
+    return { buckets, automation: { status: "failed", error: `the project's forge could not be opened: ${String(e?.message ?? e).slice(0, 200)}` } };
   }
-  const after = runGh(["repo", "view", target.repository, "--json", "name"]);
-  const verified = after.code !== 0 && GONE.test(`${after.stderr}${after.stdout}`);
-  return { status: "deleted", results: [{ repository: target.repository, url: g.url ?? null, status: "deleted", verified }] };
+  return { buckets, automation: await pauseExportAutomation({ forge, repo: inventory.repository.repo }) };
 }
 
 // ─── orchestration ─────────────────────────────────────────────────────────
-// Parallel batch 1: independent operations (vercel, r2, workers, dns,
-// render, stripe-webhooks, upstash, email-routing).
-// Sequential after: neon (needed for db-backup), then db-backup, then
-// cron-jobs (same shared-worker registry as db-backup), then memory.
+// Parallel batch 1: independent operations (host, storage, workers, dns,
+// stripe-webhooks, upstash, email-routing, email-keys).
+// Sequential after: db, then what the project has on its clock, one change at
+// a time (its backup, its scheduled tasks, the reminders of the accesses that
+// just went), then memory.
 
 const startedAt = Date.now();
 const report = {
@@ -742,47 +742,80 @@ function record(category, result) {
 
 // Parallel batch
 const parallelTasks = [];
-if (scopeSet.has("vercel")) parallelTasks.push(deleteVercel().then((r) => ["vercel", r]));
-if (scopeSet.has("r2")) parallelTasks.push(deleteR2().then((r) => ["r2", r]));
+if (scopeSet.has("host")) parallelTasks.push(deleteHost().then((r) => ["host", r]));
+if (scopeSet.has("storage")) parallelTasks.push(deleteStorage().then((r) => ["storage", r]));
 if (scopeSet.has("workers")) parallelTasks.push(deleteWorkers().then((r) => ["workers", r]));
 if (scopeSet.has("dns")) parallelTasks.push(deleteDns().then((r) => ["dns", r]));
-if (scopeSet.has("render")) parallelTasks.push(deleteRender().then((r) => ["render", r]));
 if (scopeSet.has("stripe-webhooks")) parallelTasks.push(deleteStripeWebhooks().then((r) => ["stripe-webhooks", r]));
 if (scopeSet.has("upstash")) parallelTasks.push(deleteUpstash().then((r) => ["upstash", r]));
 if (scopeSet.has("email-routing")) parallelTasks.push(deleteEmailRouting().then((r) => ["email-routing", r]));
+if (scopeSet.has("email-keys")) parallelTasks.push(deleteEmailKeys().then((r) => ["email-keys", r]));
+if (scopeSet.has("email-domains")) parallelTasks.push(deleteEmailDomains().then((r) => ["email-domains", r]));
 
 const parallelResults = await Promise.all(parallelTasks);
 for (const [cat, res] of parallelResults) record(cat, res);
 
-// Sequential: neon → db-backup → cron-jobs → memory
-if (scopeSet.has("neon")) {
-  const r = await deleteNeon();
-  record("neon", r);
+// Sequential: db → db-backup → cron-jobs → reminders → memory
+if (scopeSet.has("db")) {
+  const r = await deleteDatabase();
+  record("db", r);
+  // The project's scope at the provider, removed with the database's backups: the site's line no
+  // longer says it stays (_db.mjs).
+  settleRemains(report);
+}
+if (scopeSet.has("former-stack")) {
+  // Sequential: its modules are opened one after the other, never beside the project's own.
+  record("former-stack", await deleteFormerStack());
 }
 if (scopeSet.has("db-backup")) {
-  const r = await deleteDbBackup();
-  record("db-backup", r);
+  // A database that is still there keeps its backup: the person asked for both to go, never for a
+  // database left without one. Asked for alone (the database kept by choice), it goes.
+  const kept = scopeSet.has("db") && !isGone("db", report, inventory) && inventory.dbBackup?.isTarget;
+  record("db-backup", kept ? { status: "skipped", kept: true, reason: "the project's database was not destroyed: its backup stays with it" } : await deleteDbBackup());
 }
 if (scopeSet.has("cron-jobs")) {
-  // After db-backup: both mutate + commit + redeploy the same
-  // ~/.hypervibe-jobs registry, so they must never run concurrently.
+  // After db-backup: each change deploys the same clock, never two at once.
   const r = await deleteCronJobs();
   record("cron-jobs", r);
+}
+if (Object.values(REMINDER_FOLLOWS).some((category) => scopeSet.has(category))) {
+  // The reminders of the credentials that just went, on the same clock, after the rest.
+  record("reminders", await deleteReminders());
 }
 if (scopeSet.has("memory")) {
   const r = await deleteMemory();
   record("memory", r);
 }
-if (scopeSet.has("github")) {
+if (scopeSet.has("repository")) {
   // Last: everything else is gone or reported before the code is.
-  const r = await deleteGitHub();
-  record("github", r);
+  record("repository", await deleteRepository());
 }
+if (scopeSet.has("db") && (report.deleted.db || report.failed.db)) {
+  // Not a category: the weekly export of the database, its bucket destroyed with it when every
+  // database of the inventory went (decision 19), its automation paused; kept, and said, otherwise.
+  report.exports = await exportsAfterTheDatabase(scopeSet.has("repository"), report.deleted.db?.status === "deleted");
+}
+
+// The project's scope at the host that a site's line still says stays: with or without a database
+// in this deletion, the host's own module removes it once the host has emptied it (decision of the
+// author, 08/12/2026: without a database nobody did, and the person was sent to the provider's
+// console). After the database's own step, and LAST: everything that may live in that scope (the
+// storage, the database, a former stack's, the bucket of the weekly exports) has been asked to
+// leave, the host has had the time of the other steps to let go of the site's things, and a wait
+// cut short loses nothing but this. One that holds something else stays, and its line says why
+// (_db.mjs).
+await removeEmptyScopes(report, hostModule?.removeEmptyScope, {
+  say: (name) => process.stderr.write(`[delete-project] Waiting for the host to finish emptying the project's space there (${name}), then removing it: a few minutes at most.\n`),
+});
+// The database's module said the project's scope still held the weekly exports' bucket, which went
+// after it: that line is taken back, the scope's fate said once, where it is (_db.mjs).
+settleExportsLeft(report);
 
 // Categories explicitly skipped because not in scope
 for (const cat of ALL_CATEGORIES) {
+  if (NO_FORGE && cat === "repository") continue;
   if (!scopeSet.has(cat) && !report.deleted[cat] && !report.failed[cat] && !report.skipped[cat]) {
-    report.skipped[cat] = { status: "skipped", reason: "not in scope" };
+    report.skipped[cat] = { status: "skipped", reason: NAMED_ONLY.includes(cat) ? "kept: nothing named" : "not in scope" };
   }
 }
 

@@ -10,7 +10,7 @@ Measures your site's real speed with PageSpeed Insights, Google's official tool.
 
 ## How it works
 
-1. **Checks**: the site must be deployed (we measure the live site, not the local code). On first use, Hypervibe guides you through creating a free Google key (2 minutes, just once for all your projects, stored in your vault).
+1. **Checks**: the site must be deployed (we measure the live site, not the local code). On first use, Hypervibe Code guides you through creating a free Google key (2 minutes, just once for all your projects, stored in your vault).
 
 2. **Choosing representative pages**: we don't audit the whole site. Pages of the same type (template) have the same performance, so Hypervibe selects 3 to 5 sample pages (home, listing, form...) and measures on mobile first (that's what Google looks at).
 

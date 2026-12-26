@@ -10,6 +10,7 @@ import { db } from "~/server/db";
 import { users } from "~/server/db/schema";
 import { hashPassword, verifyPassword } from "~/lib/password";
 import { checkRateLimit } from "~/lib/rate-limit";
+import { emailTaken } from "~/server/account-email";
 
 export const authRouter = createTRPCRouter({
   /**
@@ -19,17 +20,13 @@ export const authRouter = createTRPCRouter({
   signup: rateLimitedProcedure
     .input(
       z.object({
-        email: z.string().email(),
+        email: z.string().trim().toLowerCase().email(),
         password: z.string().min(8).max(200),
         name: z.string().min(1).max(100).optional(),
       }),
     )
     .mutation(async ({ input }) => {
-      const existing = await db.query.users.findFirst({
-        columns: { id: true },
-        where: eq(users.email, input.email),
-      });
-      if (existing) {
+      if (await emailTaken(input.email)) {
         // Don't disclose whether the email is taken (anti-enumeration).
         // Generic error matches the message we'd return for any 4xx.
         throw new TRPCError({

@@ -10,7 +10,7 @@ Adds **online payments** to your app via Stripe Checkout. To sell products, acce
 
 ## How it works
 
-1. **Check**: if Stripe is already in place, Hypervibe offers you a menu to switch from test mode to live mode, regenerate the keys, update the webhook secret, etc.
+1. **Check**: if Stripe is already in place, Hypervibe Code offers you a menu to switch from test mode to live mode, regenerate the keys, update the webhook secret, etc.
 
 2. **Product question**: Hypervibe asks you **what you want people to pay for**:
   - One-time purchase (training, book, one-off service...)
@@ -63,5 +63,5 @@ When you want to try a payment on your computer, just say so: Claude starts the 
 {{/callout}}
 
 {{callout:info|To go live}}
-When you are ready to collect real payments, just tell Hypervibe: *"switch Stripe to live"*. It guides you step by step (getting the `pk_live_...` / `sk_live_...` keys, creating the production webhook, pushing the keys to Vercel, testing with a real 1 EUR payment that you refund afterwards). Before the switch, it reminds you to check the name the buyer will see, and offers to remove the orders your tests left. The full procedure is also in your project's `CLAUDE.md`.
+When you are ready to collect real payments, just tell Hypervibe: *"switch Stripe to live"*. It guides you step by step (getting the `pk_live_...` / `sk_live_...` keys, creating the production webhook, pushing the keys to Vercel, redeploying the site so that it runs with them, then testing with a real 1 EUR payment that you refund afterwards). Before the switch, it reminds you to check the name the buyer will see, and offers to remove the orders your tests left. The full procedure is also in your project's `CLAUDE.md`.
 {{/callout}}

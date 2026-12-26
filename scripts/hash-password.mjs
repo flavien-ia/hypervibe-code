@@ -2,7 +2,7 @@
 // Hash a password with Node's native scrypt.
 //
 // Why scrypt and not bcrypt: bcrypt hashes contain `$` which breaks shell piping
-// and env var handling (Vercel env add corrupts `$`-containing values). scrypt
+// and env var handling (a host's env tooling corrupts `$`-containing values). scrypt
 // hashes are plain `salt:hash` hex strings, fully shell-safe.
 //
 // Usage:
@@ -23,11 +23,11 @@
 //       hash=<salt:hash>
 //     The caller is responsible for (a) feeding the `hash` to `_push-env-vars`, and
 //     (b) handing the plain `password` to the person WITHOUT the conversation: never run
-//     --generate where an agent reads its output. A production admin password goes through
-//     admin-password.mjs, which writes it in a file of the person's downloads folder (3.4.13).
+//     --generate where an agent reads its output. A production admin password is never
+//     generated: its owner chooses it in the masked window (admin-password.mjs choose, 20/11/2026).
 //
-// Imported (3.4.13): hashPassword(password) and generatePassword({length, format}), the same
-// two functions, for admin-password.mjs.
+// Imported: hashPassword(password), for admin-password.mjs (generatePassword stays exported for
+// scripts that capture a generated value internally).
 //
 // Security:
 //   - Never persists the plain password or the hash to disk.
@@ -110,9 +110,9 @@ function cli(args) {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

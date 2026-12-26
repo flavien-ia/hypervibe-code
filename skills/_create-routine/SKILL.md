@@ -1,6 +1,6 @@
 ---
 name: _create-routine
-description: Internal helper that turns an operator-side agentic task ("brief me every morning", "analyze my week every Friday", "watch X and alert me") into a Claude routine - a scheduled AI run on the user's own Claude account (cloud routine) or on their machine (local scheduled task). Detects which mechanism the current session offers, drafts a self-contained mission prompt, explains the account coupling and cost in plain words, creates the routine and verifies it. Invoked by /add-automation and _create-agent for the ops-agentic quadrant. NEVER for app runtime jobs (those go to /add-cron or a worker). Not meant to be invoked directly by users.
+description: Internal helper that turns an operator-side agentic task ("brief me every morning", "analyze my week every Friday", "watch X and alert me") into a Claude routine - a scheduled AI run on the user's own Claude account (cloud routine) or on their machine (local scheduled task). Detects which mechanism the current session offers, drafts a self-contained mission prompt, explains the account coupling and cost in plain words, creates the routine and verifies it. Invoked by /add-automation and /add-routine for a mission meant for the operator. NEVER for app runtime jobs (those go to /add-cron). Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash, Read, Skill
 compatibility: "Claude Code (CLI or desktop app). Cloud routines need Claude Code >= 2.1.81 or the desktop app; local scheduled tasks need the desktop app."
@@ -24,7 +24,7 @@ You receive from the calling skill (or infer from the conversation):
 
 ## Step 0 - Guard: is this really an operator-side task?
 
-A routine is the right tool ONLY when the OUTPUT is for the operator (the user or their organisation): a brief, a report, a triage, an alert, a proposal. If the task's output feeds the APP or its end users (cleaning the database, sending emails to customers, syncing data the app displays), STOP and hand back to `/add-automation`: that is an app runtime job and it must run on the app's infrastructure (worker or cron), never on someone's personal Claude account.
+A routine is the right tool ONLY when the OUTPUT is for the operator (the user or their organisation): a brief, a report, a triage, an alert, a proposal. If the task's output feeds the APP or its end users (cleaning the database, sending emails to customers, syncing data the app displays), STOP and hand back to `/add-automation`: that is an app runtime job and it must run on the app's infrastructure, never on someone's personal Claude account.
 
 Three-point smell test (any hit = app job, bounce back):
 1. Would the app break or the end users notice if this stopped running?
@@ -37,7 +37,7 @@ Probe what THIS session can create, in this order:
 
 1. **Cloud routine** - available when the session exposes the cloud scheduling capability (the `/schedule` command managing "scheduled cloud agents (routines)" on claude.ai). Runs on Anthropic's servers: works even when the computer is off. Minimum cadence: 1 hour. The run environment is the cloud (connected repos + connectors), not this machine's filesystem.
 2. **Local scheduled task** - available when the session has scheduled-task tools (Claude desktop app; tools like `create_scheduled_task` / `list_scheduled_tasks`). Runs on THIS computer while the Claude app is open (a missed run fires at next launch). Full access to local files, local scripts and the machine's tools.
-3. **Neither** - the session cannot create routines (e.g. an old CLI version). Fall back to guided creation: give the user their ready-to-paste mission prompt and point them to https://claude.ai/code/routines (bouton "New routine"), or suggest updating Claude Code.
+3. **Neither** - the session cannot create routines (e.g. an old CLI version). Fall back to guided creation: give the user their ready-to-paste mission prompt and point them to https://claude.ai/code/routines ("New routine" button), or suggest updating Claude Code.
 
 ### When BOTH are available: ASK, and lean local
 
@@ -49,13 +49,13 @@ Do not decide silently. The two options differ in a way only the user can arbitr
 
 The default recommendation is therefore **local whenever the mission is feasible locally**, and the question to the user is short:
 
-> Deux façons de faire tourner ça.
+> Two ways to run this.
 >
-> **Sur cet ordinateur** (recommandé) : la routine a accès à tout ce qui marche déjà chez toi, tes clés, tes fichiers, tes outils. Rien à reconfigurer. Elle tourne quand l'application Claude est ouverte ; si elle est fermée à l'heure dite, le passage se fait au lancement suivant.
+> **On this computer** (recommended): the routine has access to everything that already works for you, your keys, your files, your tools. Nothing to set up again. It runs while the Claude app is open; if the app is closed at the set time, the run happens at the next launch.
 >
-> **Dans le cloud** : elle tourne même ordinateur éteint, mais elle ne voit rien de cette machine. Il faudra lui redonner séparément les accès dont elle a besoin, donc déposer des clés de son côté.
+> **In the cloud**: it runs even with the computer off, but it sees nothing of this machine. It will have to be given the accesses it needs separately, which means placing keys on its side.
 >
-> Est-ce que ta mission a besoin de tourner ordinateur éteint ?
+> Does your mission need to run with the computer off?
 
 Two shortcuts that avoid the question entirely:
 
@@ -96,7 +96,7 @@ Never reference "this conversation" or "as discussed" inside the prompt. Show th
 1. Create the routine through the detected mechanism (for cloud: follow the `/schedule` flow; for local: the scheduled-task creation tool). Kebab-case id derived from the goal (e.g. `morning-competitor-brief`).
 2. **Verify**: list the scheduled tasks/routines and confirm the new one is there with the right schedule. Report the next run time to the user.
 3. If the routine will use connectors or browser control (local), recommend one manual "Run now" first so the permission prompts are approved once and future runs never stall on them.
-4. Tell the user how to manage it later, in their words: pause, edit the mission, change the schedule, delete - via the Routines/Scheduled section of their Claude app, or by asking Claude ("mets ma routine en pause", "change l'heure de mon brief").
+4. Tell the user how to manage it later, in their words: pause, edit the mission, change the schedule, delete - via the Routines/Scheduled section of their Claude app, or by asking Claude ("pause my routine", "change the time of my brief").
 
 ## Return to the calling skill
 

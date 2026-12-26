@@ -17,24 +17,42 @@ function urlBase64ToUint8Array(base64String: string) {
   return out;
 }
 
+/** L'adresse de l'abonnement de CET appareil, null s'il n'en a pas. Jamais `serviceWorker.ready`
+ *  ici : sans service worker (en développement), il attend sans fin. */
+async function deviceEndpoint(): Promise<string | null> {
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = await reg?.pushManager.getSubscription();
+  return sub?.endpoint ?? null;
+}
+
 export function EnableNotifications() {
   const [supported, setSupported] = useState(false);
   const [busy, setBusy] = useState(false);
-  const status = api.push.status.useQuery(undefined, { retry: false });
+  // undefined tant que l'appareil n'a pas répondu, null s'il n'est pas abonné.
+  const [endpoint, setEndpoint] = useState<string | null | undefined>(undefined);
+  // Pour cet appareil, pas pour le compte : un téléphone s'active aussi quand l'ordinateur l'est déjà.
+  const status = api.push.status.useQuery(
+    { endpoint: endpoint ?? "" },
+    { retry: false, enabled: Boolean(endpoint) },
+  );
   const subscribe = api.push.subscribe.useMutation();
   const utils = api.useUtils();
 
   useEffect(() => {
-    setSupported(
+    const ok =
       typeof window !== "undefined" &&
-        "serviceWorker" in navigator &&
-        "PushManager" in window &&
-        "Notification" in window,
-    );
+      "serviceWorker" in navigator &&
+      "PushManager" in window &&
+      "Notification" in window;
+    setSupported(ok);
+    if (!ok) return;
+    deviceEndpoint()
+      .then(setEndpoint)
+      .catch(() => setEndpoint(null));
   }, []);
 
-  if (!supported) return null;
-  if (status.data?.subscribed) {
+  if (!supported || endpoint === undefined || (endpoint && status.isLoading)) return null;
+  if (endpoint && status.data?.subscribed) {
     return (
       <div className="flex items-center gap-2 rounded-md border border-border px-4 py-3 text-xs font-semibold text-muted-foreground">
         <span className="size-2 rounded-full bg-foreground" />
@@ -67,6 +85,7 @@ export function EnableNotifications() {
         p256dh: json.keys?.p256dh ?? "",
         auth: json.keys?.auth ?? "",
       });
+      setEndpoint(sub.endpoint);
       await utils.push.status.invalidate();
       toast.success("Notifications activées sur cet appareil.");
     } catch (err) {

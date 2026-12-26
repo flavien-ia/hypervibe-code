@@ -3,18 +3,20 @@
   "owner": {
     "name": "Flavien Chervet"
   },
-  "description": "Open-source distribution of the Hypervibe plugin for Claude Code.",
+  "description": "Open-source distribution of the Hypervibe Code plugin for Claude Code.",
+  "renames": {
+    "hypervibe": "hypervibe-code"
+  },
   "plugins": [
     {
-      "name": "hypervibe",
+      "name": "hypervibe-code",
       "source": "./",
       "description": "Bootstrap a full-stack T3 project (Next.js + tRPC + Drizzle + Tailwind + shadcn/ui) with modular addons for database, auth, payments, email, storage, i18n, analytics, domain, and SEO. Deploys to Vercel with GitHub integration.",
-      "version": "3.4.40",
       "author": {
         "name": "Flavien Chervet"
       },
       "homepage": "https://hypervibe.fr/plugin",
-      "repository": "https://github.com/flavien-ia/hypervibe-harness",
+      "repository": "https://github.com/flavien-ia/hypervibe-code",
       "license": "Apache-2.0",
       "keywords": [
         "claude-code",
@@ -22,7 +24,8 @@
         "t3-stack",
         "nextjs",
         "bootstrap"
-      ]
+      ],
+      "version": "4.0.0"
     }
   ]
 }

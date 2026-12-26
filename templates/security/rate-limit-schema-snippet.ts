@@ -9,7 +9,7 @@
 // forgets every address it has not counted for a day: nothing else to clean.
 // That sweep runs at every new address, so it reads window_started_at through
 // an index: without one, the more addresses an attack comes from, the more the
-// defence works (outside review, 3.3.0).
+// defence works (3.3.0).
 
 export const rateLimits = createTable(
   "rate_limit",

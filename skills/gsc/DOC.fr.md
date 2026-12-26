@@ -11,13 +11,13 @@ Connecte votre site à **Google Search Console** et lit les données Google rée
 
 ## Comment ça se passe
 
-1. **Vérification du domaine** : Hypervibe regarde le domaine de production de votre site. S'il est encore sur `*.vercel.app`, elle vous recommande `/add-domain` d'abord (GSC accepte les URLs Vercel mais l'intérêt est limité, pas de contrôle DNS, pas de vraie marque).
+1. **Vérification du domaine** : Hypervibe Code regarde le domaine de production de votre site. S'il est encore sur `*.vercel.app`, elle vous recommande `/add-domain` d'abord (GSC accepte les URLs Vercel mais l'intérêt est limité, pas de contrôle DNS, pas de vraie marque).
 
 2. **Vérification (ou installation) du connecteur GSC** : la première fois, Hypervibe vous accompagne pour brancher Google Search Console à Claude Code. C'est un setup unique par machine (≈ 10 min), entièrement guidé clic par clic : vous créez un "compte de service" dans Google Cloud (un type de compte technique conçu pour ça), vous l'ajoutez comme propriétaire de votre Search Console, et c'est fini. Une fois ce setup en place, Hypervibe peut ajouter des propriétés, vérifier le DNS, soumettre des sitemaps, et plus encore, sans que vous ayez à retourner dans Search Console vous-même.
 
 3. **Déclaration de la propriété GSC** : si votre site n'est pas encore déclaré dans GSC, Hypervibe vous guide pour ajouter une **propriété domaine** (la version la plus complète, qui couvre toutes les sous-URLs) :
-  - Vous récupérez un enregistrement TXT à ajouter dans votre DNS Cloudflare
-  - Hypervibe peut le faire pour vous via le token Cloudflare (`/start`)
+  - Google donne un enregistrement TXT à ajouter là où le DNS de votre domaine est servi
+  - Hypervibe le pose pour vous quand c'est chez l'hébergeur de zone (Cloudflare par défaut, connecté par `/start-hypervibe-code`) ou chez un registrar qu'elle sait piloter, sinon elle vous le donne à ajouter ; jamais elle ne vous fait attendre un enregistrement qui n'a pas pu être écrit
   - Google vérifie la propriété en quelques minutes
 
 4. **Soumission du sitemap** : Hypervibe soumet automatiquement le sitemap de votre site à GSC.

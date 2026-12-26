@@ -9,7 +9,7 @@ Enables **Google login** on your app. Your users can sign in with a single click
 
 ## How it works
 
-1. **Check**: Hypervibe verifies that NextAuth in user mode is already in place. If not, it redirects you to `/add-auth`, no worries, you will come back here afterwards.
+1. **Check**: Hypervibe Code verifies that NextAuth in user mode is already in place. If not, it redirects you to `/add-auth`, no worries, you will come back here afterwards.
 
 2. **Creating a Google Cloud project**: Hypervibe guides you step by step through the Google Cloud console (console.cloud.google.com). You create a new project (or select an existing one). It's quick.
 

@@ -2,15 +2,16 @@
 # _ensure-tools-path.sh - Bash version of _ensure-tools-path.mjs.
 #
 # Adds common CLI install dirs (Node.js, npm global, pnpm setup target,
-# GitHub CLI, Homebrew, etc.) to PATH for the current shell session.
+# Homebrew, etc.) to PATH for the current shell session. The forge's
+# command line is found by its own module (scripts/forge/tool-path.mjs).
 #
 # Doesn't require `node` to run - so it works even when Claude Code was
-# launched BEFORE the user installed Node.js via /start (typical case
+# launched BEFORE the user installed Node.js via /start-hypervibe-code (typical case
 # without a Claude Desktop restart).
 #
 # USAGE:
 #   source "${CLAUDE_SKILL_DIR}/../../scripts/_ensure-tools-path.sh"
-#   node "$SCRIPTS/bootstrap-init.mjs" ...   # now finds node, pnpm, gh, vercel
+#   node "$SCRIPTS/bootstrap-init.mjs" ...   # now finds node, pnpm, the forge's and the host's tools
 #
 # Idempotent: only prepends dirs that exist AND aren't already in PATH.
 
@@ -59,7 +60,6 @@ case "$(uname -s 2>/dev/null)" in
     # Windows Git Bash
     _path_prepend_if_missing "/c/Program Files/nodejs"
     _path_prepend_if_missing "/c/Program Files/Git/cmd"
-    _path_prepend_if_missing "/c/Program Files/GitHub CLI"
     # Windows env vars (APPDATA, LOCALAPPDATA) are inherited from Windows
     # in Git Bash with native (Windows) path format. Convert to Unix form.
     if [[ -n "$APPDATA" ]]; then

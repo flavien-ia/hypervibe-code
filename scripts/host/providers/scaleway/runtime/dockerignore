@@ -1,0 +1,14 @@
+# What never goes into the site's image (the host module's runtime() writes this file as
+# .dockerignore at the project's root). The .env files above all: the build receives its values
+# through a BuildKit secret, and the running container from Scaleway.
+.env
+.env.*
+!.env.example
+.git
+.github
+.next
+node_modules
+.vercel
+.hypervibe
+*.log
+coverage

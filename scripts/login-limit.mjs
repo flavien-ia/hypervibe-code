@@ -23,7 +23,7 @@
 //              route counts for it either (`form: "no-limit"`, `fix: "read"`: /security reads it);
 //   form       a sign-in form that gives the button back right after `await signIn(...)`
 //              (`form: "signin" | "signup"`).
-// `fix: "auto"` is a file still written word for word as the templates wrote it: /update-hypervibe
+// `fix: "auto"` is a file still written word for word as the templates wrote it: /update-hypervibe-code
 // repairs it (repairLoginLimit below, called by repair-admin-gate.mjs with --login-limit). The route
 // and authorize() go together, or not at all: the route never loses its limit before authorize()
 // has it. `fix: "manual"` is anything else: /security fixes it, never the update.
@@ -32,6 +32,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ACCOUNT_EMAIL_FILE, accountEmailSource } from "./_account-email.mjs";
+import { CLIENT_IP_FILE, clientIpSource } from "./_client-ip.mjs";
 
 const CODE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 const SKIPPED = new Set(["node_modules", ".next", "dist", "build", "out", "coverage", "public"]);
@@ -82,8 +84,9 @@ export const OLD_ROUTE = [
 ].join("\n");
 
 /** An older form of the same route, from before the public mirror (before v2.4.1): in no published
- *  version that could be read, but found word for word in four of the author's projects, read
- *  only, on 02/11/2026; a fifth has the same text with relative imports, and is not this form. Recognised for the route
+ *  version that could be read, but found word for word in four of the author's projects (nimbus,
+ *  books/apps/atlas, atelier-kite, booster-kite), read only, on 02/11/2026; a fifth
+ *  (vega) has the same text with relative imports, and is not this form. Recognised for the route
  *  only: an authorize() or a form of a form never read stays for /security. */
 export const OLD_ROUTE_PRE_MIRROR = [
   'import { type NextRequest, NextResponse } from "next/server";',
@@ -389,7 +392,12 @@ function templatePieces(kind) {
   const auth = lines.findIndex((l) => l.startsWith("      async authorize("));
   const authEnd = lines.findIndex((l, i) => i > auth && l === "      },");
   if (cls < 0 || start < 0 || clsEnd < 0 || auth < 0 || authEnd < 0) return null;
-  return { cls: [...lines.slice(start, clsEnd + 1), ""], authorize: lines.slice(auth, authEnd + 1) };
+  // This version's authorize() reads the visitor's address in the project's own file
+  // (src/lib/client-ip.ts, 19/11/2026): its import comes with it, right after the limiter's.
+  const clientIp = lines.find((l) => /^import \{[^}]+\} from "~\/lib\/client-ip";$/.test(l)) ?? null;
+  // ... and finds the account by its address in src/server/account-email.ts (22/12/2026).
+  const accountEmail = lines.find((l) => /^import \{[^}]+\} from "~\/server\/account-email";$/.test(l)) ?? null;
+  return { cls: [...lines.slice(start, clsEnd + 1), ""], authorize: lines.slice(auth, authEnd + 1), clientIp, accountEmail };
 }
 
 /** The line after which an import goes: the end of the last import at the top of the file. */
@@ -437,8 +445,8 @@ export function repairAuthorize(text) {
   out[out.indexOf(OLD_IMPORT)] = NEW_IMPORT;
   const at = lastImport(out);
   if (at < 0) return { text: null, kind: found.kind, reason: "no import to put the limiter's after" };
-  out.splice(at + 1, 0, LIMIT_IMPORT);
-  return { text: out.join("\n").replace(/\n/g, eol), kind: found.kind, reason: null };
+  out.splice(at + 1, 0, LIMIT_IMPORT, ...(pieces.clientIp ? [pieces.clientIp] : []), ...(pieces.accountEmail ? [pieces.accountEmail] : []));
+  return { text: out.join("\n").replace(/\n/g, eol), kind: found.kind, reason: null, clientIp: pieces.clientIp !== null, accountEmail: pieces.accountEmail !== null };
 }
 
 /** The route of this version, in the end of line of `text`. */
@@ -622,6 +630,27 @@ export function repairLoginLimit(dir, found, { write, read = (p) => readFileSync
         left.push({ file: f.file, reason: r.reason });
         continue;
       }
+      // The files authorize() now reads (the visitor's address, the account by its address), when
+      // the project has none: written first. The address with the harness's default (the last value
+      // of x-forwarded-for, which no visitor writes); the project's next set-up rewrites it for
+      // what its host declares.
+      for (const [needed, name, source] of [
+        [r.clientIp, CLIENT_IP_FILE, () => clientIpSource(null)],
+        [r.accountEmail, ACCOUNT_EMAIL_FILE, accountEmailSource],
+      ]) {
+        if (!needed) continue;
+        const rel = inApp(f.app, name);
+        let there = true;
+        try {
+          read(join(abs, rel));
+        } catch {
+          there = false;
+        }
+        if (!there) {
+          write(rel, source());
+          written.push(rel);
+        }
+      }
       write(f.file, r.text);
       written.push(f.file);
       authorizeDone.add(f.app);
@@ -684,9 +713,9 @@ export function diagnoseLoginLimit(dir, options = {}) {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

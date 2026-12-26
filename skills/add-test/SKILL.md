@@ -2,10 +2,10 @@
 name: add-test
 description: Add vitest tests and a human-readable cahier de recette (docs/recette.md) to a T3 project, with a pre-push hook and CI that refuse to publish a feature without its verification.
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
-# Add Test - tests automatisés + cahier de recette
+# Add Test - automated tests + cahier de recette
 
 ## Communication
 - Detect the user's language from the conversation (the user's own messages, anywhere in the session - not just this invocation: a bare slash command like `/bootstrap` carries no language signal by itself). If nothing in the conversation gives a signal, fall back to the OS locale (`node -e "console.log(Intl.DateTimeFormat().resolvedOptions().locale)"`) before defaulting to English. ALWAYS reply in that language for every user-facing message: questions, progress, confirmations, summaries, errors - including any example text quoted in this skill, which is illustrative and must be translated, never sent verbatim.
@@ -18,11 +18,16 @@ Gives the project two things that answer the same question, "does it work, and w
 - **`docs/recette.md`, the cahier de recette**: one line per feature, readable by someone who has never opened the code. What the feature does, how it is checked, what is expected, who validates.
 - **Automated tests** (vitest): one per tRPC procedure at least, each tagged with the line of the cahier it covers (`// recette: R-07`).
 
-And it wires the guard that keeps both alive: a **pre-push hook** and a **GitHub Action** that run the tests and refuse to publish while a procedure has no test or a page is missing from the cahier. From then on, "add a feature" means "add its line and its test", and the project's `CLAUDE.md` says so.
+And it wires the guard that keeps both alive: a **pre-push hook** and an **automation of the repository** that run the tests and refuse to publish while a procedure has no test or a page is missing from the cahier. From then on, "add a feature" means "add its line and its test", and the project's `CLAUDE.md` says so.
 
 What this skill does NOT do: browser journey tests (Playwright). Pages are covered by a manual scenario in the cahier, written for a human. Journey tests may come in a later version; the cahier is designed so they can slot in without changing anything.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0 - Preflight: is the project already equipped?
 
@@ -37,14 +42,14 @@ tests_ok=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').readFi
 
 The project already has vitest, a cahier de recette and the checker. Do NOT reinstall anything. Show a menu:
 
-> ## ✅ Les tests et le cahier de recette sont déjà en place
+> ## ✅ The tests and the cahier de recette are already in place
 >
-> Que veux-tu faire ?
+> What do you want to do?
 >
-> 1. **Compléter la recette et les tests** (après une nouvelle fonctionnalité, ou parce que la publication a été refusée)
-> 2. **Lancer la recette** et me montrer le résultat
-> 3. **Réinstaller le garde-fou** (hook avant publication, action GitHub) s'il a été supprimé
-> 4. **Autre chose** - dis-moi
+> 1. **Complete the recette and the tests** (after a new feature, or because the publication was refused)
+> 2. **Run the recette** and show me the result
+> 3. **Reinstall the guard** (the hook before publication, the repository's automation) if it was removed
+> 4. **Something else** - tell me
 
 Wait for the answer.
 
@@ -52,7 +57,7 @@ Wait for the answer.
 |---|---|
 | 1 | Jump to **Step 5** (inventory), then Steps 6 to 8. Only ADD what is missing: never rewrite existing lines or tests. |
 | 2 | Run `pnpm test` then `node scripts/check-recette.mjs` (in `WEB_DIR`), and explain the result in plain words: what is verified, what is missing, what it means for the next publication. Then stop. |
-| 3 | Re-run Step 3 for `.hooks/pre-push` and `.github/workflows/tests.yml` only, then Step 9. Then stop. |
+| 3 | Re-run Step 3 for `.hooks/pre-push` and the tests' automation (`tests-automation`) only, then Step 9. Then stop. |
 | 4 | Ask for details. Do not launch the full flow by default. |
 
 ### If `tests_ok = false` -> installation
@@ -65,7 +70,7 @@ Continue to Step 1.
 
 Invoke `_detect-project-root`. You get `PROJECT_NAME`, `WEB_DIR`, `IS_MONOREPO`, `IS_NEXTJS`. If `IS_NEXTJS=no`, stop: this skill is for a Next.js project (typically initialized by `/bootstrap`).
 
-Everything below runs **inside `WEB_DIR`** (`.` for a single app, `apps/web` in a monorepo). The hook and the GitHub Action are the only files written at the repository root.
+Everything below runs **inside `WEB_DIR`** (`.` for a single app, `apps/web` in a monorepo). The hook and the repository's automation are the only files written at the repository root.
 
 ## Step 2 - Install vitest
 
@@ -95,10 +100,17 @@ From `${CLAUDE_SKILL_DIR}/../../templates/tests/`:
 | `healthcheck.test.ts` | `<WEB_DIR>/tests/healthcheck.test.ts` | **Only if** `src/server/api/routers/healthcheck.ts` exists (created by `/bootstrap`). Otherwise skip it, and R-01 in the cahier will be the first real feature instead. |
 | `check-recette.mjs` | `<WEB_DIR>/scripts/check-recette.mjs` | The checker. Versioned in the project: it runs on every machine and in CI. |
 | `pre-push` | `<repo root>/.hooks/pre-push` | Replace `{{WEB_DIR}}` with the detected value (`.` or `apps/web`). Then `git update-index --add --chmod=+x .hooks/pre-push` after staging, so the executable bit travels with the repository. |
-| `tests.yml` | `<repo root>/.github/workflows/tests.yml` | Replace `{{WEB_DIR}}`. |
 | `recette.md` | `<WEB_DIR>/docs/recette.md` | Written in **Step 6**, not copied as is: it is the template of the cahier. |
 
 Read each template before copying: they carry the explanations the user will read later (in the files themselves), so keep them intact apart from the placeholders.
+
+Then the automation that runs the same checks at every push, where the project's forge keeps its automations (never a folder written by hand):
+
+```bash
+node "${CLAUDE_SKILL_DIR}/../../scripts/forge/forge.mjs" tests-automation --web-dir "<WEB_DIR>"
+```
+
+It asks no forge and needs no key. Its answer lists the files it wrote (`files[]`, each with its `path` and its `state`): stage exactly those in Step 11. `customised`: the project already has its own version of that automation, kept as it is; say it, and replace it only on the user's word (`--replace-customised`). `review`: the forge reads one root file that does not include the harness's automations, so the recette would never run there; relay `procedure` to the user.
 
 ## Step 4 - First run
 
@@ -125,13 +137,13 @@ You get, as JSON: the routers with their procedures, the pages with their routes
 
 Write `<WEB_DIR>/docs/recette.md` from the `recette.md` template: keep its header (it teaches the word "recette" and explains the columns to a human), keep the R-01 line only if the healthcheck test exists, and generate the lines:
 
-- **One line per tRPC procedure** (`Vérifiée par: test`). Describe the feature in business terms, not the procedure name: "Envoi du formulaire de contact", not `contact.send`. Put the procedure name in the "Comment on vérifie" column, so the reader can find the test.
+- **One line per tRPC procedure** (`Vérifiée par: test`). Describe the feature in business terms, not the procedure name: « Envoi du formulaire de contact » (sending the contact form), not `contact.send`. Put the procedure name in the « Comment on vérifie » column (how it is checked), so the reader can find the test.
 - **One line per page** (`Vérifiée par: manuel`), with a scenario a person can follow in a browser and an expected result they can observe. The route (`/contact`) MUST appear in the line: that is how the checker matches a page to the cahier.
 - **One line per business rule** from the spec that is not obviously a procedure or a page (a pricing rule, a deadline, a quota). Mark it `test` if it lives in code you can call, `manuel` otherwise.
 
 Identifiers `R-01`, `R-02`... in order, never reused. Write the lines in the user's language. Statut: `ok` for lines you will cover with a passing test in Step 7, `à faire` for manual scenarios nobody has run yet.
 
-**The "Procès-verbal" section is the enterprise half of this document, and it is not for everyone.** Keep it when the project is delivered to someone (a client, an employer, an IT department) - the template already says it can be removed otherwise. **Drop the section entirely** when the context makes it plainly useless: a personal project, a portfolio, a tool the user built for themselves alone. A signature table nobody will ever sign makes the whole document look like paperwork, and the rest of the cahier is what earns its keep.
+**The « Procès-verbal » section (the sign-off record) is the enterprise half of this document, and it is not for everyone.** Keep it when the project is delivered to someone (a client, an employer, an IT department) - the template already says it can be removed otherwise. **Drop the section entirely** when the context makes it plainly useless: a personal project, a portfolio, a tool the user built for themselves alone. A signature table nobody will ever sign makes the whole document look like paperwork, and the rest of the cahier is what earns its keep.
 
 In maintenance mode (Step 0, choice 1): append the missing lines with the next free identifiers, do not renumber.
 
@@ -153,7 +165,7 @@ One file per router: `<WEB_DIR>/tests/<router>.test.ts`. Rules:
   ```ts
   const { sendMail, envSimule } = vi.hoisted(() => ({
     sendMail: vi.fn<(envoi: { to: { email: string }[]; subject: string }) => Promise<void>>(async () => undefined),
-    envSimule: { BREVO_API_KEY: "cle-de-test" as string | undefined },
+    envSimule: { MAIL_API_KEY: "cle-de-test" as string | undefined },
   }));
   vi.mock("~/lib/mail", () => ({ sendMail }));
   vi.mock("~/env", () => ({ env: envSimule }));
@@ -192,30 +204,30 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/ensure-hooks-chain.mjs" --trust
 | Output | Meaning |
 |---|---|
 | `OK` / `INSTALLED` / `REFRESHED` (followed by `TRUSTED`) | The global chain hook is in place (refreshed if an older, ungated block was found), and this checkout is trusted: its `.hooks/pre-push` now runs before every push. |
-| `LOCAL TRUSTED` | No global hooks path (the secret scan was never installed): the chain was written into this repository's `.git/hooks/pre-push` instead, and the checkout is trusted. Suggest `/start` later, which installs the global setup. |
+| `LOCAL TRUSTED` | No global hooks path (the secret scan was never installed): the chain was written into this repository's `.git/hooks/pre-push` instead, and the checkout is trusted. Suggest `/start-hypervibe-code` later, which installs the global setup. |
 | `FOREIGN` | A `pre-push` that is not Hypervibe's already exists. Do not overwrite it. Tell the user where it is (`~/.git-hooks/pre-push`) and what to add to it (the chain block of `scripts/ensure-hooks-chain.mjs`). |
 
-Other people who clone the project do not get the guard by cloning, and that is the point: on their machine the hook announces itself at the first commit or push and stays inert until they opt in themselves, once, in their clone (`git config hypervibe.hooks true`). The GitHub Action covers the case where they have not.
+Other people who clone the project do not get the guard by cloning, and that is the point: on their machine the hook announces itself at the first commit or push and stays inert until they opt in themselves, once, in their clone (`git config hypervibe.hooks true`). The repository's automation covers the case where they have not.
 
 ## Step 10 - Update CLAUDE.md
 
 Invoke `_update-claude-md` with:
 - `commands`:
-  - `- \`pnpm test\` - lance les tests (vitest)`
-  - `- \`pnpm recette\` - vérifie que chaque fonctionnalité a sa vérification dans \`docs/recette.md\``
+  - `- \`pnpm test\` - Run the tests (vitest)`
+  - `- \`pnpm recette\` - Check that every feature has its verification in \`docs/recette.md\``
 - `conventions`:
-  - `- **Tests et recette** : \`docs/recette.md\` est le cahier de recette, une ligne par fonctionnalité (identifiant \`R-xx\`). Toute fonctionnalité nouvelle ou modifiée ajoute ou relit sa ligne ET son test (\`tests/<routeur>.test.ts\`, tagué \`// recette: R-xx\`, appelant \`<routeur>.<procédure>\` via \`tests/helpers/caller.ts\`, base simulée par \`vi.mock("~/server/db")\`, jamais de vraie base). Toute nouvelle page ajoute sa ligne (scénario manuel, avec sa route). \`pnpm test\` avant tout commit : le hook pre-push et l'action GitHub refusent de publier tant qu'une procédure n'a pas de test ou qu'une page manque au cahier. Ne jamais contourner avec \`--no-verify\` : compléter la recette à la place.`
+  - `- **Tests and recette**: \`docs/recette.md\` is the cahier de recette, one line per feature (identifier \`R-xx\`). Every new or modified feature adds or re-reads its line AND its test (\`tests/<router>.test.ts\`, tagged \`// recette: R-xx\`, calling \`<router>.<procedure>\` through \`tests/helpers/caller.ts\`, database simulated by \`vi.mock("~/server/db")\`, never a real database). Every new page adds its line (manual scenario, with its route). \`pnpm test\` before any commit: the pre-push hook and the repository's automation refuse to publish while a procedure has no test or a page is missing from the cahier. Never get around it with \`--no-verify\`: complete the recette instead.`
 
-Translate these lines into the user's language if the project's CLAUDE.md is not in French.
+Translate these lines into the user's language if the project's CLAUDE.md is not in English.
 
 ## Step 11 - Commit (no push)
 
 Stage nominatively (the guardrail refuses `git add -A`), then commit:
 
 ```bash
-git add docs/recette.md tests scripts/check-recette.mjs vitest.config.ts package.json pnpm-lock.yaml CLAUDE.md .hooks/pre-push .github/workflows/tests.yml
+git add docs/recette.md tests scripts/check-recette.mjs vitest.config.ts package.json pnpm-lock.yaml CLAUDE.md .hooks/pre-push <each path of files[] from tests-automation>
 git update-index --chmod=+x .hooks/pre-push
-git commit -m "feat(tests): cahier de recette et tests automatisés"
+git commit -m "feat(tests): cahier de recette and automated tests"
 ```
 
 (Adapt the paths with `<WEB_DIR>/` in a monorepo.) Do NOT push: the user publishes when they want to, and that push will be the first one the hook checks.
@@ -224,7 +236,7 @@ git commit -m "feat(tests): cahier de recette et tests automatisés"
 
 Tell the user, in plain words:
 
-- What now exists: the cahier (`docs/recette.md`, N lines, so many by test, so many manual), the tests (N files, all green), the guard (before every publication on this machine, and on GitHub for everyone).
-- **How it works from now on**: adding a feature adds its line and its test; that is written in `CLAUDE.md`, so Claude Code does it on its own. If a publication is refused, the message says exactly what is missing, and "complète la recette et les tests manquants" fixes it.
-- **What the cahier is for**: explain the word in one sentence (it comes from *recevoir*: the moment the person who ordered the software accepts it), then say what it does for them. If someone validates the application, it is the document to hand over: the manual lines are their checklist, the "Procès-verbal" table is where they sign off. If nobody does, it is their own memory of what the app must do, six months from now, and it is already written the day someone asks.
+- What now exists: the cahier (`docs/recette.md`, N lines, so many by test, so many manual), the tests (N files, all green), the guard (before every publication on this machine, and in the repository for everyone).
+- **How it works from now on**: adding a feature adds its line and its test; that is written in `CLAUDE.md`, so Claude Code does it on its own. If a publication is refused, the message says exactly what is missing, and « complète la recette et les tests manquants » (complete the recette and the missing tests) fixes it.
+- **What the cahier is for**: explain the word in one sentence (it comes from *recevoir*: the moment the person who ordered the software accepts it), then say what it does for them. If someone validates the application, it is the document to hand over: the manual lines are their checklist, the « Procès-verbal » table is where they sign off. If nobody does, it is their own memory of what the app must do, six months from now, and it is already written the day someone asks.
 - What is not covered yet: browser journeys (a page is checked by a person following the scenario), and anything the fakes do not reproduce (a real database constraint, a third-party service). Say it plainly: a green suite means "the logic we wrote behaves as written", not "nothing can go wrong".

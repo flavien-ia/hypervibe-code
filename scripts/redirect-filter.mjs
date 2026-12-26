@@ -22,7 +22,7 @@
 //   suspect     another test written by hand on the raw text (a pattern that wants a leading `/`,
 //               startsWith("/"), the first character compared to "/"): to read, a finding when it
 //               is what guards a navigation.
-// /security reads all three. /update-hypervibe repairs the first one where its lines are still the
+// /security reads all three. /update-hypervibe-code repairs the first one where its lines are still the
 // templates' own, word for word (repairRedirects below, called by repair-admin-gate.mjs), and names
 // the rest, which /security fixes.
 // Exit 0, or 1 when the folder cannot be read.
@@ -278,9 +278,9 @@ export function repairRedirects(text) {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

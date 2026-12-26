@@ -4,7 +4,7 @@
 // `launch.mjs unlock` and opened its window, 8 s apart. Two master passwords to type, and the
 // second unlock replaced the session the first had just opened. Now:
 //   (a) a session already valid (the very check vault.mjs makes) answers 0, and no window opens;
-//   (b) the window is held by a lock, ~/.hypervibe/bw-unlock.lock, which says the process that
+//   (b) the window is held by a lock, ~/.hypervibe/vault-unlock.lock, which says the process that
 //       holds it and since when. A second call while a window is open waits for it to close, then
 //       reads the session again: it never opens a window of its own. If the first one failed, the
 //       caller says so and asks the person before trying again.
@@ -15,7 +15,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 /** The lock's file, in the plugin's folder of this machine. */
-export const lockFile = (home = homedir()) => join(home, ".hypervibe", "bw-unlock.lock");
+export const lockFile = (home = homedir()) => join(home, ".hypervibe", "vault-unlock.lock");
 /** How long a lock holds at most: a window left open longer frees its place. */
 export const STALE_MS = 15 * 60 * 1000;
 

@@ -49,9 +49,11 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFi
 import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { missingScript } from "./plugin-check.mjs";
 import { ensureToolsInPath } from "./_ensure-tools-path.mjs";
+import { pnpmEnv } from "./_pnpm-store.mjs";
 import { isI18nSetUp } from "./_i18n-detect.mjs";
-import { addCspPreset } from "./csp.mjs";
+import { addCspPreset } from "./host/csp.mjs";
 
 ensureToolsInPath();
 
@@ -76,7 +78,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // (vector tiles must render, `onLoad` must fire), in dev AND in a build.
 //
 // Kept literally so dependency scanners can read it (the recette
-// scripts/tests/test-map-pins.mjs fails if it drifts from the constants):
+// tests/test-map-pins.mjs fails if it drifts from the constants):
 //   `pnpm add maplibre-gl@^6.9.0 react-map-gl@^8.1.3`
 const MAPLIBRE_SPEC = "maplibre-gl@^6.9.0";
 const REACT_MAP_GL_SPEC = "react-map-gl@^8.1.3";
@@ -161,7 +163,7 @@ manifest.dependencies = Object.fromEntries(
   Object.entries(manifest.dependencies).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
 );
 writeFileSync(pkgPath, JSON.stringify(manifest, null, 2) + "\n");
-const install = spawnSync("pnpm install", { cwd: webDir, stdio: "inherit", shell: true });
+const install = spawnSync("pnpm install", { cwd: webDir, stdio: "inherit", shell: true, env: pnpmEnv("pnpm install", webDir) });
 if (install.status !== 0) {
   console.error(`❌ pnpm install failed (exit ${install.status})`);
   process.exit(1);
@@ -190,7 +192,12 @@ if (!upgrade) {
   // If i18n is active, merge the map feature's messages into each locale.
   if (i18nActive) {
     const mergeScript = join(__dirname, "_i18n-merge-messages.mjs");
-    if (existsSync(mergeScript)) {
+    const damaged = missingScript(mergeScript);
+    if (damaged) {
+      console.error(`❌ ${damaged}`);
+      process.exit(1);
+    }
+    {
       const res = spawnSync("node", [mergeScript, "--web-dir", webDir, "--feature", "map"], {
         stdio: "pipe",
         encoding: "utf8",
@@ -200,10 +207,6 @@ if (!upgrade) {
       } else {
         warnings.push(`MESSAGES_MERGE_FAILED: ${(res.stderr || res.stdout || "").trim()}`);
       }
-    } else {
-      warnings.push(
-        "MERGE_SCRIPT_MISSING: _i18n-merge-messages.mjs not found - map keys not merged into messages/*.json",
-      );
     }
   }
 
@@ -253,7 +256,7 @@ installOwned("copy-maplibre-worker.mjs", copyScriptFile);
 // file has to be served from public/: neither Turbopack nor webpack emits the
 // worker's `maplibre-gl-shared.mjs` sibling. The copy runs before every
 // script that starts Next, so it always matches the installed version.
-// `prebuild` is what Vercel triggers through `pnpm run build` (pre hooks
+// `prebuild` is what the host's build triggers through `pnpm run build` (pre hooks
 // checked on pnpm 10.28, 11.1 and 12.3 on 2026-09-10). `postinstall` would not
 // do: package managers skip it when an install has nothing to do.
 const HOOK = "node ./scripts/copy-maplibre-worker.mjs";
@@ -348,7 +351,7 @@ if (upgrade) {
 
 // ─── 4b. Content-Security-Policy: the tiles' host ───────────────────
 // The visitor's browser fetches the style, tiles, sprites and fonts from OpenFreeMap: its host goes
-// into the reported part of the site's policy (scripts/csp.mjs keeps the list, preset
+// into the reported part of the site's policy (scripts/host/csp.mjs keeps the list, preset
 // "openfreemap"). A policy of the person's own is never touched: what to add by hand is said.
 {
   const csp = addCspPreset(webDir, "openfreemap");

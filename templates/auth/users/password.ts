@@ -6,7 +6,7 @@ const scryptAsync = promisify(scrypt);
 /**
  * Hash a password with scrypt. Output format: `salt:hash` (hex:hex).
  * scrypt is preferred over bcrypt because bcrypt hashes contain `$` characters
- * that break shell piping and `vercel env add` quoting.
+ * that break shell piping and the quoting of a hosting provider's env tooling.
  */
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");

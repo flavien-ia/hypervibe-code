@@ -2,7 +2,7 @@
 name: add-analytics
 description: Add Google Analytics (GA4) to an existing Next.js project. Includes RGPD cookie consent banner.
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add Analytics - Google Analytics (GA4)
@@ -17,6 +17,11 @@ Adds Google Analytics tracking to the current project with RGPD-compliant cookie
 
 ---
 
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0 - Preflight: is Analytics already configured?
 
@@ -78,9 +83,16 @@ Continue normally to Step 1. This is the initial installation flow.
 
 ## Step 1 - Prerequisite: final domain
 
-**Ideally, run `/add-analytics` AFTER configuring the final domain via `/add-domain`.** Otherwise the GA4 web data stream will point to the Vercel URL, and you will have to update it later in GA4 (possible but tedious). Before asking for the ID, check:
-- If `NEXT_PUBLIC_APP_URL` points to a `.vercel.app` -> warn the user and offer: (a) do `/add-domain` first (recommended), (b) continue anyway with the Vercel URL and update the GA4 web data stream later.
-- If `NEXT_PUBLIC_APP_URL` points to a custom domain -> continue.
+**Ideally, run `/add-analytics` AFTER configuring the final domain via `/add-domain`.** Otherwise the GA4 web data stream will point to the site's default address at its host, and you will have to update it later in GA4 (possible but tedious). Before asking for the ID, read the site's production address at its host, never in the local `.env` (locally, `NEXT_PUBLIC_APP_URL` is the development address):
+
+```bash
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address
+```
+
+Then check its `url`:
+- If its host name ends in the host's shared domain (the `sharedDomain` that `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements` returns, where the site's default address lives) -> warn the user and offer: (a) do `/add-domain` first (recommended), (b) continue anyway with that default address and update the GA4 web data stream later.
+- If it is a custom domain -> continue.
+- Exit code 4 (the site was never put into production: it has no address yet) -> say so, and offer to continue: the stream's address is then filled in GA4 once the site is online. Exit code 2 or 3: the vault is closed, follow **`_ensure-vault`** and read again. Exit code 7: the host is not set up on this machine (`/start-hypervibe-code`).
 
 ## Step 2 - Get the Measurement ID
 
@@ -96,7 +108,7 @@ Continue normally to Step 1. This is the initial installation flow.
 
 Then guide the creation, clearly distinguishing the two cases:
 
-**Adapt the guide to the site URL**: replace `<URL_DU_SITE>` below with the value of the project's `NEXT_PUBLIC_APP_URL` (for example `https://cool-trattoria.vercel.app` or a custom domain if already configured). Also replace `<NOM_DU_SITE>` with a short name suited to the current project.
+**Adapt the guide to the site URL**: replace `<URL_DU_SITE>` below with the production address read in Step 1 (`url`: the site's default address at its host, or a custom domain if already configured). Also replace `<NOM_DU_SITE>` with a short name suited to the current project.
 
 > **If you have never used Google Analytics:**
 >
@@ -132,7 +144,7 @@ Then guide the creation, clearly distinguishing the two cases:
 Invoke `_push-env-vars` with:
 - `NEXT_PUBLIC_GA_MEASUREMENT_ID=G-XXXXXXXXXX`
 
-The helper writes to `.env` local AND pushes to Vercel (all 3 environments).
+The helper writes to `.env` local AND pushes to the hosting (every environment the host keeps, for this public variable).
 
 ## Step 4 - Create GoogleAnalytics component
 
@@ -271,7 +283,7 @@ Only offer this option if a `SessionProvider` already wraps the app (otherwise `
 **Then let Google's addresses through the site's Content-Security-Policy** (the reported part, which only watches: nothing is blocked either way). The list of Google's domains lives in the plugin, never here:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/csp.mjs" preset google-analytics --web-dir "<WEB_DIR>"
+node "${CLAUDE_SKILL_DIR}/../../scripts/host/csp.mjs" preset google-analytics --web-dir "<WEB_DIR>"
 ```
 
 `state: "written"` or `"current"` → nothing to say. `state: "own"` → the project sets a policy of its own, which the plugin never touches: pass on its `reason` (the domains to add to it by hand) in one sentence. `state: "review"` → pass on its `reason`.

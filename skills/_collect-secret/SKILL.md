@@ -1,9 +1,9 @@
 ---
 name: _collect-secret
-description: Internal pattern helper for every skill that needs a value the user must fetch from an external provider (API key, token, OAuth secret, measurement ID...). Defines the plugin-wide convention - a SECRET is always typed into a masked OS window and lands either in the vault (global key) or in the project .env + Vercel (project secret), never in the conversation; a non-secret IDENTIFIER can simply be pasted in chat. Also covers browser auto-open, one-shot value warnings, format validation, and the headless fallback. Not meant to be invoked directly by users.
+description: Internal pattern helper for every skill that needs a value the user must fetch from an external provider (API key, token, OAuth secret, measurement ID...). Defines the plugin-wide convention - a SECRET is always typed into a masked OS window and lands either in the vault (global key) or in the project .env + its hosting (project secret), never in the conversation; a non-secret IDENTIFIER can simply be pasted in chat. Also covers browser auto-open, one-shot value warnings, format validation, and the headless fallback. Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # _collect-secret - Get a value from a provider, without leaking it
@@ -51,7 +51,7 @@ Which destination depends on the **scope** of the key, matching the plugin's exi
 
 ### A. Global key, reused across projects → the vault
 
-Cloudflare, Neon, the registrar token, the account-level Resend/Brevo key, an Anthropic admin key. Follow `_ensure-vault` first (the vault must exist and be unlocked), then:
+The zone host's key, the database provider's key, the registrar token, an email sender's account key, an Anthropic admin key. Follow `_ensure-vault` first (the vault must exist and be unlocked), then:
 
 ```bash
 node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> \
@@ -60,7 +60,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> \
 
 Read it back later with `_get-secret`. Never with `echo`.
 
-### B. Secret belonging to ONE project → the project's `.env` + Vercel
+### B. Secret belonging to ONE project → the project's `.env` + the site's hosting
 
 A project-scoped API key, `DATABASE_URL`, a Stripe key for this app. These live in the project, not in the vault:
 
@@ -74,7 +74,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" collect-env --lang <LA
 - `--keys` takes `NAME:secret` or `NAME:text`, comma-separated. Ask for several keys in one window only when they come from the same screen (an OAuth client ID + secret, for instance); `text` fields are shown in clear as they are typed, `secret` fields are masked.
 - `--url` is optional: it opens that page in the browser from inside the window, so the user grabs the value and comes straight back.
 - `--target production,preview` if you need something other than the default.
-- The window hands the values straight to `_push-env-vars` (local `.env` + Vercel, idempotent). It does **not** need the vault, so it works on a project that has none.
+- The window hands the values straight to `_push-env-vars` (local `.env` + the site's hosting, idempotent). It does **not** need the vault, so it works on a project that has none.
 
 Both commands **block** until the user is done, and return a non-zero exit code if they cancel or something fails. Read the exit code, do not assume success.
 
@@ -154,8 +154,7 @@ Wait for an explicit choice. If they choose option 2, take the value, use it, an
 
 Many providers display a secret **only once**, at creation time:
 - GitHub OAuth client_secret
-- Resend API key
-- Brevo API key
+- An email sender's API key
 - Anthropic API key and admin key
 - Stripe webhook signing secret (Reveal then re-Reveal works, but regenerating breaks the webhooks)
 
@@ -190,23 +189,10 @@ Order matters here: open the input window **before** the user closes the provide
   3. Copy the value
 - Format: starts with `whsec_`
 
-### Resend - API Key  ·  *secret → vault if account-wide, project if scoped*
+### An email sender's account key  ·  *secret → vault*
 
-- URL: `https://resend.com/api-keys`
-- Instructions:
-  1. Click **Create API Key** at the top right
-  2. Give it a descriptive name (e.g., `<project>-prod`)
-  3. Copy the value **immediately** (one-shot)
-- Format: starts with `re_` · ⚠️ One-shot
-
-### Brevo - API Key  ·  *secret → vault if account-wide, project if scoped*
-
-- URL: `https://app.brevo.com/security/api-keys`
-- Instructions:
-  1. Click **Generate a new API key**
-  2. Give it a name
-  3. Copy the value **immediately** (one-shot)
-- Format: starts with `xkeysib-` · ⚠️ One-shot
+- Described once, by the sender's module: `node "${CLAUDE_SKILL_DIR}/../../scripts/email/email.mjs" requirements --provider <the sender>` gives its dashboard `page`, the `rights` it needs, its vault `item` and `field`, and the setup sheet's `procedure` (section `#keys`) to follow with the user. ⚠️ One-shot at most senders.
+- A PROJECT never receives this key: it gets a key of its own (`/add-email`, decision D1).
 
 ### Google OAuth - Client ID + Secret  ·  *ID = identifier, Secret = secret → project*
 
@@ -246,37 +232,14 @@ Order matters here: open the input window **before** the user closes the provide
 - Instructions: **Create Admin Key**, copy immediately
 - Format: starts with `sk-ant-admin` · ⚠️ One-shot
 
-### Cloudflare - API Token (scoped, custom)  ·  *secret → vault*
+### The account key of the zone, the storage and the clock  ·  *secret → vault*
 
-- URL: `https://dash.cloudflare.com/profile/api-tokens`
-- Instructions:
-  1. **Create Token** opens the form: **Token name**, then under **Policies** **Start from scratch (Custom)**
-  2. **Start with an Account policy**; at the top of the block, **Include** · your account (or **All accounts**)
-  3. Permissions to add (depending on usage): type each one's name in **Search for permission groups...** and tick its level on its row (Workers Scripts · Edit, Workers R2 Storage · Edit, Workers KV Storage · Edit, etc.). A zone or user permission goes in its own block: **+ Add new policy**, then a Zone policy or a User policy
-  4. **Continue to summary → Create Token**
-  5. Copy the value
+- ONE key usually serves the domains, the storage and the clock: which one, and every line it must be allowed, is what `node "${CLAUDE_SKILL_DIR}/../../scripts/stack/account-keys.mjs" --for dns,storage,clock` composes from their modules (`rights`, every module's together), never a shorter list: a key without the zone's lines breaks `/add-domain`. How the provider makes it, and why each line, are the sections of the modules' sheets its `from` names (`procedure`); the vault's window takes `--name <item> --service "<service>" --fields "<vaultFields>"` from the same answer, as `/start-hypervibe-code` does.
 
-### Cloudflare R2 - bucket token (S3 API)  ·  *secret → project*
+### The site's host - Access Token  ·  *secret → vault*
 
-- URL: `https://dash.cloudflare.com/` → **Storage & databases** → **R2 Object Storage** → **Overview** → **Account details** → **{} Manage** (`Manage R2 API Tokens`)
-- Instructions:
-  1. **Create Account API token**
-  2. Name it after the application; permission **Object Read & Write** (or **Object Read only** for a read-only use)
-  3. **Apply to specific buckets only**, and pick the project's bucket
-  4. **Create Account API Token**
-- The page then shows THREE values. Collect only two, in ONE window: the **Access Key ID** and the **Secret Access Key** (shown only once). The **Token value** is a Cloudflare API token: it gives no right on the objects, through the REST API or S3. Do not collect it.
-- Window (destination B, the project's `.env` + hosting): `--keys "R2_ACCESS_KEY_ID:secret,R2_SECRET_ACCESS_KEY:secret"`
-- The S3 endpoint is `https://<account-id>.r2.cloudflarestorage.com`, or `https://<account-id>.eu.r2.cloudflarestorage.com` for a bucket in the EU jurisdiction.
-- Checking an account token: `/accounts/{account_id}/tokens/verify`, not `/user/tokens/verify` (which calls it invalid).
-
-### Vercel - Personal Access Token  ·  *secret → vault*
-
-- URL: `https://vercel.com/account/tokens`
-- Instructions:
-  1. **Create Token**, give it a name
-  2. Scope: Full Account (or the Vercel team, if applicable)
-  3. Expiration: your choice (6 months typical)
-  4. **Create**, then copy the value
+- URL and instructions: the `#sign-in` section of the host's setup sheet. `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" requirements` returns its path in `setup` (from the plugin's root) and the host's name in `displayName`.
+- Window: `node "${CLAUDE_SKILL_DIR}/../../scripts/vault/launch.mjs" add --lang <LANG> <vaultWindow...>`, with the arguments the same answer returns in `vaultWindow`.
 
 ### Google Analytics - Measurement ID  ·  *identifier → chat paste is fine*
 

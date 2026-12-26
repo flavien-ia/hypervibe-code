@@ -1,0 +1,21 @@
+{
+  "about": "Digests (sha256 of the text, its line ends as LF: shippedDigest of scripts/forge/contract.mjs) of the deployment automations the published versions of this harness shipped without the harness's mark, read in the archive of its published versions (1.5.0 to 2.4.6 on 07/10/2026; 2.4.7 to 2.5.6 on 07/11/2026, after the bench of that day found the 2.5.x copies taken for edited ones). A repository's copy without the mark is untouched when its digest is listed here, and replaced; any other was edited, and is kept and said (rule 10). The mark exists from the version that carries this list on: until then, every published version still ships unmarked copies, and their digests are added here before that version is published. 2.5.12 on 20/11/2026 (its deploy.yml refuses a commit that is no longer the head of the published branch).",
+  "files": {
+    "deploy.yml": [
+      "e55b8cb5cc807e31a6eb3459f8178fc8db5f1f163722603f4d869eac6b1717ca",
+      "288149e3b6200ff6a323d4b8ed793cba39291c6e981e2e90db5ee6094eea2c5b",
+      "ea476d1c0af84aeaaabc0f78393d875157a99663174f7f3c6cd45190d1f1576a",
+      "2366ff15d89335f7764af4f59827a9eccf27e3f2791a10d89111468d08da2cc6",
+      "f4f7b5103e181c3007e6eb19f22535a70cbdd1f0c35d90151afe17e766b81a8a",
+      "3b03956784b76c312aba2d41dd992b75de1ec3730c985c50e88254af06221e3a",
+      "c4ffbcf8c219ac8471ceb5656aca3d77f4a2e50a48faf1d31b2569c578d21e29"
+    ],
+    "preview.yml": [
+      "4dddaaf42bb023fc2f9461cd828555995e47f1e83370ccf3f55a4b06cd5e738f",
+      "7ce3f97db0b99ac2678e67bf062bb9dc221f1d3a4b763656642f4e013c50826c",
+      "b9333b701b895efe58de8ab99ff9c5c85d8acf2cdebec495c648a56e431bae50",
+      "f447122facc3ef01793a70871f80bf6ecab6e7a7586f65ccbd67087fcd153b07",
+      "01212fe61c59385adb4d12230d859fed1283529e6a90c841968060e58641ce05"
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 # /rgpd-audit
 
-Audite la conformité RGPD de votre projet et met à jour votre politique de confidentialité. Hypervibe détecte automatiquement chaque service tiers utilisé par votre app, le compare avec votre politique en ligne, et propose les corrections.
+Audite la conformité RGPD de votre projet et met à jour votre politique de confidentialité. Hypervibe Code détecte automatiquement chaque service tiers utilisé par votre app, le compare avec votre politique en ligne, et propose les corrections.
 
 ## Quand l'utiliser
 
@@ -59,7 +59,7 @@ Au lieu d'écrire votre politique de confidentialité à la main (et de devoir p
 {{/callout}}
 
 {{callout:tip|Lancez après une grosse refonte}}
-Si vous avez ajouté ou retiré plusieurs services en peu de temps (par exemple : migré d'Resend à Brevo, ajouté un agent IA, retiré les analytics), `/rgpd-audit` est le moyen rapide de remettre tout en cohérence. Une seule commande, et votre politique est à jour.
+Si vous avez ajouté ou retiré plusieurs services en peu de temps (par exemple : migré d'Resend à Brevo, ajouté de l’IA, retiré les analytics), `/rgpd-audit` est le moyen rapide de remettre tout en cohérence. Une seule commande, et votre politique est à jour.
 {{/callout}}
 
 {{callout:warning|RGPD = obligation légale en France}}

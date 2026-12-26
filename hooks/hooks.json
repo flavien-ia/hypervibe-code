@@ -1,5 +1,5 @@
 {
-  "description": "Hypervibe guardrails: an irreversible or outward-facing shell command (Bash, Monitor, PowerShell, or the desktop app's terminal: all four run a command line) is confirmed by the user, or refused with the correct alternative. Fail-open by design. At the start of a session, a vault session older than its 12 hours is locked for real, in the background.",
+  "description": "Hypervibe guardrails: an irreversible or outward-facing shell command (Bash, Monitor, PowerShell, or the desktop app's terminal: all four run a command line) is confirmed by the user, or refused with the correct alternative. Fail-open by design. At the start of a session, a vault session that is over is locked for real, in the background, and a project's scheduled backup that stopped running is said in one line (a file of this computer is read, nothing else). At the start of a new conversation, about once a day, a process of its own looks for a newer version of the plugin: it installs it when the person chose so, and only when its author signed it; otherwise one line says it is out.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,7 +7,22 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/vault/session.mjs\" sweep",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/vault/vault.mjs\" sweep",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/save-project/cold-backup.mjs\" notice",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/auto-update.mjs\" start; exit 0",
             "timeout": 10
           }
         ]

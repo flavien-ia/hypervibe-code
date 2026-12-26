@@ -10,7 +10,7 @@ Détecte et supprime tout ce qui n'est plus utilisé dans votre projet pour l'al
 
 ## Comment ça se passe
 
-1. **Disclaimer affiché en début** : Hypervibe rappelle que c'est un diagnostic. Certaines trouvailles peuvent être des faux positifs (imports dynamiques, références en base, etc.). **Rien n'est supprimé sans votre validation explicite.**
+1. **Disclaimer affiché en début** : Hypervibe Code rappelle que c'est un diagnostic. Certaines trouvailles peuvent être des faux positifs (imports dynamiques, références en base, etc.). **Rien n'est supprimé sans votre validation explicite.**
 
 2. **Audit complet** : Hypervibe scan votre projet selon plusieurs catégories :
   - **Fichiers orphelins** (fichiers qui ne sont importés nulle part)

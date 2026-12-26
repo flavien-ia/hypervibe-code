@@ -7,6 +7,13 @@
 //
 // Usage :
 //   cd <WEB_DIR> && node generate-pwa-icons.mjs --svg <src.svg> --out <dir> --bg "#1A1410" [--maskable-scale 0.8]
+//        [--initials "SF" --fg "#FFFFFF"]
+//
+// The source is not always there: a project not made by /bootstrap, or one whose favicon was
+// replaced by a PNG, has no icon.svg (seen on 2026-11-13). Missing, it is drawn here from
+// --initials (one to three letters of the project's name) on --bg, in --fg, a rounded square like
+// the one /bootstrap writes, and the answer says so (`svgCreated`). Missing without --initials: an
+// error that says so (`icon-svg-missing`), never a crash in the middle.
 //
 // IMPORTANT : run with the cwd AT THE PROJECT ROOT. This script lives in the
 // plugin, but `sharp` is installed in the project (pnpm add -D sharp, done by
@@ -17,7 +24,7 @@
 // oklch()/hsl(), convert to hex before calling the script. Invalid value →
 // fallback #000000 (reported in the output).
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
@@ -34,6 +41,27 @@ const maskableScale = Number(arg("--maskable-scale", "0.8"));
 if (!svgPath) {
   console.error(JSON.stringify({ error: "--svg required (path of the source SVG)." }));
   process.exit(1);
+}
+
+/** The rounded square with the project's initials, the shape /bootstrap writes as icon.svg. */
+export function initialsSvg(initials, bgHex, fgHex) {
+  const text = String(initials).trim().slice(0, 3).replace(/[<>&"']/g, "");
+  const size = text.length > 2 ? 15 : text.length === 2 ? 17 : 20;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="${bgHex}"/><text x="16" y="16" dominant-baseline="central" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="${size}" fill="${fgHex}">${text}</text></svg>
+`;
+}
+
+let svgCreated = null;
+if (!existsSync(svgPath)) {
+  const initials = arg("--initials");
+  if (!initials || !initials.trim()) {
+    console.error(JSON.stringify({ error: "icon-svg-missing", detail: `${svgPath} does not exist: pass --initials (and --fg) to draw one from the project's name and palette, or put a square logo there.` }));
+    process.exit(1);
+  }
+  const hex = (v, d) => (/^#(?:[0-9a-fA-F]{3}){1,2}$/.test(String(v ?? "").trim()) ? String(v).trim() : d);
+  mkdirSync(path.dirname(svgPath), { recursive: true });
+  writeFileSync(svgPath, initialsSvg(initials, hex(arg("--bg"), "#000000"), hex(arg("--fg"), "#FFFFFF")));
+  svgCreated = svgPath;
 }
 
 const requireFromProject = createRequire(path.join(process.cwd(), "package.json"));
@@ -107,4 +135,4 @@ await emit("icon-maskable-512.png", await renderOnBackground(512, maskableScale)
 // apple-touch : solid background (iOS doesn't like transparency), 180px
 await emit("apple-touch-icon.png", await renderOnBackground(180, 1));
 
-process.stdout.write(JSON.stringify({ ok: true, outDir, files: results, warning: bgWarning }));
+process.stdout.write(JSON.stringify({ ok: true, outDir, files: results, warning: bgWarning, svgCreated }));

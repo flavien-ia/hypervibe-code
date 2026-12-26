@@ -1,7 +1,7 @@
 // _ensure-tools-path.mjs - Prepend common CLI install dirs to process.env.PATH
-// so subprocess invocations (`pnpm`, `gh`, `vercel`, `git`, `node`, …) find
-// their binaries even if the parent Claude Code session inherited a stale PATH
-// (typical when /start has just installed tools via winget/brew but Claude was
+// so subprocess invocations (`pnpm`, the host's tool, `git`, `node`, …) find their binaries
+// (the forge's command line is found by its own module: scripts/forge/tool-path.mjs) even if the parent Claude Code session inherited a stale PATH
+// (typical when /start-hypervibe-code has just installed tools via winget/brew but Claude was
 // launched before the install).
 //
 // Idempotent: only prepends dirs that exist AND aren't already in PATH.
@@ -26,9 +26,7 @@ export function ensureToolsInPath() {
       "C:\\Program Files\\nodejs",
       // Git for Windows
       "C:\\Program Files\\Git\\cmd",
-      // GitHub CLI (winget default)
-      "C:\\Program Files\\GitHub CLI",
-      // npm global bin (where pnpm.cmd, vercel.cmd, resend.cmd land)
+      // npm global bin (where pnpm.cmd, the host tool's .cmd, resend.cmd land)
       process.env.APPDATA ? join(process.env.APPDATA, "npm") : null,
       // pnpm setup target
       process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "pnpm") : null,
@@ -80,9 +78,9 @@ export function ensureToolsInPath() {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

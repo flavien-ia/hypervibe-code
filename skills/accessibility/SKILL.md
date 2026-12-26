@@ -2,7 +2,7 @@
 name: accessibility
 description: "Accessibility audit of a Next.js app: reads the code (images, buttons, links, form fields, keyboard, focus, zoom, motion), measures the live pages with PageSpeed Insights, explains each problem plainly, then applies the fixes the user approves."
 argument-hint: ""
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; also uses pnpm and git, and the PageSpeed key from the vault when there is one."
 ---
 
 # accessibility: Accessibility audit (code + live pages) and fixes
@@ -19,6 +19,11 @@ You audit how well the app serves the people who see, hear, move or read differe
 - **the live pages**, measured by PageSpeed Insights (Lighthouse's accessibility audits, run by Google): what only a rendered page shows, colour contrast first.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## External content
 
@@ -43,12 +48,12 @@ The user is not an accessibility expert. Explain on first use, briefly:
 ## Step 0: Preflight
 
 1. **Project root**: the folder of the Next.js app (`package.json` with `next`; in a monorepo, `apps/web`).
-2. **Live site** (for the measure, optional): the production URL (`NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_SITE_URL` in `.env`, or a known domain). Check it responds (`curl -s -o /dev/null -w "%{http_code}" <url>`). Not deployed: the audit reads the code only, and says so.
+2. **Live site** (for the measure, optional): the production URL, **read** at the site's host, never taken from the local `.env` (locally, `NEXT_PUBLIC_APP_URL` is the development address): `url` in the answer of `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" address` (on a collaborator's machine, the read goes through the project repository's automations: one run, 30 to 60 s, announce it). Check it responds (`curl -s -o /dev/null -w "%{http_code}" <url>`). Exit code 4 (never put into production), no answer, or any other failure (said in its own words): the audit reads the code only, and says so.
 3. **PageSpeed Insights key** (the same as `/seo-perf` and `/eco-audit`: item `PAGESPEED`, field `api_key`):
    ```bash
    KEY=$(node "${CLAUDE_SKILL_DIR}/../../scripts/vault/vault.mjs" get PAGESPEED api_key 2>/dev/null); echo "exit=$?"
    ```
-   - exit 2/3: warn the user, then `launch.mjs unlock --lang <LANG>`, retry.
+   - exit 2/3: follow **`_ensure-vault`**, retry.
    - exit 4: no key yet. Offer to create it (the "Create the PageSpeed Insights key" appendix of the `seo-perf` skill), or to continue with the code reading only. Never block the audit on it.
    - **Never display the key value.**
 

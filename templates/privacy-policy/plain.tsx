@@ -1,12 +1,17 @@
 import { SUBPROCESSORS } from "~/lib/subprocessors";
 
 export const metadata = {
-  title: "Politique de confidentialité | {{PROJECT_NAME}}",
+  // Whole (absolute): a layout's title template must not add the site's name a second time.
+  title: { absolute: "Politique de confidentialité | {{PROJECT_NAME}}" },
   description: "Politique de confidentialité et traitement des données personnelles.",
 };
 
 const LAST_UPDATED = "{{LAST_UPDATED}}";
-const CONTACT_EMAIL = "contact@example.com";
+// Who answers for the data of this site, and where to write to them about it. /bootstrap fills
+// both at its "Legal pages" step with what you gave it; while the address is the example one,
+// /rgpd-audit says so. The only two values of this page to write by hand.
+const CONTROLLER = "{{CONTROLLER}}";
+const CONTACT_EMAIL = "{{CONTACT_EMAIL}}";
 
 export default function PrivacyPolicyPage() {
   return (
@@ -20,17 +25,13 @@ export default function PrivacyPolicyPage() {
         <Section title="1. Responsable du traitement">
           <p>
             Le responsable du traitement des données collectées via ce site est{" "}
-            <strong>{"{{PROJECT_NAME}}"}</strong>.
+            <strong>{CONTROLLER}</strong>.
           </p>
           <p>
             Pour toute question relative à vos données personnelles :{" "}
             <a href={`mailto:${CONTACT_EMAIL}`} className="underline underline-offset-2">
               {CONTACT_EMAIL}
             </a>.
-          </p>
-          <p className="text-sm text-muted-foreground">
-            Pensez à remplacer cette adresse par votre adresse de contact réelle avant la mise en
-            production.
           </p>
         </Section>
 
@@ -71,8 +72,8 @@ export default function PrivacyPolicyPage() {
                   <span
                     className={
                       sp.isEUResident
-                        ? "rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-900 dark:bg-green-900/30 dark:text-green-200"
-                        : "rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/30 dark:text-amber-200"
+                        ? "rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary"
+                        : "rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-foreground"
                     }
                   >
                     {sp.isEUResident ? "UE" : "Hors UE"}

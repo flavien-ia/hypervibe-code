@@ -7,7 +7,7 @@
 // happens. The global block is read at the start of EVERY session in EVERY
 // folder, so it holds only what is true everywhere: it must stay short by
 // design (a size test enforces GLOBAL_MAX_BYTES). Everything that only means
-// something inside a T3/Next/Neon project goes to that project's CLAUDE.md, and
+// something inside a T3/Next project and its database goes to that project's CLAUDE.md, and
 // what only matters during one operation stays documented in the skill that
 // performs it.
 //
@@ -30,15 +30,8 @@ export const GLOBAL_MAX_BYTES = 2048;
 
 export const CATALOG = [
   // ── Global: behaviour, everywhere ────────────────────────────────────
-  {
-    id: "vault-global-keys",
-    scope: "global",
-    text:
-      "Coffre-fort (Bitwarden) : les clés GLOBALES réutilisées entre projets y vivent, jamais en clair ni dans le chat. Lire `scripts/vault/vault.mjs get <SERVICE> <champ>`, ajouter `launch.mjs add` (fenêtre masquée). Les secrets d'un projet restent dans son `.env`.",
-    previousTexts: [
-      "Coffre-fort de clés (Bitwarden) : les clés d'accès GLOBALES réutilisées entre projets (Cloudflare, Neon, email Resend/Brevo, Anthropic, hébergeur de domaine, etc.) vivent dans le coffre-fort, JAMAIS en clair ni collées dans le chat. Scripts du plugin Hypervibe dans `~/.claude/plugins/marketplaces/local-desktop-app-uploads/hypervibe/scripts/vault/`. AJOUTER une clé : `node <…>/scripts/vault/launch.mjs add --name <SERVICE> --service <Nom> --fields \"api_key:secret\"` (la valeur se saisit dans une fenêtre masquée, jamais via Claude). LIRE une clé : `node <…>/scripts/vault/vault.mjs get <SERVICE> <champ>` (exit 2/3 = coffre verrouillé → `launch.mjs unlock`, exit 4 = absente). Déverrouillage 1×/jour. Les secrets PROPRES à un projet (`DATABASE_URL`, `AUTH_SECRET`…) restent dans le `.env` + Vercel, pas dans le coffre.",
-    ],
-  },
+  // The vault's line (vault-global-keys) is its module's since lot 8, step 7d: the vault the person
+  // uses names itself (scripts/vault/vault-rules.mjs).
   {
     id: "no-build-for-verify",
     scope: "global",
@@ -53,9 +46,8 @@ export const CATALOG = [
     scope: "global",
     text:
       "Jamais de `git push` ni de déploiement sans accord explicite dans le chat (un accord permanent donné pour un chantier vaut). Un garde-fou du plugin force la confirmation.",
-    previousTexts: [
-      "Ne jamais faire de `git push` ou de déploiement Vercel sans accord explicite de l'utilisateur dans le chat. Seule exception : le tout premier `/bootstrap` qui inclut un déploiement initial pour valider l'infrastructure du projet.",
-    ],
+    // The earlier wording named the site's host: recognised by its fingerprint alone.
+    previousShas: ["28248fa10d04"],
   },
   {
     id: "git-stage-nominatively",
@@ -159,31 +151,15 @@ export const CATALOG = [
     text:
       "Formulaires publics : ne jamais envoyer de mail à l'adresse saisie tant qu'elle n'est pas vérifiée. Le message va au propriétaire du site, ou bien un seul lien de confirmation part, sans texte libre, en `rateLimitedProcedure`.",
   },
+  // The database rules that depend on the provider (what its plan allows, the wordings
+  // already written into projects) are module data: buildRuleSets() takes them as `extra`,
+  // from the project's database module (scripts/db, the module's rules()).
   {
-    id: "db-egress-reads",
+    id: "db-management",
     scope: "project",
-    // 3.4.16 / 2.4.15: rewritten from what a user measured on a real account on the Launch
-    // plan (mail of 22/10/2026): a page rendered at every visit whatever its `revalidate` (its tree
-    // read the session, or a CSP nonce), 600 s woken by a regular automated visitor (7 h awake a
-    // day before it, 17 to 19 h after, about 80 % of the bill), and 2.1 GB sent in three weeks by
-    // `findFirst` calls without columns that only checked an owner.
+    enabledBy: "--with-db",
     text:
-      "Lectures en base : chaque lecture se paie deux fois. En trafic sortant : il ne dépend pas de la taille de la base mais du nombre de lectures multiplié par ce que chacune renvoie (une base de 40 Mo lue 100 fois envoie 4 Go). En temps d'éveil : la base se suspend après 5 min sans requête, et tout ce qui la sollicite plus souvent la garde éveillée. Sur le plan gratuit Neon, ce sont les deux quotas qui sautent en premier (5 Go de trafic sortant et 100 h de calcul par mois et par projet, après quoi la base est suspendue jusqu'au mois suivant) ; sur un plan payant, rien ne bloque, mais le temps d'éveil multiplié par la taille de calcul fait la facture. Dans tout code qui lit en base : (1) ne sélectionner que les colonnes réellement affichées : jamais de `findFirst`, de `findMany` ni de `.select()` sans liste de colonnes (`columns: {...}`, ou un objet dans `.select({...})`), même pour vérifier un seul champ comme un propriétaire (mesuré : 530 Ko par ligne pour un tel contrôle, 2,1 Go envoyés en trois semaines), et toujours borner une liste par un `limit` - une colonne large non affichée (texte long, JSON, logs) reste hors de la requête ; (2) préférer un événement ou un rafraîchissement déclenché par l'utilisateur au polling, et si le polling est inévitable, l'arrêter dès qu'il n'y a plus rien en cours (`refetchInterval` en fonction qui renvoie `false`) et ne jamais descendre sous 30 s au repos ; (3) mettre en cache la LECTURE, pas la page : `unstable_cache(fn, [clé], { tags: [tag], revalidate: 3600 })` (Next 15 et 16), ou en Next 16 `'use cache'` avec `cacheTag(tag)` et `cacheLife('hours')` (option `cacheComponents`), une heure au moins, et dans chaque mutation qui change la réponse `revalidateTag(tag)` (Next 15) ou `revalidateTag(tag, { expire: 0 })` (Next 16 ; `updateTag(tag)` dans une Server Action). Un `revalidate` de page ne protège rien dès que l'arbre de la page lit la requête (la session, donc les cookies ; un jeton CSP par requête) : la page est rendue à chaque visite, sans avertissement. Et 600 s ne suffisent pas : un visiteur automatique régulier (une sonde, un robot) réveille la base à chaque expiration (mesuré : 7 h d'éveil par jour avant un tel visiteur, 17 à 19 h après). Jamais de `force-dynamic` sur ce qui lit la base sans ce cache ; (4) ne jamais stocker ni servir de binaire (images, PDF, gros JSON) depuis la base, ça va sur le stockage objet. Avant de proposer une fonctionnalité temps réel (collaboration, live update, présence), le signaler explicitement avec un ordre de grandeur du volume sortant.",
-    previousTexts: [
-      "Lectures en base : l'egress (trafic sortant) est le quota qui saute en premier sur le plan gratuit Neon : 5 Go par mois et par projet, après quoi la base du projet est suspendue jusqu'au mois suivant. Il ne dépend pas de la taille de la base mais du nombre de lectures multiplié par ce que chacune renvoie : une base de 40 Mo lue 100 fois envoie 4 Go, donc même une base minuscule peut crever son quota. Dans tout code qui lit en base : (1) ne sélectionner que les colonnes réellement affichées (jamais de `.select()` nu, jamais de `findMany()` sans `columns`) et toujours borner une liste par un `limit` - une colonne large non affichée (texte long, JSON, logs) reste hors de la requête ; (2) préférer un événement ou un rafraîchissement déclenché par l'utilisateur au polling, et si le polling est inévitable, l'arrêter dès qu'il n'y a plus rien en cours (`refetchInterval` en fonction qui renvoie `false`) et ne jamais descendre sous 30 s au repos ; (3) sur une page ou une route adossée à la base, `revalidate` >= 600 et jamais de `force-dynamic` - la base se suspend après 5 min sans requête, tout ce qui la sollicite plus souvent la garde éveillée 24/7 et brûle les 100 h de calcul mensuelles ; la fraîcheur immédiate se fait par `revalidatePath()`/`revalidateTag()` dans la mutation qui publie, pas en raccourcissant l'intervalle ; (4) ne jamais stocker ni servir de binaire (images, PDF, gros JSON) depuis la base, ça va sur le stockage objet. Avant de proposer une fonctionnalité temps réel (collaboration, live update, présence), le signaler explicitement avec un ordre de grandeur du volume sortant.",
-      "Lectures en base : l'egress est le quota qui saute en premier sur le plan gratuit Neon, et le seul mutualisé sur TOUT le compte (5 Go/mois, tous projets confondus). Il ne dépend pas de la taille de la base mais du nombre de lectures multiplié par ce que chacune renvoie : une base de 40 Mo lue 100 fois envoie 4 Go, donc un projet minuscule peut crever le quota de tous les autres. Dans tout code qui lit en base : (1) ne sélectionner que les colonnes réellement affichées (jamais de `.select()` nu, jamais de `findMany()` sans `columns`) et toujours borner une liste par un `limit` - une colonne large non affichée (texte long, JSON, logs) reste hors de la requête ; (2) préférer un événement ou un rafraîchissement déclenché par l'utilisateur au polling, et si le polling est inévitable, l'arrêter dès qu'il n'y a plus rien en cours (`refetchInterval` en fonction qui renvoie `false`) et ne jamais descendre sous 30 s au repos ; (3) sur une page ou une route adossée à la base, `revalidate` >= 600 et jamais de `force-dynamic` - la base se suspend après 5 min sans requête, tout ce qui la sollicite plus souvent la garde éveillée 24/7 et brûle les 100 h de calcul mensuelles ; la fraîcheur immédiate se fait par `revalidatePath()`/`revalidateTag()` dans la mutation qui publie, pas en raccourcissant l'intervalle ; (4) ne jamais stocker ni servir de binaire (images, PDF, gros JSON) depuis la base, ça va sur le stockage objet. Avant de proposer une fonctionnalité temps réel (collaboration, live update, présence), le signaler explicitement avec un ordre de grandeur du volume sortant.",
-    ],
-  },
-  {
-    id: "neon-rest-vault",
-    scope: "project",
-    enabledBy: "--with-neon",
-    text:
-      "Neon : provisioning + gestion via l'API REST `https://console.neon.tech/api/v2/...` avec la clé `NEON.api_key` rangée dans le coffre-fort (Bitwarden). Exécution de SQL via le helper `scripts/neon/run-sql.mjs` du plugin (SQL-over-HTTP, pas besoin de psql) : `node run-sql.mjs \"SELECT ...\"` lit `DATABASE_URL` du `.env` du projet ; ne jamais passer la chaîne de connexion en argument, elle resterait dans la liste des processus et l'historique du shell. Le SQL destructeur (DROP, TRUNCATE, DELETE/UPDATE sans WHERE) est refusé sans le drapeau `--destructif`.",
-    previousTexts: [
-      "Neon : provisioning + gestion via l'API REST `https://console.neon.tech/api/v2/...` avec la clé `NEON.api_key` rangée dans le coffre-fort (Bitwarden). Exécution de SQL via le helper `scripts/neon/run-sql.mjs` du plugin (SQL-over-HTTP, pas besoin de psql) : `node run-sql.mjs \"SELECT ...\"` (lit `DATABASE_URL` du `.env` du projet) ou `--conn <url>`. Le SQL destructeur (DROP, TRUNCATE, DELETE/UPDATE sans WHERE) est refusé sans le drapeau `--destructif`.",
-      "Neon : provisioning + gestion via l'API REST `https://console.neon.tech/api/v2/...` avec la clé `NEON.api_key` rangée dans le coffre-fort (Bitwarden). Exécution de SQL via le helper `scripts/neon/run-sql.mjs` du plugin (SQL-over-HTTP, pas besoin de psql) : `node run-sql.mjs \"SELECT ...\"` (lit `DATABASE_URL` du `.env` du projet) ou `--conn <url>`.",
-    ],
+      "Base de données : création, connexion, mot de passe, copies et suppression passent par la façade du plugin, `scripts/db/db.mjs` (`node db.mjs status`, `find`, `create`, `deliver`, `renew-password`, `check`), jamais par un appel direct à l'API du fournisseur : la façade vérifie ses réponses, ne montre jamais une chaîne de connexion et refuse de détruire sans sauvegarde. Exécution de SQL via `scripts/db/run-sql.mjs` du plugin (aucun client à installer) : `node run-sql.mjs \"SELECT ...\"` lit `DATABASE_URL` du `.env` du projet. Le SQL destructeur (DROP, TRUNCATE, DELETE/UPDATE sans WHERE) est refusé sans le drapeau `--destructif`.",
   },
 
   // ── Retired: kept here only so an untouched copy can be recognised ───
@@ -210,7 +186,7 @@ export const CATALOG = [
     if (!["global", "project", "skill"].includes(r.scope)) {
       throw new Error(`rules.mjs: rule "${r.id}" has an unknown scope`);
     }
-    if (!r.text) throw new Error(`rules.mjs: rule "${r.id}" has no text`);
+    if (!r.text && !(r.retired && r.textShas?.length)) throw new Error(`rules.mjs: rule "${r.id}" has no text`);
   }
   for (const r of CATALOG) {
     if (r.supersedes && !ids.has(r.supersedes)) {
@@ -225,17 +201,20 @@ export const CATALOG = [
  * Splits the catalog for one block.
  *
  * @param {"global"|"project"} scope
- * @param {Set<string>} flags  capability flags, e.g. new Set(["--with-neon"])
+ * @param {Set<string>} flags  capability flags, e.g. new Set(["--with-db"])
+ * @param {Array} [extra]      rules brought by a module (the project's database module: what
+ *                             its plan allows, and the wordings it retired; the machine's vault
+ *                             module: its line of the global block, placed first), same shape
  * @returns {{active: Array, retire: Array, optional: Array}}
  *   active   : must be present
  *   retire   : removed when untouched (retired, or belonging to another scope)
  *   optional : never added nor removed here, updated if already present
  */
-export function buildRuleSets(scope, flags = new Set()) {
+export function buildRuleSets(scope, flags = new Set(), extra = []) {
   const active = [];
   const retire = [];
   const optional = [];
-  for (const rule of CATALOG) {
+  for (const rule of [...CATALOG, ...extra]) {
     if (rule.retired || rule.scope !== scope) {
       retire.push(rule);
       continue;
@@ -248,5 +227,8 @@ export function buildRuleSets(scope, flags = new Set()) {
     }
     active.push(rule);
   }
-  return { active, retire, optional };
+  // A module's line may keep the place it had in the block (`place: "first"`, the vault's): the block
+  // keeps its order, and no installed copy is rewritten only to move (lot 8, step 7d).
+  const first = active.filter((r) => r.place === "first");
+  return { active: [...first, ...active.filter((r) => r.place !== "first")], retire, optional };
 }

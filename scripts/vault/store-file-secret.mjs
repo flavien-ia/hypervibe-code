@@ -2,7 +2,7 @@
 // store-file-secret.mjs - Store the CONTENT of a file as a secret field in the vault, NON-interactively.
 //
 // For credentials that come as a downloaded FILE (e.g. a Google service-account JSON), not a typed
-// value. The file content goes file → bw directly (in Node), never printed, never through Claude's
+// value. The file content goes file → vault directly (in Node), never printed, never through Claude's
 // context, never through the clipboard. The user only provides the file PATH (a path is not secret).
 //
 //   node store-file-secret.mjs --file <path> --name GSC_SERVICE_ACCOUNT --field credentials [--service "..."] [--json]

@@ -10,7 +10,7 @@ Mesure la vitesse réelle de votre site avec PageSpeed Insights, l'outil officie
 
 ## Comment ça se passe
 
-1. **Vérifications** : le site doit être déployé (on mesure le site en ligne, pas le code local). À la première utilisation, Hypervibe vous guide pour créer une clé Google gratuite (2 minutes, une seule fois pour tous vos projets, rangée dans votre coffre-fort).
+1. **Vérifications** : le site doit être déployé (on mesure le site en ligne, pas le code local). À la première utilisation, Hypervibe Code vous guide pour créer une clé Google gratuite (2 minutes, une seule fois pour tous vos projets, rangée dans votre coffre-fort).
 
 2. **Choix des pages représentatives** : on n'audite pas tout le site. Les pages d'un même type (template) ont la même performance, donc Hypervibe sélectionne 3 à 5 pages types (accueil, listing, formulaire...) et mesure en mobile d'abord (c'est ce que Google regarde).
 

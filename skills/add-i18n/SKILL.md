@@ -1,7 +1,7 @@
 ---
 name: add-i18n
 description: "Add internationalization (i18n) to an existing T3/Next.js project using next-intl with sub-path routing. Uses `localePrefix: \"as-needed\"` so the default locale keeps its URLs unprefixed (preserving existing SEO and backlinks), and only non-default locales get a prefix."
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Add i18n - next-intl Configuration
@@ -16,6 +16,11 @@ Adds internationalization with `next-intl` to the current project. Can be called
 
 ---
 
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Step 0 - Preflight: is i18n already configured?
 
@@ -36,7 +41,7 @@ messages_dir=$(echo "$result" | node -e "console.log(JSON.parse(require('fs').re
 > What do you want to do?
 >
 > 1. **Add a new language** (e.g. you had FR/EN and you want to add ES, DE or another) - I create the `messages/<locale>.json` file based on the existing structure and automatically translate all the content
-> 2. **Change the default language** (the one shown when a visitor arrives with no preference) - I update the next-intl config and the middleware
+> 2. **Change the default language** (the one shown when a visitor arrives with no preference) - I update the next-intl config
 > 3. **Remove an existing language** - I drop its messages file and update the list of supported locales
 > 4. **Start over from scratch** (only useful if the config is broken) - ⚠️ **very destructive**: restructuring the app directory cancels all the existing i18n routes. I strongly advise against it, prefer debugging case by case
 > 5. **Something else** - tell me what you want
@@ -114,9 +119,11 @@ import { routing } from "./i18n/routing";
 export default createMiddleware(routing);
 
 export const config = {
-  matcher: ["/((?!api|_next|_vercel|.*\\..*).*)"],
+  matcher: ["/((?!api|_|(?:.*/)?(?:opengraph|twitter)-image(?:-[a-z0-9]{1,6})?(?:/|$)|(?:[a-z]{2}(?:-[A-Za-z]{2,4})?/)?(?:apple-)?icon(?:/|$)|.*[.].*).*)"],
 };
 ```
+
+The matcher skips `api`, every file, the images the code generates (`opengraph-image`, `twitter-image`, `icon`, `apple-icon`: their address has no extension, and sent to a locale they answer 404, so a shared link loses its image), and every path starting with `_`. Keep it as written, `[.]` included: the usual `\\.` loses a backslash when a shell command writes the file, and the middleware then skips every page but the home page, which all answer 404. When merging into an existing middleware that carries the older `"/((?!api|_|.*\\..*).*)"`, replace it. Next.js never routes a path starting with `_` (private folders): that is where it keeps its own files, and where the site's host may keep its internal routes, which the middleware must never redirect to a locale.
 
 ## Step 4 - Restructure app directory
 
@@ -132,11 +139,11 @@ netstat -ano | grep -E ":3000.*LISTENING" || echo "port 3000 free"
 - **A preview started by Hypervibe** → stop it with `preview_stop` (get its `serverId` from `preview_list`).
 - **A server started by the user** (nothing in `preview_list`, yet the port is taken) → tell them you need to stop it for the move, then stop it: `taskkill //PID <pid> //F` on Windows, `kill <pid>` elsewhere.
 
-Restart the dev server only at the end of the skill, for the Step 8 verification. If a move still fails with `Permission denied` while the port is free, an editor or a file explorer is sitting inside the folder: ask the user to close it rather than retrying the same command.
+Restart the dev server only at the end of the skill, for the checks it asks for (the unknown address of Step 4, the canonical links of Step 5bis). If a move still fails with `Permission denied` while the port is free, an editor or a file explorer is sitting inside the folder: ask the user to close it rather than retrying the same command.
 
 ### The move
 
-Move the existing pages (`page.tsx`, `not-found.tsx`, the `politique-de-confidentialite/` and `mentions-legales/` folders if present, and any other application page) from `src/app/` to `src/app/[locale]/`. Do not move `api/` (API routes stay at the root, no localization of endpoints).
+Move the existing pages (`page.tsx`, `not-found.tsx`, the `politique-de-confidentialite/` and `mentions-legales/` folders if present, and any other application page) from `src/app/` to `src/app/[locale]/`. Do not move `api/` (API routes stay at the root, no localization of endpoints), nor the metadata files (`opengraph-image`, `twitter-image`, `icon`, `apple-icon`, `favicon.ico`, `robots`, `sitemap`, `manifest`), which the middleware lets through as they are.
 
 After the move, clear the build cache (`rm -rf .next`): Turbopack caches the old route resolution and keeps reporting phantom `Module not found` errors on the paths you just moved.
 
@@ -172,6 +179,8 @@ At the end of the skill, verify the pattern: the three files exist (`[locale]/[.
 **Locale-aware navigation (mandatory)**: in every page/component moved under `[locale]/` (and shared components in `src/components/`), replace the Next.js navigation imports with the locale-aware versions, otherwise a visitor browsing a non-default locale silently falls back to the default locale on every internal link:
 - `import Link from "next/link"` -> `import { Link } from "~/i18n/navigation"` (for **internal** links; keep `next/link` for external URLs and in the root `not-found.tsx`, which lives outside the locale context)
 - `useRouter` / `usePathname` / `redirect` from `next/navigation` -> same names from `~/i18n/navigation` when they target internal routes (`usePathname` from next/navigation would also return the locale-prefixed path and break active-link logic)
+- The locale-aware `redirect` takes an object, `redirect({ href: "/signin", locale })`, never a bare path. The one of `~/i18n/navigation` is declared as never returning, so a value checked just before it (`if (!session?.user) redirect({ ... })`) stays narrowed after it; never re-export `createNavigation`'s own `redirect` in its place (TypeScript then loses that, and `session.user` no longer compiles).
+- **One place adds the site's name to a page title.** When `[locale]/layout.tsx` (or the merged root metadata) sets `title: { template: "%s | <site>" }`, a page gives its own name only (`title: t("metaTitle")`), never `"<page> | <site>"`: the name would appear twice. A page whose title must stay whole uses `title: { absolute: "..." }`, as the privacy page does.
 
 **Privacy policy note**: if the `politique-de-confidentialite/page.tsx` page is the one generated by `/bootstrap` (signature: import of `SUBPROCESSORS`, h1 "Politique de confidentialité", no use of next-intl), the `setup-i18n.mjs` script has already **automatically upgraded** it to the i18n version (template + `messages/<locale>.json` keys + `i18n.<locale>` blocks in `subprocessors.json`). So you just have to move it as is, no need to translate it by hand in Step 5.
 
@@ -179,7 +188,7 @@ At the end of the skill, verify the pattern: the three files exist (`[locale]/[.
 
 **Non-templated Stripe pages note**: the pages generated by `/add-stripe` (`/pricing`, `/payment/success`, `/payment/cancel`) are **custom per project** - Claude writes them while integrating the user's real products/prices. No static template, so no automatic upgrade via the manifests. You handle these pages in Step 5 like any other custom page: extract the hardcoded strings to `messages/<locale>.json` (namespace `pricing`, `paymentSuccess`, `paymentCancel`), translate into each locale, then replace the literals with `t("key")`.
 
-**Admin pages note (intentionally not translated)**: the pages under `src/app/admin/` (generated by `/add-role`, `/add-agent-dashboard`, the bootstrap's `/admin/*`, etc.) are a **surface reserved for the project's admin/owner** - not seen by public visitors. Hypervibe convention: **admin pages stay in French regardless of the site's locale**, like the legal pages. You move them under `[locale]/admin/` during Step 4 but you do not translate their content in Step 5, and you do not extract their strings to `messages/`. Rationale: (a) audience = 1 person who speaks FR, (b) huge string volume (tables, forms, states), (c) translation ROI close to nil. Mention this choice in the final recap.
+**Admin pages note (intentionally not translated)**: the pages under `src/app/admin/` (generated by `/add-role`, the bootstrap's `/admin/*`, etc.) are a **surface reserved for the project's admin/owner** - not seen by public visitors. Hypervibe convention: **admin pages stay in French regardless of the site's locale**, like the legal pages. You move them under `[locale]/admin/` during Step 4 but you do not translate their content in Step 5, and you do not extract their strings to `messages/`. Rationale: (a) audience = 1 person who speaks FR, (b) huge string volume (tables, forms, states), (c) translation ROI close to nil. Mention this choice in the final recap.
 
 Replace the root `src/app/layout.tsx` with a minimal version:
 
@@ -194,7 +203,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 - `className={geist.variable}` on the `<html>` (if Geist)
 - Any global `metadata` that was in the root layout (title, openGraph, etc.) -> merged into the `generateMetadata` of `[locale]/layout.tsx`
 
-The script has already put the essentials: `NextIntlClientProvider`, `setRequestLocale`, `notFound()` check, `generateStaticParams`, and `metadataBase`. **Do NOT add `alternates` (canonical/hreflang) to this layout** - layout metadata is inherited by every child page, so all pages would canonicalize to the home and Google would treat the whole site as duplicates of it (bug shipped to two projects before this rule). Canonical + hreflang go per page: see Step 5bis.
+The script has already put the essentials: `NextIntlClientProvider`, `setRequestLocale`, `notFound()` check, `generateStaticParams`, and `metadataBase`. **Do NOT add `alternates` (canonical/hreflang) to this layout** - layout metadata is inherited by every child page, so all pages would canonicalize to the home and Google would treat the whole site as duplicates of it (bug shipped to atlas/orion before this rule). Canonical + hreflang go per page: see Step 5bis.
 
 ## Step 5 - Extract and translate the existing content (never ask, always do)
 
@@ -235,6 +244,17 @@ export async function generateMetadata({
 - **Never** put `alternates` in a layout (see Step 4).
 
 Verification (do it): run the dev server and curl one **subpage** per locale - the `<link rel="canonical">` must point to that page's own URL (not the home), and the hreflang links must point to the same path across locales, plus an `x-default`.
+
+## Step 5ter - Check the code: types AND lint (always)
+
+Run both, in the web folder, and fix every error before the summary:
+
+```bash
+pnpm tsc --noEmit
+pnpm lint
+```
+
+`pnpm tsc --noEmit` alone is not enough: the project's lint refuses things TypeScript accepts (an unneeded `as`, a value read from an `any` such as a JSON file imported by its name, an ASCII apostrophe in JSX text), and `next build` runs that lint and stops on it, so the next deployment fails while the types are green. The files the script wrote pass both; what was moved or rewritten by hand in Steps 4 and 5 is what this step catches.
 
 ## Step 6 - Update CLAUDE.md
 

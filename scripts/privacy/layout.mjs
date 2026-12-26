@@ -4,7 +4,7 @@
 // ("src/app or src/pages will be ignored if app or pages are present in the root directory", its
 // documentation). A privacy policy written into src/app of such a project builds without a
 // warning, and is never served: the site answers 404 on its own policy while the audit stays
-// green (outside review, 3.3.1). The audit, the registry script and the skills that write a page
+// green (3.3.1). The audit, the registry script and the skills that write a page
 // all ask this file, so that they choose the folder Next.js serves, the way Next.js chooses it.
 
 import { existsSync, readFileSync, statSync } from "node:fs";

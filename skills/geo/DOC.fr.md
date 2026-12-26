@@ -10,7 +10,7 @@ Optimise votre site pour être **cité par les IA** (ChatGPT, Claude, Perplexity
 
 ## Comment ça se passe
 
-1. **Préflight SEO** : Hypervibe vérifie d'abord que les fondations SEO classiques sont en place (metadata, sitemap, robots.txt, JSON-LD WebSite) et reprend ce que `/seo` a déjà vérifié. Une page que Google ne peut pas indexer correctement ne sera pas non plus bien vue par les IA. Si quelque chose manque, Hypervibe vous suggère `/seo` d'abord.
+1. **Préflight SEO** : Hypervibe Code vérifie d'abord que les fondations SEO classiques sont en place (metadata, sitemap, robots.txt, JSON-LD WebSite) et reprend ce que `/seo` a déjà vérifié. Une page que Google ne peut pas indexer correctement ne sera pas non plus bien vue par les IA. Si quelque chose manque, Hypervibe vous suggère `/seo` d'abord.
 
 2. **Les robots d'IA peuvent-ils lire vos pages ?** C'est le point le plus important, il passe en premier :
   - **Le texte sans JavaScript** : presque aucun robot d'IA n'exécute de JavaScript. Hypervibe charge vos pages comme eux et vérifie que leur texte principal est bien dans le HTML. Une page dont le texte s'affiche dans le navigateur est vide pour eux, aussi belle soit-elle.

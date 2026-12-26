@@ -17,22 +17,30 @@
 //   - Live logs: ▸ <step>, ✅ <result>, ⚠️ <warning>
 //   - Handoff banner at the end
 //   - Last line on success: JSON Claude can parse:
-//       {"success":true,"authMode":"users","emailReset":bool,"emailProvider":"resend|brevo|none","envVars":["AUTH_SECRET"]}
+//       {"success":true,"authMode":"users","emailReset":bool,"emailProvider":"<the sender>|none","envVars":["AUTH_SECRET"]}
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { damagedFromOutput, missingScript } from "./plugin-check.mjs";
 import { randomBytes } from "node:crypto";
 import { render } from "./_render.mjs";
 import { isI18nSetUp } from "./_i18n-detect.mjs";
+import { pagesBase, takenRoutes } from "./_app-pages.mjs";
+import { openEmail, templateFor } from "./email/email.mjs";
+import { ensureSiteUrl, hostDeployment } from "./_site-url.mjs";
+import { ensureAccountEmail } from "./_account-email.mjs";
+import { ensureClientIp, hostClientAddress } from "./_client-ip.mjs";
+import { ensureAuthUrl } from "./_auth-url.mjs";
 
 import { ensureToolsInPath } from "./_ensure-tools-path.mjs";
-import { checkBeforeForcePush } from "./neon/schema-drift.mjs";
+import { pnpmEnv } from "./_pnpm-store.mjs";
+import { checkBeforeForcePush } from "./db/schema-drift.mjs";
 
 // Prepend common CLI install dirs to process.env.PATH so subprocess invocations
-// (pnpm, gh, vercel, git, node) find their binaries even if Claude Code
-// inherited a stale PATH (typical when tools were just installed via /start).
+// (pnpm, the forge's tool, the host's tool, git, node) find their binaries even if Claude Code
+// inherited a stale PATH (typical when tools were just installed via /start-hypervibe-code).
 ensureToolsInPath();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -73,6 +81,7 @@ const STEPS = [
   "writeApiRoute",
   "writeAuthPages",
   "pushEnvVars",
+  "giveSiteAddress",
 ];
 const completed = [];
 const warnings = [];
@@ -80,7 +89,7 @@ let current = null;
 const state = {
   authSecret: null,
   emailOk: false,
-  emailProvider: "none", // "resend" | "brevo" | "none"
+  emailProvider: "none", // the sender's module (scripts/email/providers/<p>), or "none"
 };
 
 async function step(stepName, fn) {
@@ -133,7 +142,7 @@ process.on("uncaughtException", (e) => {
 function run(cmd, cwd, opts = {}) {
   const cmdStr = Array.isArray(cmd) ? cmd.join(" ") : cmd;
   const res = spawnSync(cmdStr, {
-    cwd, stdio: opts.capture ? "pipe" : "inherit", shell: true, encoding: "utf8",
+    cwd, stdio: opts.capture ? "pipe" : "inherit", shell: true, encoding: "utf8", env: pnpmEnv(cmdStr, cwd),
   });
   if (res.status !== 0 && !opts.allowFail) {
     if (opts.capture) {
@@ -180,10 +189,9 @@ async function preflight() {
     "src/lib/password.ts",
     "src/server/api/routers/auth.ts",
     "src/app/api/auth/[...nextauth]/route.ts",
-    "src/app/signin/page.tsx",
-    "src/app/signup/page.tsx",
-    "src/app/dashboard/page.tsx",
-    "src/app/account/page.tsx",
+    // The pages, wherever one already answers their address: at the root of src/app, under
+    // [locale], in a route group.
+    ...takenRoutes(WEB_DIR, ["/signin", "/signup", "/dashboard", "/account"]).map((t) => t.file),
   ];
   for (const rel of collisions) {
     if (existsSync(join(WEB_DIR, rel))) {
@@ -227,12 +235,12 @@ async function detectEmail() {
   log("Detecting email configuration (for forgot-password flow)");
 
   const checkDeps = join(__dirname, "check-deps.mjs");
-  if (!existsSync(checkDeps)) {
-    warn("check-deps.mjs not found - skipping email detection. Forgot-password flow disabled.");
-    return;
-  }
+  // A missing script of the plugin is a damaged installation, never a reduced mode: this used to
+  // warn and go on without the forgot-password flow (beta 3.5.0, an antivirus had deleted it).
+  { const damaged = missingScript(checkDeps); if (damaged) fail(damaged); }
 
   const res = capture(`node "${checkDeps}" email`, WEB_DIR);
+  { const damaged = damagedFromOutput(`${res.stderr ?? ""}${res.stdout ?? ""}`); if (damaged) fail(damaged); }
   if (res.status !== 0) {
     warn(`check-deps email failed (exit ${res.status}). Forgot-password flow disabled.`);
     return;
@@ -240,15 +248,31 @@ async function detectEmail() {
 
   try {
     const data = JSON.parse(res.stdout);
-    state.emailOk = !!data.email?.ok;
+    // The reset router imports the sending code (src/server/mail.ts): a key alone is not enough.
+    // In an organisation the project's key arrives with the project, before /add-email writes the code,
+    // and the build broke on the missing module (C15, lot 8, step 6d).
+    state.emailOk = !!data.email?.ok && data.email?.wired === true;
     state.emailProvider = data.email?.provider ?? "none";
-    if (state.emailOk) {
+    // Two more pages come with the sender: a page already there stops the run here, before
+    // anything is installed or written.
+    const taken = state.emailOk ? takenRoutes(WEB_DIR, ["/forgot-password", "/reset-password"]) : [];
+    if (taken.length) {
+      state.taken = taken.map((t) => t.file).join(", ");
+    } else if (state.emailOk) {
       ok(`Email configured (${state.emailProvider}) - forgot-password flow enabled`);
+    } else if (data.email?.ok) {
+      ok("Email key present but the sending code is not in place yet - forgot-password flow disabled (run /add-email, then add it with /add-auth)");
     } else {
       ok("Email not configured - forgot-password flow disabled (run /add-email to enable)");
     }
   } catch (e) {
     warn(`Could not parse check-deps output: ${e.message}. Forgot-password flow disabled.`);
+  }
+  if (state.taken) {
+    fail(
+      `${state.taken} already exists. setup-auth-users only handles fresh installs. ` +
+        "Nothing was installed nor written. Delete this file manually if you really mean to regenerate it, then re-run.",
+    );
   }
 }
 
@@ -350,7 +374,7 @@ async function pushSchema() {
   log("Pushing schema with drizzle-kit");
   const env = { ...process.env };
   // The users table may already hold accounts: say what the push would
-  // destroy before letting --force through (scripts/neon/schema-drift.mjs).
+  // destroy before letting --force through (scripts/db/schema-drift.mjs).
   const drift = await checkBeforeForcePush({ dir: WEB_DIR, env });
   if (drift.status !== "safe") console.log(drift.text);
   if (drift.block) {
@@ -451,6 +475,11 @@ export function checkRateLimit(ip: string): { allowed: boolean; retryAfterMs?: n
   } else {
     ok("rate-limit.ts already present");
   }
+  // The visitor's address, read where the project's host gives it (scripts/_client-ip.mjs):
+  // authorize() and the rate-limited procedure read it in src/lib/client-ip.ts.
+  ok(`src/lib/client-ip.ts: ${ensureClientIp(WEB_DIR, { clientAddress: await hostClientAddress(WEB_DIR) })}`);
+  // An account found by its address, however it is typed: the sign-in and the router import it.
+  ok(`src/server/account-email.ts: ${ensureAccountEmail(WEB_DIR)}`);
 
   // Patch trpc.ts - add rateLimitedProcedure if missing.
   const trpcPath = join(WEB_DIR, "src/server/api/trpc.ts");
@@ -478,22 +507,22 @@ export function checkRateLimit(ip: string): { allowed: boolean; retryAfterMs?: n
     }
   }
 
-  // Ensure checkRateLimit import
-  if (!trpc.includes(`from "~/lib/rate-limit"`)) {
+  // Ensure checkRateLimit import, and the visitor's address beside it (each when it is missing)
+  for (const [from, insertion] of [
+    [`from "~/lib/rate-limit"`, `import { checkRateLimit } from "~/lib/rate-limit";\n`],
+    [`from "~/lib/client-ip"`, `import { addressKey } from "~/lib/client-ip";\n`],
+  ]) {
+    if (trpc.includes(from)) continue;
     const lastImport = trpc.match(/^((?:import[^;]+;[\r\n]+)+)/);
-    const insertion = `import { checkRateLimit } from "~/lib/rate-limit";\n`;
     trpc = lastImport ? trpc.replace(lastImport[0], lastImport[0] + insertion) : insertion + trpc;
   }
 
   // Append rateLimitedProcedure at end of file
   const block = `
 export const rateLimitedProcedure = publicProcedure.use(async ({ ctx, next }) => {
-  // A request that carries no address falls in one of twenty counts drawn at random: no single
-  // count of five closes the door on everyone (the old "unknown" did), and a flood still meets a
-  // ceiling, twenty times wider.
-  const forwarded = ctx.headers?.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-  const ip = forwarded === "" ? null : forwarded;
-  const { allowed, retryAfterMs } = checkRateLimit(ip ?? \`no-address:\${Math.floor(Math.random() * 20)}\`);
+  // One count per visitor address, read where this project's host gives it (~/lib/client-ip):
+  // never the first value of a header the visitor can write.
+  const { allowed, retryAfterMs } = checkRateLimit(addressKey(ctx.headers));
   if (!allowed) {
     throw new TRPCError({
       code: "TOO_MANY_REQUESTS",
@@ -571,16 +600,18 @@ async function writeAuthRouter() {
   const dest = join(WEB_DIR, "src/server/api/routers/auth.ts");
   mkdirSync(dirname(dest), { recursive: true });
 
-  let templatePath;
-  if (state.emailOk && state.emailProvider === "resend") {
-    templatePath = "auth/users/auth-router-with-reset-resend.ts";
-  } else if (state.emailOk && state.emailProvider === "brevo") {
-    templatePath = "auth/users/auth-router-with-reset-brevo.ts";
-  } else {
-    templatePath = "auth/users/auth-router.ts";
-  }
+  // With email, the reset router is the sender's: its module ships it (the facade, by role).
+  const content = state.emailOk && state.emailProvider !== "none"
+    ? (await templateFor(await openEmail({ provider: state.emailProvider, projectDir: WEB_DIR, credential: () => null }), "auth-reset-router")).content
+    : render("auth/users/auth-router.ts", {});
 
-  writeFileSync(dest, render(templatePath, {}));
+  // The reset link reads the site's address (src/lib/site-url.ts): its own, else the production
+  // address its host publishes, never localhost on a first deployment (C17, lot 8, step 6d).
+  if (content.includes('from "~/lib/site-url"')) {
+    const made = ensureSiteUrl(WEB_DIR, { deploymentEnv: await hostDeployment(WEB_DIR) });
+    if (made === "created") ok("src/lib/site-url.ts written (the site's address, read by the reset link)");
+  }
+  writeFileSync(dest, content);
   ok(
     `auth router written (${state.emailOk ? `with reset, ${state.emailProvider}` : "no reset"})`,
   );
@@ -651,33 +682,33 @@ async function writeAuthPages() {
 
   // Feature manifest: each entry maps a feature folder to its destination path.
   // The variant (plain or i18n) is the same for all features in a single run.
+  // On a multilingual site every page lives under src/app/[locale]/: at the root it answers 404.
+  const base = pagesBase(WEB_DIR);
   const features = [
-    { id: "auth-signin", dest: "src/app/signin/page.tsx", vars: { FORGOT_PASSWORD_LINK: forgotLink } },
-    { id: "auth-signup", dest: "src/app/signup/page.tsx", vars: {} },
-    { id: "auth-dashboard", dest: "src/app/dashboard/page.tsx", vars: {} },
-    { id: "auth-account", dest: "src/app/account/page.tsx", vars: {} },
+    { id: "auth-signin", route: "/signin", vars: { FORGOT_PASSWORD_LINK: forgotLink } },
+    { id: "auth-signup", route: "/signup", vars: {} },
+    { id: "auth-dashboard", route: "/dashboard", vars: {} },
+    { id: "auth-account", route: "/account", vars: {} },
   ];
   if (state.emailOk) {
-    features.push({ id: "auth-forgot-password", dest: "src/app/forgot-password/page.tsx", vars: {} });
-    features.push({ id: "auth-reset-password", dest: "src/app/reset-password/page.tsx", vars: {} });
+    features.push({ id: "auth-forgot-password", route: "/forgot-password", vars: {} });
+    features.push({ id: "auth-reset-password", route: "/reset-password", vars: {} });
   }
 
   for (const f of features) {
-    writeFile(f.dest, render(`${f.id}/${variant}.tsx`, f.vars));
+    writeFile(`${base}${f.route}/page.tsx`, render(`${f.id}/${variant}.tsx`, f.vars));
   }
 
-  ok(
-    `Pages written (${variant} variant): ${features.map((f) => "/" + f.dest.replace(/^src\/app\//, "").replace(/\/page\.tsx$/, "")).join(", ")}`,
-  );
+  ok(`Pages written (${variant} variant): ${features.map((f) => f.route).join(", ")}`);
+  ok(`Pages folder: ${base}`);
 
   // If i18n is active, merge each feature's messages into the project's
   // per-locale messages files. _i18n-merge-messages.mjs handles fallback to
   // English for locales we don't ship a translation for.
   if (i18nActive) {
     const mergeScript = join(__dirname, "_i18n-merge-messages.mjs");
-    if (!existsSync(mergeScript)) {
-      warn("_i18n-merge-messages.mjs missing - auth message keys not merged into messages/*.json");
-    } else {
+    { const damaged = missingScript(mergeScript); if (damaged) fail(damaged); }
+    {
       for (const f of features) {
         const res = spawnSync(
           "node",
@@ -705,7 +736,7 @@ async function writeAuthPages() {
 async function pushEnvVars() {
   log("Pushing AUTH_SECRET");
   const helper = join(__dirname, "push-env-vars.mjs");
-  if (!existsSync(helper)) fail(`Sibling script missing: ${helper}`);
+  { const damaged = missingScript(helper); if (damaged) fail(damaged); }
 
   // On the helper's standard input, never as arguments: an argument can be read in the process
   // list by anything running on the machine (3.3.4). The helper writes .env first, so a push that
@@ -726,6 +757,23 @@ async function pushEnvVars() {
 }
 
 // ─── MAIN ─────────────────────────────────────────────────────────────
+// ─── The site's address, for the sign-in, where its host does not say it ───
+// The sign-in library answers 500 to every one of its routes in production unless it is told the
+// site's address or runs on a platform it recognises (scripts/_auth-url.mjs). Where the host's
+// module says the project must, AUTH_URL is written at the host, for production, with the address
+// read there. Never fails the installation: a site that has no address yet gets it before its
+// next publication (scripts/host/publish.mjs), and the handoff says what is left.
+async function giveSiteAddress() {
+  log("Giving the sign-in the site's address, where the site's host does not say it");
+  state.signInAddress = await ensureAuthUrl({ projectDir: WEB_DIR, webDir: WEB_DIR });
+  const s = state.signInAddress;
+  if (s.status === "not-needed") ok(`Nothing to give: ${s.host ?? "the site's host"} tells the sign-in the site's address itself`);
+  else if (s.status === "written" || s.status === "replaced") ok(`AUTH_URL written at the host for production: ${s.url} (read by the next deployment)`);
+  else if (s.status === "present") ok("AUTH_URL is already at the host for production");
+  else if (s.status === "no-address") console.log(`  ℹ️  ${s.next}`);
+  else warn(`setup-auth-users: AUTH_URL was not written (${s.status}${s.reason ? `: ${s.reason}` : ""}). ${s.next ?? ""}`);
+}
+
 await step("preflight", preflight);
 await step("detectEmail", detectEmail);
 await step("installDeps", installDeps);
@@ -741,6 +789,7 @@ await step("registerAuthRouter", registerAuthRouter);
 await step("writeApiRoute", writeApiRoute);
 await step("writeAuthPages", writeAuthPages);
 await step("pushEnvVars", pushEnvVars);
+await step("giveSiteAddress", giveSiteAddress);
 
 dumpHandoff(true);
 
@@ -773,6 +822,7 @@ console.log(
     authMode: "users",
     emailReset: state.emailOk,
     emailProvider: state.emailProvider,
+    signInAddress: state.signInAddress?.status ?? null,
     envVars: ["AUTH_SECRET"],
   }),
 );

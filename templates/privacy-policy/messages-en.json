@@ -12,8 +12,7 @@
       "controller": {
         "title": "1. Data Controller",
         "intro": "The controller of the personal data collected through this site is <strong>{project}</strong>.",
-        "contact": "For any question regarding your personal data: <a>{email}</a>.",
-        "placeholder": "Remember to replace this address with your actual contact address before going live."
+        "contact": "For any question regarding your personal data: <a>{email}</a>."
       },
       "collected": {
         "title": "2. Data Collected and Purposes",

@@ -1,7 +1,7 @@
 ---
 name: clean
-description: "Audit the project to find what is no longer used - orphan files, dead code, AI leftovers, unused dependencies, orphan env vars, DB tables with no caller, obsolete migrations. Produces a report with a certainty level and a danger level for each finding, then applies the validated deletions on a separate branch (code + Neon DB) for verification before merge."
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+description: "Audit the project to find what is no longer used - orphan files, dead code, AI leftovers, unused dependencies, orphan env vars, DB tables with no caller, obsolete migrations. Produces a report with a certainty level and a danger level for each finding, then applies the validated deletions on a separate branch (code + a copy of the database) for verification before merge."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Clean - Project hygiene audit
@@ -19,6 +19,11 @@ You audit the project to find what is no longer used, then you propose deletions
 > ⚠️ This report is a diagnostic. Some findings are false positives: your code may use elements in a way that static analysis cannot detect (dynamic imports, references in the database, an env var read by a transitive dependency, external links to pages, and so on). **Nothing will be deleted without your explicit approval**, and the deletions will be made on a separate branch that you test before merging.
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Educational rule (important)
 
@@ -44,9 +49,9 @@ This is the most important rule of this skill. **Everything that is technically 
 
 - Run `grep` / `find` searches in the code → you have the tool.
 - Read the content of a config file (`.env`, `package.json`, `drizzle.config.ts`) → you have the tool.
-- Look up the value of a Vercel env var → pull them into a temp file OUTSIDE the repository (a production env file left in the working tree is one `git add` away from a commit, and the maintained `.gitignore` only covers `.env`): `T="$(node -p "require('os').tmpdir()")/hypervibe-env-check-$$.env" && vercel env pull "$T" --yes`, read the values, then `rm "$T"`.
-- Check the state of a Neon DB (tables, row counts) → helper `node "${CLAUDE_SKILL_DIR}/../../scripts/neon/run-sql.mjs" "SELECT ..."` (SQL-over-HTTP, reads `DATABASE_URL` from the `.env`). List/inspect branches → Neon REST API (`GET https://console.neon.tech/api/v2/projects/{id}/branches`, key `NEON.api_key` from the vault).
-- Verify a deployment, logs, a CLI auth → you have the CLIs (`gh`, `vercel`, `wrangler`, `render`).
+- Look up the value of an env var at the site's host → pull them into a temp file OUTSIDE the repository (a production env file left in the working tree is one `git add` away from a commit, and the maintained `.gitignore` only covers `.env`): `T="$(node -p "require('os').tmpdir()")/hypervibe-env-check-$$.json" && node "${CLAUDE_SKILL_DIR}/../../scripts/pull-env-vars.mjs" --target=production --json > "$T"`, read what it gives (a `null` is a variable present at the host whose value is not printed, not an empty value), then `rm "$T"`.
+- Check the state of the database (tables, row counts) → helper `node "${CLAUDE_SKILL_DIR}/../../scripts/db/run-sql.mjs" "SELECT ..."` (nothing to install, reads `DATABASE_URL` from the `.env`). List/inspect its copies → the database facade: `node "${CLAUDE_SKILL_DIR}/../../scripts/db/db.mjs" copies <project-name>` (it reads the provider's key from the vault itself).
+- Verify a deployment, logs, a CLI auth → you have the command lines your stack's modules name (the forge's among them) and the host's facade: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" status` says whether you are signed in at the host, `host.mjs wait --sha <commit>` follows a deployment (its `logUrl`, when the host gives one, opens the build logs), and `host.mjs dashboard` gives the site's page in the host's dashboard; for the rest, the `#logs` and `#dashboard` sections of the host's setup sheet, whose path `host.mjs requirements` returns in `setup`.
 - Recount a number of imports or usages - even if you already verified it in your internal scan, do not ask the user to re-type the command.
 
 **In the report, present these checks as facts**, not as homework for the user. Examples:
@@ -54,8 +59,8 @@ This is the most important rule of this skill. **Everything that is technically 
 - ❌ *"To verify before deleting: open your editor, do `Ctrl+Shift+F` on 'db.select', you should get 0 results"*
 - ✅ *"Verified: 0 occurrence of `db.select / db.insert / db.update / db.query` in `src/`."*
 
-- ❌ *"To verify: run `vercel env pull` and check whether `DATABASE_URL` is a fake localhost"*
-- ✅ *"Verified on Vercel: `DATABASE_URL` = `postgresql://placeholder:placeholder@localhost:5432/db` (fake value left by the bootstrap, never used)."*
+- ❌ *"To verify: download your hosting's variables and check whether `DATABASE_URL` is a fake localhost"*
+- ✅ *"Verified at your hosting provider: `DATABASE_URL` = `postgresql://placeholder:placeholder@localhost:5432/db` (fake value left by the bootstrap, never used)."*
 
 ### What you MUST ask the user (you cannot know it)
 
@@ -78,7 +83,7 @@ Example of an opening checklist:
 > - ⬜ Detect dead code (exports, imports, unreferenced pages)
 > - ⬜ Spot AI leftovers (stubs, TODOs, duplicates)
 > - ⬜ List unused dependencies
-> - ⬜ Compare environment variables .env ↔ code ↔ Vercel
+> - ⬜ Compare environment variables .env ↔ code ↔ hosting
 > - ⬜ Check DB tables with no caller
 > - ⬜ Check obsolete Drizzle migrations
 > - ⬜ Do a global checkup (look beyond the planned categories)
@@ -137,12 +142,12 @@ Run `pnpm dlx depcheck` (or `pnpm dlx knip --dependencies`) and capture the resu
 Compare three sources:
 1. Local `.env` (listed keys)
 2. Code: `grep -r "process\.env\." src/` → list of vars read
-3. Vercel: `vercel env ls` (if the CLI is authenticated)
+3. The site's host: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" vars list` (names and environments, never a value; exit 4 = no site recorded nor linked for this project, skip this source)
 
 Three types of findings:
-- **In .env / Vercel but NEVER read in the code** → deletion candidate. ⚠️ Moderate danger: some vars are read by deps (e.g. `NEXTAUTH_URL`, `DATABASE_URL` by Drizzle, `VERCEL_URL`, `NODE_ENV`).
-- **Read in the code but absent from .env / Vercel** → not a leftover, but a **potential bug** to flag.
-- **In local .env but not on Vercel (or the reverse)** → desynchronization to flag.
+- **In .env / at the host but NEVER read in the code** → deletion candidate. ⚠️ Moderate danger: some vars are read by deps (e.g. `AUTH_URL` and `AUTH_SECRET` by the sign-in library, which answers an error 500 to every sign-in online without them: never a candidate while the project has `next-auth`; `NEXTAUTH_URL`, `DATABASE_URL` by Drizzle, `NODE_ENV`, the system variables the host sets itself: `host.mjs requirements` lists them in `injectedEnv`, and those it adds under its own prefix in `injectedEnvPrefixes`).
+- **Read in the code but absent from .env / the host** → not a leftover, but a **potential bug** to flag.
+- **In local .env but not at the host (or the reverse)** → desynchronization to flag.
 
 ### 1f - DB tables with no caller
 
@@ -234,13 +239,13 @@ Examples of possible findings (non-exhaustive list, for inspiration):
 - **Commented-out code** left "just in case" for several commits (visible via `grep -r "^\s*//" src/` and by looking at the big blocks).
 - **Empty or near-empty files**: `.ts`/`.tsx` of fewer than 10 lines with no useful export.
 - **Tests referencing deleted code**: a `.test.ts` whose tested file no longer exists.
-- **Docker / Kubernetes / Heroku config** if the project is now on Vercel and those files no longer run.
+- **Docker / Kubernetes / Heroku config** for a platform the project no longer runs on. The files its current host needs are listed by `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" runtime` (in `files`): never propose one of those.
 - **README.md** that documents steps or features that no longer exist in the code.
-- **`shadcn/ui` components generated but never used** in `src/components/ui/` (they are committed as is - we can remove the ones that serve no purpose).
+
 - **Historical seeds / setup scripts** that reference tables or columns that no longer exist in the schema.
 - **Dead config settings** (`next.config.js`, `tsconfig.json`, `eslint.config.mjs`, `drizzle.config.ts`): commented-out options, empty `experimental: {}`, ESLint rules disabled without a documented reason.
 - **Logic duplicates**: two utils that do the same thing (`formatDate` in `lib/utils.ts` AND in `lib/date.ts`), two near-identical Zod validators, etc.
-- **`package.json` with a default `name`** (`"test"`, `"my-app"`, `"t3-app"`, `"create-next-app"`, or a name that matches neither the folder nor the GitHub repo): a vestige of a scaffold whose name no one changed. Rename it to kebab-case consistent with the project (derived from the folder or from the `repo` in `git remote get-url origin`). Safe to fix - zero runtime impact, just cleaner in the logs and in `pnpm --filter`.
+- **`package.json` with a default `name`** (`"test"`, `"my-app"`, `"t3-app"`, `"create-next-app"`, or a name that matches neither the folder nor the repository): a vestige of a scaffold whose name no one changed. Rename it to kebab-case consistent with the project (derived from the folder or from the `repo` in `git remote get-url origin`). Safe to fix - zero runtime impact, just cleaner in the logs and in `pnpm --filter`.
 
 For each finding outside the categories, use the same format as the others (certainty + danger + checks). In the category, note it under **"Other findings"** in the report.
 
@@ -303,7 +308,7 @@ Example render (excerpt) for a non-technical user:
 | Component duplicate (`X2.tsx`) | 🟡 Medium | 🟡 Medium (which of the two is used?) |
 | Forgotten console.log | 🟡 Medium | 🟢 Low (but sometimes intentional in dev) |
 | `depcheck` dependency | 🟡 Medium | 🟢 Low (reinstallable, the lockfile keeps a trace) |
-| Env var in .env never read in the code | 🟡 Medium | 🔴 **High** (a transitive dep may read it, e.g. NEXTAUTH_URL) |
+| Env var in .env never read in the code | 🟡 Medium | 🔴 **High** (a transitive dep may read it, e.g. AUTH_URL, NEXTAUTH_URL) |
 | DB table with no caller | 🔴 Low | 🔴 **Very high** - never delete without a backup + human validation |
 | Old Drizzle migration already applied | 🟢 High | 🟡 Medium (useless, but breaks nothing if left) |
 | Asset in `/public/` not referenced | 🟡 Medium | 🟡 Medium (may be used in an email / external document) |
@@ -390,7 +395,7 @@ git worktree add -b cleanup/YYYY-MM-DD "$WT" HEAD
 ```
 
 - **The branch starts from the local `HEAD`**, local commits included. What is not committed in the shared folder is not in it: a deletion that touches a file with uncommitted changes is left out, and you say so.
-- **No copy of the `.env` goes into that folder**, ever: a second copy of the project's secrets in a temporary folder is exactly what gets forgotten there. `tsc` reads no variable, and where a command still loads the project's configuration, the T3 environment file skips its own validation with `SKIP_ENV_VALIDATION=1` in front (`SKIP_ENV_VALIDATION=1 pnpm lint`). The database steps of 4b take the one value they need in the command itself (`SKIP_ENV_VALIDATION=1 DATABASE_URL="$BRANCH_URL" pnpm db:push`), never from a file written there.
+- **No copy of the `.env` goes into that folder**, ever: a second copy of the project's secrets in a temporary folder is exactly what gets forgotten there. `tsc` reads no variable, and where a command still loads the project's configuration, the T3 environment file skips its own validation with `SKIP_ENV_VALIDATION=1` in front (`SKIP_ENV_VALIDATION=1 pnpm lint`). What touches the database (4b) needs the `.env` AND the branch's schema in the same place, and 4b writes the copy's connection into the `.env` of the folder it runs in: keep that part for the moment the shared folder is free, do the rest (files, code, dependencies) in the separate folder, and say so.
 - **Before any push**: the branch is built on the local commits that are not online yet, so pushing it publishes them too. Say so BEFORE the push, with their titles, and let the user decide once: publish everything together, or keep the branch local until those commits are online. Never go around them by cherry-picking onto the online branch: the local branch and the online one then diverge, and someone has to reconcile them by hand.
 - **Take the folder away at the end**, once everything is committed on the branch (`git -C "$WT" status --porcelain` prints nothing; otherwise stop, uncommitted work would be lost):
 
@@ -410,21 +415,21 @@ All the deletions (files, code, deps, env vars) happen on this branch. One commi
 - `cleanup: prune env vars` (⚠️ test very carefully)
 - etc.
 
-### 4b - Neon DB branch
+### 4b - Database copy
 
 If some changes touch the database (deletion of tables, columns, migrations):
 
-1. Create a **Neon branch** from `main` via the Neon REST API (`POST https://console.neon.tech/api/v2/projects/{id}/branches`, key `NEON.api_key` from the vault, read into a shell variable). There is no `neonctl` on this stack: the REST API is the only way.
+1. Create a **copy of the database** (its state right now, with a connection of its own, production untouched) through the database facade: `node "${CLAUDE_SKILL_DIR}/../../scripts/db/db.mjs" copy <project-name> cleanup-YYYY-MM-DD`. Never a provider's API nor a provider's command-line tool: the facade is the only way.
    - Name: `cleanup-YYYY-MM-DD`
-   - Send the response to a file or a variable, **never to the screen**: it carries the branch's connection string, password included.
-2. Get its `connection_string` **without ever displaying it**: a connection string is a secret, whole. Extract it in the same command that writes it where it is needed (a shell variable piped into `.env.local`, or `node scripts/push-env-vars.mjs --target=preview --stdin`), and check the result by its HOST only (`node -e "console.log(new URL(process.env.U).host)"`), never by printing the value.
-3. Add it to Vercel in the **Preview** environment only (not Production), as `DATABASE_URL` for the previews of the `cleanup/*` branch. Or simply replace `DATABASE_URL` in the `.env.local` during the verification phase.
-4. Apply the cleaned schema on this Neon branch (via `pnpm db:push` or the Drizzle migration)
+   - It starts from the main copy and never answers a connection string. Exit `6`: this provider has no copies; the answer names a `procedure`, read it and tell the user (the cleaning is then proposed on a database restored from a backup, by hand).
+2. Get the copy's connection where it is needed **without ever displaying it**: a connection string is a secret, whole. You never read it and never type it. `node "${CLAUDE_SKILL_DIR}/../../scripts/db/db.mjs" deliver <project-name> --copy cleanup-YYYY-MM-DD --targets preview` reads the copy's connection at the provider and writes it as `DATABASE_URL` into the project's `.env` and the hosting's **previews only**, showing only its `host`. The facade refuses a copy's connection without `--targets preview`: it never reaches production. Once the cleaning is verified and merged, put the main connection back in the local `.env` with `db.mjs deliver <project-name>` (it rewrites production and previews with the same main connection).
+3. The copy's connection belongs in the **Preview** environment only (not Production), as `DATABASE_URL` for the previews of the `cleanup/*` branch, and in the local `.env` during the verification phase: that is exactly what the command above writes. Check what was written by its HOST only (`db.mjs check`), never by printing the value.
+4. Apply the cleaned schema on this copy (via `pnpm db:push` or the Drizzle migration)
 5. Production stays intact during the whole verification phase
 
 ### 4c - Test plan to give the user
 
-Provide a test checklist targeted at what was deleted:
+Provide a test checklist targeted at what was deleted (the preview's address is read at the host, never composed from a name: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" previews` lists the previews with their branch; where its logs are in the host's dashboard: the `#dashboard` section of the host's setup sheet, whose path `host.mjs requirements` returns in `setup`):
 
 ```
 To verify before merging cleanup/YYYY-MM-DD:
@@ -433,21 +438,21 @@ To verify before merging cleanup/YYYY-MM-DD:
 ☐ pnpm lint → OK
 ☐ pnpm build → OK (no "module not found" warning)
 ☐ Dev server (pnpm dev) starts without error
-☐ Vercel preview: open the URL and click on every main section
+☐ Preview of the branch at your hosting provider: open its address and click on every main section
 ☐ Deleted pages: test that they indeed return 404 and not a 500 (and check that no link on the site points to them)
-☐ Deleted API routes: if external services call them (Stripe webhooks, Vercel cron, mobile app), test them
-☐ Deleted env vars: re-read the Vercel Preview logs looking for "undefined" or "missing"
-☐ Deleted DB tables: open Drizzle Studio on the cleanup Neon branch and check that the app works
+☐ Deleted API routes: if external services call them (Stripe webhooks, a scheduled job, mobile app), test them
+☐ Deleted env vars: re-read the preview's logs in your hosting's dashboard, looking for "undefined" or "missing"
+☐ Deleted DB tables: open Drizzle Studio on the cleanup copy of the database and check that the app works
 ```
 
 ### 4d - Merge
 
 When the user confirms that everything works:
 
-1. PR → merge onto `main` (→ Vercel redeploys to prod)
-2. Apply the schema changes on the **Neon main branch** (via `pnpm db:push` pointed at prod)
+1. PR → merge onto `main` (→ the site is redeployed to prod where a push deploys it; how the project goes online is asked first, `node "${CLAUDE_SKILL_DIR}/../../scripts/host/publish.mjs" --check --project-dir "<the project's folder>"`: at `how: "host"` follow its `do`, a push publishes nothing there)
+2. Apply the schema changes on the **main copy of the database**, production (via `pnpm db:push` pointed at prod)
 3. Delete the cleanup Git branch: `git branch -d cleanup/YYYY-MM-DD`
-4. Delete the cleanup Neon branch: REST API (`DELETE https://console.neon.tech/api/v2/projects/{id}/branches/{branch_id}`, with `curl -sf` so that a refusal is seen as a failure). **List the branches first and check the name of the one about to go**: the id of `main` in that URL would destroy production and every backup with it. The guardrail asks for a confirmation on this call, that is expected.
+4. Delete the cleanup copy of the database: `node "${CLAUDE_SKILL_DIR}/../../scripts/db/db.mjs" delete-copy <project-name> cleanup-YYYY-MM-DD` (read its answer, `deleted: true` expected; a non-zero exit is a refusal or a failure, never assume it went). **List the copies first (`db.mjs copies <project-name>`) and check the name of the one about to go**: the facade refuses the main copy, which is production and every backup with it, but any other name goes without a second look, a dated backup included. The guardrail asks for a confirmation on this call, that is expected.
 
 ---
 
@@ -456,7 +461,7 @@ When the user confirms that everything works:
 1. **The report first, the deletions after.** Never a silent deletion.
 2. **Certainty + danger on EVERY item.** No "we can clearly see it is safe" category - it is up to the user to decide, with both pieces of info in hand.
 3. **Order of presentation: safe first.** The user enters the skill with quick, validated deletions, then tackles the risky things with a clear head.
-4. **Everything on a separate branch.** Git AND Neon. Production does not move until the user has tested.
+4. **Everything on a separate branch.** Git AND the database (a copy of it). Production does not move until the user has tested.
 5. **Never `git push --force`** nor `drop table` without double validation.
 6. **Always offer the exit door.** After each category: *"Do you want to continue with the next one, or do we stop here?"*
 
@@ -468,7 +473,7 @@ Even if the user validates, **refuse** and ask for a second confirmation if:
 
 - The item is a DB table with rows (`SELECT COUNT(*) > 0`)
 - The item is an API route whose name suggests a webhook (`/api/webhooks/*`, `/api/stripe/*`, `/api/cron/*`)
-- The item is an env var whose name matches a pattern known to be read by a dep (`NEXTAUTH_*`, `AUTH_*`, `VERCEL_*`, `NODE_*`, `NEXT_PUBLIC_*`)
+- The item is an env var whose name matches a pattern known to be read by a dep (`NEXTAUTH_*`, `AUTH_*`, `NODE_*`, `NEXT_PUBLIC_*`), or a system variable the host sets itself (`injectedEnv` of `host.mjs requirements`, or a name that starts with one of its `injectedEnvPrefixes`)
 - The number of deletions in a 🔴 category exceeds 5 in a single batch
 
 Phrase it: *"You validated N risky elements at once. I prefer that we do them one by one so you have time to review. OK?"*

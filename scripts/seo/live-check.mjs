@@ -2,19 +2,25 @@
 // live-check.mjs - What only shows on the deployed site, read from it (3.4.12), for /seo: reading the
 // code says what Google could see, this says what it sees. Checked:
 //   - a noindex left by mistake (the robots meta tag, or the X-Robots-Tag header);
-//   - a canonical address or an og:url that names localhost, or the *.vercel.app address while
-//     the site has its own domain;
-//   - the production *.vercel.app address doubling the site (neither moved to the domain, nor
-//     canonical to it, nor kept out of the index);
+//   - a canonical address or an og:url that names localhost, or the site's own address at its
+//     host (on the host's shared domain) while the site has its own domain;
+//   - the site's own address at its host doubling the site (neither moved to the domain, nor
+//     canonical to it, nor kept out of the index); when that address shows another site (its
+//     og:site_name, or failing that its <title>, differs from the domain's), it is said as an
+//     address to read again at the host, never as a duplicate to redirect (13/11/2026);
 //   - a page that does not exist answering 200 instead of 404 (a "soft 404");
 //   - a temporary redirect (302, 307) where a permanent one is meant: http to https, www and the
-//     bare domain, *.vercel.app to the domain (Google takes 301 and 308 as permanent alike);
+//     bare domain, the host's own address to the domain (Google takes 301 and 308 as permanent
+//     alike);
 //   - internal links that lead nowhere;
 //   - a sitemap that lists pages that redirect, are missing, are kept out of the index, or name
 //     another page as their canonical;
 //   - a robots.txt that closes the whole site, or names no sitemap.
 //
-//   node live-check.mjs --url https://example.fr [--vercel <project>.vercel.app] [--max-pages 30]
+//   node live-check.mjs --url https://example.fr [--host-address <the site's address at its host>]
+//                       [--shared-domain <the host's shared domain>] [--max-pages 30]
+// The host's address and its shared domain come from the host's facade (host.mjs address,
+// host.mjs requirements: sharedDomain): this script names no host.
 //
 // Reads only, with a plain HTTP client (no browser, no JavaScript): at most --max-pages pages of the
 // sitemap (30 by default) and 100 internal links. Exit codes: 0 read (findings or not), 1 the site
@@ -57,10 +63,37 @@ export function headSignals(html) {
   }
   return { noindexMeta: /\bnoindex\b|\bnone\b/.test(robots), canonical, ogUrl };
 }
+/** What names the site a page belongs to: its og:site_name and its <title>, spaces collapsed. */
+export function siteIdentity(html) {
+  const text = String(html ?? "");
+  const clean = (v) => (v == null ? null : v.replace(/&amp;/g, "&").replace(/\s+/g, " ").trim() || null);
+  let siteName = null;
+  for (const t of text.match(/<meta\b[^>]*>/gi) ?? []) if ((attr(t, "property") ?? "").toLowerCase() === "og:site_name") siteName = clean(attr(t, "content"));
+  const title = clean(/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1] ?? null);
+  return { siteName, title };
+}
+/** Two pages of different sites, by what each says it is: og:site_name when both have it, the
+ *  <title> otherwise. Null when there is nothing to compare. */
+export function otherSite(a, b) {
+  if (a.siteName && b.siteName) return a.siteName !== b.siteName ? { by: "og:site_name", domain: a.siteName, address: b.siteName } : null;
+  if (a.title && b.title) return a.title !== b.title ? { by: "title", domain: a.title, address: b.title } : null;
+  return null;
+}
 const noindexHeader = (headers) => /\bnoindex\b|\bnone\b/i.test(headers.get("x-robots-tag") ?? "");
 
-/** The internal links of a page: same host, no fragment, no file to download. */
-export function internalLinks(html, pageUrl) {
+// The paths a zone host answers on every site it carries, never pages of the site (its module's
+// meta.ownPaths): counted as broken links, they were false alerts (seen on 2026-11-10).
+let HOST_PATHS = [];
+try {
+  const dns = await import("../dns/dns.mjs");
+  HOST_PATHS = (await dns.shippedProviders()).flatMap((p) => (Array.isArray(p.meta?.ownPaths) ? p.meta.ownPaths : []));
+} catch {
+  // No zone capability in this harness: nothing to skip.
+}
+
+/** The internal links of a page: same host, no fragment, no file to download, none of the paths a
+ *  zone host answers on its own. */
+export function internalLinks(html, pageUrl, { skipPaths = HOST_PATHS } = {}) {
   const out = new Set();
   const base = new URL(pageUrl);
   for (const m of String(html ?? "").matchAll(/<a\b[^>]*\bhref\s*=\s*("([^"]*)"|'([^']*)')/gi)) {
@@ -73,6 +106,7 @@ export function internalLinks(html, pageUrl) {
       continue;
     }
     if (u.host !== base.host || !/^https?:$/.test(u.protocol)) continue;
+    if (skipPaths.some((p) => u.pathname.startsWith(p))) continue;
     u.hash = "";
     out.add(u.toString());
   }
@@ -93,10 +127,21 @@ async function sitemapUrls(get, site, max) {
   return { status: 200, urls: urls.slice(0, max), total: urls.length };
 }
 
-export async function check({ url, vercel = null, maxPages = 30, fetchImpl = fetch }) {
+export async function check({ url, hostAddress = null, sharedDomain = null, maxPages = 30, fetchImpl = fetch }) {
   const get = (u, o = {}) => getWith(fetchImpl, u, o);
   const site = String(url).replace(/\/+$/, "");
   const host = new URL(site).host;
+  // The host's shared domain, with its leading dot: an address there is the host's, never the site's
+  // own domain.
+  const shared = sharedDomain ? `.${String(sharedDomain).replace(/^\.+/, "").toLowerCase()}` : null;
+  const onShared = (h) => Boolean(shared) && String(h).toLowerCase().endsWith(shared);
+  const hostOf = (value, base) => {
+    try {
+      return new URL(value, base).host;
+    } catch {
+      return "";
+    }
+  };
   const findings = [];
   const add = (check, severity, at, detail) => findings.push({ check, severity, url: at, detail });
 
@@ -134,7 +179,7 @@ export async function check({ url, vercel = null, maxPages = 30, fetchImpl = fet
     for (const [label, value] of [["canonical", s.canonical], ["og:url", s.ogUrl]]) {
       if (!value) continue;
       if (LOCAL.test(value)) add("local-address", "high", p, `Its ${label} names this machine: ${value}.`);
-      else if (/\.vercel\.app/i.test(value) && !/\.vercel\.app$/i.test(host)) add("vercel-address", "high", p, `Its ${label} names the *.vercel.app address instead of the domain: ${value}.`);
+      else if (onShared(hostOf(value, p)) && !onShared(host)) add("host-address", "high", p, `Its ${label} names the site's own address at its host (*${shared}) instead of the domain: ${value}.`);
     }
     if (inSitemap && s.canonical) {
       let canon = null;
@@ -162,7 +207,7 @@ export async function check({ url, vercel = null, maxPages = 30, fetchImpl = fet
   const g = await get(ghost);
   if (g.status === 200 && !headSignals(g.body).noindexMeta && !noindexHeader(g.headers)) add("soft-404", "high", ghost, "A page that does not exist answers 200 instead of 404, and is not kept out of the index: Google may index empty pages.");
 
-  // Permanent moves: http to https, www and the bare domain, *.vercel.app to the domain.
+  // Permanent moves: http to https, www and the bare domain, the host's own address to the domain.
   const temporary = (r) => r.status === 302 || r.status === 307 || r.status === 303;
   const httpHome = await get(`http://${host}/`, { manual: true });
   if (temporary(httpHome)) add("temporary-redirect", "medium", `http://${host}/`, `http to https is a temporary redirect (HTTP ${httpHome.status}): 301 or 308 tell Google the move is for good.`);
@@ -172,14 +217,23 @@ export async function check({ url, vercel = null, maxPages = 30, fetchImpl = fet
     if (temporary(otherHome)) add("temporary-redirect", "medium", `https://${other}/`, `${other} moves to ${host} with a temporary redirect (HTTP ${otherHome.status}): 301 or 308 tell Google the move is for good.`);
     else if (otherHome.status === 200) add("duplicate-host", "medium", `https://${other}/`, `${other} answers the site itself instead of moving to ${host}: two addresses for the same pages.`);
   }
-  if (vercel) {
-    const v = await get(`https://${vercel}/`, { manual: true });
-    if (temporary(v)) add("temporary-redirect", "medium", `https://${vercel}/`, `The *.vercel.app address moves to the domain with a temporary redirect (HTTP ${v.status}).`);
+  if (hostAddress) {
+    const own = String(hostAddress).replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+    const v = await get(`https://${own}/`, { manual: true });
+    if (temporary(v)) add("temporary-redirect", "medium", `https://${own}/`, `The site's own address at its host moves to the domain with a temporary redirect (HTTP ${v.status}).`);
     else if (v.status === 200) {
-      const full = await get(`https://${vercel}/`);
-      const s = headSignals(full.body);
-      const canonToDomain = s.canonical && new URL(s.canonical, `https://${vercel}/`).host === host;
-      if (!canonToDomain && !s.noindexMeta && !noindexHeader(full.headers)) add("vercel-duplicate", "high", `https://${vercel}/`, `The *.vercel.app address shows the site too, without moving to ${host}, naming it as canonical, or being kept out of the index: Google can index it as a copy.`);
+      const full = await get(`https://${own}/`);
+      // An address given as the site's own may be another site's (composed from the project's name
+      // instead of read at the host: someone else's site, and a redirect deployed for nothing,
+      // 13/11/2026). Then there is no copy to redirect: the address is to be read again.
+      const differs = otherSite(siteIdentity(home.body), siteIdentity(full.body));
+      if (differs) {
+        add("host-address-other-site", "medium", `https://${own}/`, `The address given as the site's own at its host shows another site (its ${differs.by} reads "${differs.address}", ${host}'s "${differs.domain}"): it is probably not this site's address. Read it at the host again before redirecting anything.`);
+      } else {
+        const s = headSignals(full.body);
+        const canonToDomain = s.canonical && new URL(s.canonical, `https://${own}/`).host === host;
+        if (!canonToDomain && !s.noindexMeta && !noindexHeader(full.headers)) add("host-address-duplicate", "high", `https://${own}/`, `The site's own address at its host shows the site too, without moving to ${host}, naming it as canonical, or being kept out of the index: Google can index it as a copy.`);
+      }
     }
   }
 
@@ -191,11 +245,11 @@ export async function check({ url, vercel = null, maxPages = 30, fetchImpl = fet
 async function main(argv) {
   const f = {};
   for (let i = 0; i < argv.length; i += 2) {
-    if (!argv[i].startsWith("--") || argv[i + 1] === undefined) return { code: EXIT.USAGE, out: { ok: false, error: "Usage: live-check.mjs --url https://example.fr [--vercel <project>.vercel.app] [--max-pages 30]" } };
+    if (!argv[i].startsWith("--") || argv[i + 1] === undefined) return { code: EXIT.USAGE, out: { ok: false, error: "Usage: live-check.mjs --url https://example.fr [--host-address <address>] [--shared-domain <domain>] [--max-pages 30]" } };
     f[argv[i].slice(2)] = argv[i + 1];
   }
   if (!/^https?:\/\/[^\s/]+\/?$/.test(f.url ?? "")) return { code: EXIT.USAGE, out: { ok: false, error: "Give the site's address alone: --url https://example.fr" } };
-  const r = await check({ url: f.url, vercel: f.vercel ?? null, maxPages: Number(f["max-pages"] ?? 30) || 30 });
+  const r = await check({ url: f.url, hostAddress: f["host-address"] ?? null, sharedDomain: f["shared-domain"] ?? null, maxPages: Number(f["max-pages"] ?? 30) || 30 });
   if (!r.reachable) return { code: EXIT.UNREACHABLE, out: { ok: false, site: f.url, error: `The site could not be read (${r.error}).` } };
   return { code: EXIT.OK, out: { ok: true, ...r } };
 }
@@ -204,9 +258,9 @@ async function main(argv) {
 // Node gives a module its real path and keeps in argv[1] the path as it was typed. Compared as
 // they come, the two differ as soon as the plugin is reached through a symbolic link (macOS's
 // temporary folder, a ~/.claude kept by a configuration repository): the script then did
-// nothing and exited 0, "I could not" read as "nothing to report" (outside review, 3.3.9).
+// nothing and exited 0, "I could not" read as "nothing to report" (3.3.9).
 // Both are read to their real path. The same block in every script, held by
-// scripts/tests/test-entry-point.mjs.
+// tests/test-entry-point.mjs.
 import { realpathSync as realPathOf } from "node:fs";
 import { fileURLToPath as pathOfUrl } from "node:url";
 function launchedDirectly() {

@@ -2,7 +2,8 @@
 // bootstrap-init.mjs - Deterministic early-phase bootstrap for a new T3 project.
 //
 // Runs all mechanical steps of /bootstrap without LLM involvement, from empty
-// directory to first Vercel deploy.
+// directory to the site's first deployment at its host (scripts/host/host.mjs,
+// whichever provider the harness resolves: no step here names one).
 //
 // Sequence (all idempotency caveats below):
 //   1. Preflight: required CLIs present + authenticated, cwd not inside a git repo.
@@ -11,7 +12,8 @@
 //      Right before that install, pnpm-workspace.yaml receives the security
 //      overrides (PNPM_OVERRIDES in _pnpm-workspace.mjs), so the very first
 //      lockfile already records them.
-//   3. Bump drizzle-orm + drizzle-kit to latest (CVE-2025-XXXX, fixed in 0.45.2).
+//   3. Bump drizzle-orm + drizzle-kit to latest (CVE-2025-XXXX, fixed in 0.45.2), and zod to 4
+//      with @t3-oss/env-nextjs 0.13 (SCAFFOLD_PINS: the scaffold still ships zod 3).
 //   4. Cleanup T3 demo: delete src/server/api/routers/post.ts, strip postRouter
 //      from root.ts, replace src/app/page.tsx with a minimal placeholder.
 //   4b. Normalize lint scripts to the ESLint CLI: `next lint` is deprecated since
@@ -30,9 +32,9 @@
 //      T3-specific conventions. Addons (add-db, add-email, ...) extend it later
 //      via _update-claude-md, and the bootstrap SKILL adds CDC-related lines after
 //      the user-facing CDC step.
-//  10b. vercelConfig: write vercel.json with `regions: ["fra1"]` so all
-//      serverless functions run in Frankfurt (EU) rather than the default
-//      iad1 (US East). Lower latency for EU visitors + EU data residency.
+//  10b. hostRuntime: write the files the host module says a project carries to run
+//      there, for the region chosen here (the host's EU default unless --region):
+//      lower latency for EU visitors + EU data residency.
 //  10b'. launchJsonConfig: write .claude/launch.json so the Claude Preview
 //      MCP can launch `pnpm dev` instantly at the end of bootstrap (when the
 //      user accepts the preview prompt). Without it, the MCP probes for
@@ -40,31 +42,38 @@
 //  10c. privacyPolicy: write a data-driven RGPD privacy policy page
 //      (src/app/politique-de-confidentialite/page.tsx) that renders from a
 //      subprocessors registry (src/lib/subprocessors.ts). Seed the registry
-//      with Vercel via update-privacy-policy.mjs. Each /add-* skill that
-//      introduces a third-party data processor adds itself to the registry.
+//      with the site's host, its entry written by the host module for the region
+//      chosen (host.mjs subprocessor --apply). Each /add-* skill that introduces a
+//      third-party data processor adds itself to the registry.
 //  11. One commit capturing the whole scaffolded state.
-//  12. gh repo create + push.
-//  13. vercel link.
+//  12. createRepo: the repository, created EMPTY through the forge facade in the account signed
+//      in, this folder pushed to the address the forge gives, read back, recorded in the manifest.
+//  13. createSite: the site, created through the host facade in the space settled here
+//      (--scope, the facade's own choice, or the neighbouring projects'), with its region,
+//      recorded in the project's manifest; the folder is then linked to THAT site.
+//  13b. connectRepo: every push deploys (the host's native integration), read at the host.
 //  14. push-env-vars.mjs with DATABASE_URL placeholder (syntactically-valid postgres URL,
 //      passes T3's z.string().url() Zod validation without making any real connection)
-//      and NEXT_PUBLIC_APP_URL (real Vercel URL for prod+preview, localhost for dev).
+//      and NEXT_PUBLIC_APP_URL for development (localhost). Production and preview get the
+//      site's address once the host has given it (step 18), never one composed from a name.
 //      Note: NextAuth is NOT scaffolded by T3 unless --nextAuth is passed (which we don't),
 //      so AUTH_SECRET / AUTH_DISCORD_* placeholders are not needed. /add-auth handles them
 //      later if the user opts into auth.
 //  15. pnpm build locally. This is the gate before the real deploy.
-//  16. If build OK → vercel --prod.
+//  16. If build OK → deploySite: the first production deployment (from the repository when
+//      it is linked, else from the folder), followed by its identifier until it is ready,
+//      then the site's address, read at the host.
 //      If build KO → exit non-zero with a clear message, Claude takes over to fix.
-//  17. smokeTest: curl the deployed URL with retry, verify 200 + project name appears
+//  17. smokeTest: curl the site's address with retry, verify 200 + project name appears
 //      in the rendered HTML. Catches "deploy succeeded but the live page is broken".
-//      Uses the actual alias URL captured by deploy() - Vercel may suffix the bare
-//      ${name}.vercel.app subdomain (henna, nine, …) if it's taken by another user.
-//  18. fixAppUrl: if Vercel suffixed the alias, re-push NEXT_PUBLIC_APP_URL with the
-//      real URL so the NEXT auto-deploy (triggered by step 19's empty commit + push)
-//      bakes the correct value into the client bundle. The first deploy briefly serves
-//      the wrong NEXT_PUBLIC_APP_URL but is overwritten ~50s later by the auto-deploy.
-//  19. verifyAutoDeploy: empty commit + git push + check `vercel[bot]` picks up the
-//      deployment via gh api. NON-BLOCKING - if the GH↔Vercel integration isn't wired,
-//      adds a warning to the handoff banner so Claude can guide the user to fix it.
+//  18. fixAppUrl: push NEXT_PUBLIC_APP_URL (production + preview) with the address the host
+//      gave, so the NEXT deployment (triggered by step 19's empty commit + push) bakes it
+//      into the client bundle. Until then the app's own fallback (localhost) is used. To the
+//      host only (--no-local): the local .env keeps the development address of step 14, and the
+//      skills read the production address at the host (host.mjs address), never in the .env.
+//  19. verifyAutoDeploy: empty commit + git push, then the host is asked for a deployment
+//      of THAT commit. NON-BLOCKING - if none comes, a warning in the handoff banner so
+//      Claude can guide the user to link the repository.
 //
 // After a successful run, control returns to the caller (typically Claude via
 // /bootstrap) for the cahier-des-charges conversation, addon invocations (add-db,
@@ -73,7 +82,7 @@
 // Usage:
 //   node bootstrap-init.mjs --name my-project \
 //     --description "Short SEO description, ~150 chars" \
-//     [--locale fr_FR] [--private|--public] [--skip-deploy]
+//     [--locale fr_FR] [--private|--public] [--skip-deploy] [--scope SPACE] [--region REGION]
 //
 // Run this from the directory WHERE the project folder should be created
 // (e.g. C:/DEV or ~/dev). The script creates <cwd>/<name>/ and cd's into it.
@@ -88,21 +97,34 @@ import { resolve, dirname, join, basename, relative } from "node:path";
 import { homedir, platform } from "node:os";
 import { fileURLToPath } from "node:url";
 import { readIdentity, shapeOf } from "./git-identity.mjs";
+import { parseRemote } from "./forge/contract.mjs";
 import { render } from "./_render.mjs";
+import { deploySection } from "./host/deploy-section.mjs";
+import { embedGeistInLayout } from "./bootstrap-font.mjs";
 import { ensureToolsInPath } from "./_ensure-tools-path.mjs";
+import { ensurePnpm, majorOf, pnpmAdvice } from "./_pnpm-current.mjs";
+import { pnpmEnv } from "./_pnpm-store.mjs";
 import { buildRuleSets } from "./rules/rules.mjs";
+import { databaseRules } from "./db/project-rules.mjs";
 import { PROJECT_BLOCK } from "./rules/blocks.mjs";
 import { syncManagedBlock } from "./rules/managed-block.mjs";
-import { NPMRC_PUBLIC_HOIST, PNPM_OVERRIDES, PNPM_PUBLIC_HOIST, addLines, pnpmReadsHoist, setWorkspaceBlock } from "./_pnpm-workspace.mjs";
-import { parseDeployOutput } from "./vercel/parse-deploy-output.mjs";
-import { loadAuthToken, readCliCurrentTeam } from "./_vercel-auth.mjs";
-import { addCspHost } from "./csp.mjs";
+import { NPMRC_PUBLIC_HOIST, PNPM_ALLOW_BUILDS, PNPM_OVERRIDES, PNPM_PUBLIC_HOIST, addLines, pnpmReadsHoist, setWorkspaceBlock } from "./_pnpm-workspace.mjs";
+import { openHost, runCli as hostCli } from "./host/host.mjs";
+import { openForge } from "./forge/forge.mjs";
+import { toolEnv } from "./forge/tool-path.mjs";
+import { runCli as clockCli } from "./clock/clock.mjs";
+import { applyNextConfig } from "./host/next-config.mjs";
+import { addCspSources } from "./host/csp.mjs";
+import { pinPackageManager } from "./host/package-manager.mjs";
+import { waitDeploy } from "./host/wait-deploy.mjs";
+import { EXIT } from "./stack/contract.mjs";
+import { forgeChoice } from "./stack/forge-choice.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Prepend common CLI install dirs to process.env.PATH so the preflight subprocess
-// invocations (`pnpm`, `gh`, `vercel`, `git`, `node`) find their binaries even if
-// the parent Claude Code session inherited a stale PATH (typical when /start has
+// invocations (`pnpm`, the forge's and the host's tools, `git`, `node`) find their binaries even if
+// the parent Claude Code session inherited a stale PATH (typical when /start-hypervibe-code has
 // just installed tools but Claude was launched before the install).
 ensureToolsInPath();
 
@@ -114,13 +136,15 @@ let locale = "fr_FR";
 let visibility = "private";
 let skipDeploy = false;
 // Stage/demo mode: skip the local `pnpm build` gate. The first deploy builds on
-// Vercel's own servers anyway, and the local build is the only step that fetches
+// the host's own servers anyway, and the local build is the only step that fetches
 // the Google font (next/font) over the user's network: on a flaky venue or train
 // connection it was measured at 17 minutes of retries (2026-09-10).
 let skipLocalBuild = false;
-// Vercel scope (team slug). Only needed on a multi-scope account when the
-// automatic resolution in vercelLink() cannot settle it on its own.
+// The host's space (its name, slug or id). Only needed on an account with several
+// spaces when createSite() cannot settle it on its own.
 let scopeArg = "";
+// The host's region for the site's functions: its EU default unless the user chose.
+let regionArg = "";
 
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -132,13 +156,14 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--skip-deploy") skipDeploy = true;
   else if (a === "--skip-local-build") skipLocalBuild = true;
   else if (a === "--scope" && args[i + 1]) scopeArg = args[++i];
+  else if (a === "--region" && args[i + 1]) regionArg = args[++i];
   else fail(`Unknown arg: ${a}`);
 }
 
 if (!name || !description) {
   fail(
     'Usage: node bootstrap-init.mjs --name NAME --description "DESC" ' +
-      "[--locale fr_FR] [--private|--public] [--skip-deploy] [--skip-local-build] [--scope <vercel-scope>]",
+      "[--locale fr_FR] [--private|--public] [--skip-deploy] [--skip-local-build] [--scope SPACE] [--region REGION]",
   );
 }
 if (!/^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$/.test(name)) {
@@ -147,6 +172,49 @@ if (!/^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$/.test(name)) {
 
 const CWD = process.cwd();
 const PROJECT_DIR = resolve(CWD, name);
+
+// ─── the site's host ──────────────────────────────────────────────────
+// One facade for the whole run (scripts/host/host.mjs): the module the harness resolves,
+// with the credential it finds (a token in the environment, the host tool's sign-in, then the
+// vault). `hostApp`: the site once created; `hostRegion`: decided at preflight.
+let hostSt = null;
+let hostApp = null;
+let hostRegion = null;
+async function host() {
+  if (!hostSt) hostSt = await openHost({ projectDir: PROJECT_DIR });
+  return hostSt;
+}
+/** The host deploys only through the repository's automation (it runs an image that the forge's
+ *  CI builds, meta.build "image"): the first deployment goes through that chain, never from this
+ *  machine, which has no Docker. Never where the host builds the image ITSELF (selfBuilds, below). */
+async function throughChain() {
+  const st = await host();
+  if (st.selfBuilds) return false;
+  return st.module.meta.build === "image" || st.module.runtime({ region: hostRegion }).pipelineRequired === true;
+}
+/** The host builds the site itself, in a task of its own that this script starts from this machine
+ *  (meta.selfBuild, read through the facade, which knows whose harness this is): no automation of
+ *  the forge is on the way, and the forge is a plain repository, or absent (decision of 20/11/2026). */
+async function selfBuilds() {
+  return (await host()).selfBuilds === true;
+}
+/** Why this project has no repository at a forge, when it has none: said at the preflight, and
+ *  only where the host builds by itself. The project then lives in this machine's git, and each
+ *  deployment leaves the archive of its commit at the host. */
+let noForge = null;
+const said = (e) => `${e?.message ?? e}${e?.procedure ? ` (procedure: ${e.procedure})` : ""}`;
+
+// ─── the forge the code is pushed to ──────────────────────────────────
+// Its facade (scripts/forge/forge.mjs), the module the stack resolves, acting as the person signed
+// in on this machine. `forgeAccount`: that account, read at preflight; `repository`: the
+// repository once created, as the forge describes it (its addresses read, never composed).
+let forgeSt = null;
+let forgeAccount = null;
+let repository = null;
+async function forge() {
+  if (!forgeSt) forgeSt = await openForge({ projectDir: CWD });
+  return forgeSt;
+}
 
 // ─── helpers ──────────────────────────────────────────────────────────
 // Step tracking - used to print a structured handoff if/when we fail, so a
@@ -165,16 +233,16 @@ const STEPS = [
   "seo",
   "notFoundPage",
   "claudeMdCore",
-  "vercelConfig",
+  "hostRuntime",
   "launchJsonConfig",
   "privacyPolicy",
   "commit",
-  "ghRepo",
-  "vercelLink",
-  "gitConnect",
+  "createRepo",
+  "createSite",
+  "connectRepo",
   "pushEnvVars",
   "localBuild",
-  "deploy",
+  "deploySite",
   "smokeTest",
   "fixAppUrl",
   "verifyAutoDeploy",
@@ -201,8 +269,8 @@ function warn(msg) {
   warnings.push(msg);
 }
 // Retract previously-emitted warning(s) when a later step proves they were a
-// false alarm - e.g. `vercel git connect` errored cosmetically but the webhook
-// is actually wired (verifyAutoDeploy sees vercel[bot] pick up the push).
+// false alarm - e.g. the repository link errored cosmetically but pushes are
+// actually deployed (verifyAutoDeploy sees the host pick up the push).
 // Returns the number of warnings removed.
 function unwarn(prefix) {
   let removed = 0;
@@ -271,15 +339,15 @@ process.on("uncaughtException", (e) => {
 
 // Build-approval flags - version-aware.
 //
-// pnpm 10: `pnpm.onlyBuiltDependencies` in package.json is honored. Passing
-//   --config.dangerously-allow-all-builds=true alongside it causes
-//   ERR_PNPM_CONFIG_CONFLICT_BUILT_DEPENDENCIES ("Cannot have both
+// pnpm 10: `onlyBuiltDependencies` is honored (written to pnpm-workspace.yaml, never to
+//   package.json since 3.5.0). Passing --config.dangerously-allow-all-builds=true alongside it
+//   causes ERR_PNPM_CONFIG_CONFLICT_BUILT_DEPENDENCIES ("Cannot have both
 //   neverBuiltDependencies and onlyBuiltDependencies") because pnpm 10
 //   internally maps that flag to a neverBuiltDependencies override. No extra
-//   CLI flags needed - the onlyBuiltDependencies list we write into package.json
-//   (T3 already seeds it, we extend it) is sufficient.
+//   CLI flags needed - the list (PNPM_ALLOW_BUILDS) is sufficient.
 //
-// pnpm 11: `pnpm.onlyBuiltDependencies` is silently IGNORED. strictDepBuilds
+// pnpm 11: the `pnpm` field of package.json is not read at all, and onlyBuiltDependencies
+//   is gone (replaced by allowBuilds in pnpm-workspace.yaml). strictDepBuilds
 //   defaults to true → any unapproved postinstall → ERR_PNPM_IGNORED_BUILDS.
 //   CLI flags are the only reliable fix. Both flags are required:
 //     --config.strict-dep-builds=false  → downgrade error to warning
@@ -290,6 +358,13 @@ process.on("uncaughtException", (e) => {
 // we know the actual pnpm major version.
 let PNPM_BUILD_FLAGS = "";
 
+// git never opens a window from this script (its pushes, a clone of the template): an access it
+// does not have fails the step and says so, instead of waiting on the system's credential window,
+// which a session without a screen never shows (bench of 07/11/2026, U-2: the first push to a
+// forge with no command line waited an hour). The forge's own sign-in for git is set by /start-hypervibe-code.
+process.env.GIT_TERMINAL_PROMPT = "0";
+process.env.GCM_INTERACTIVE = "never";
+
 function run(cmd, cwd, opts = {}) {
   const cmdStr = Array.isArray(cmd) ? cmd.join(" ") : cmd;
   const res = spawnSync(cmdStr, {
@@ -297,7 +372,7 @@ function run(cmd, cwd, opts = {}) {
     stdio: opts.capture ? "pipe" : "inherit",
     shell: true,
     encoding: "utf8",
-    env: opts.env ?? process.env,
+    env: pnpmEnv(cmdStr, cwd, opts.env ?? process.env),
   });
   if (res.status !== 0 && !opts.allowFail) {
     if (opts.capture) {
@@ -310,31 +385,31 @@ function run(cmd, cwd, opts = {}) {
 }
 
 /** The identity the first commit will carry, checked by shape, never shown (git-identity.mjs):
- *  a user.email that is not an address would go to GitHub with every commit. On 22/09/2026 a
+ *  a user.email that is not an address would be published with every commit. On 22/09/2026 a
  *  machine had an address in user.name and what looked like a password in user.email. */
 function checkGitIdentity({ effective = false } = {}) {
   let shape;
   try {
     shape = shapeOf(readIdentity({ effective, cwd: CWD }));
   } catch {
-    fail("git is not installed. Run /start.");
+    fail("git is not installed. Run /start-hypervibe-code.");
   }
   const where = effective ? "git config" : "git config --global";
   if (shape.swapped) {
     fail(
       `${where} user.name looks like an email address and user.email is not one: the two were probably swapped. ` +
         "The value is not shown here; if a password was typed into user.email by mistake, change that password. " +
-        "Run /start, which repairs it, then retry.",
+        "Run /start-hypervibe-code, which repairs it, then retry.",
     );
   }
   if (shape.email === "invalid") {
     fail(
       `${where} user.email is not an email address (its value is not shown here; if a password was typed into it by mistake, change that password). ` +
-        "Every commit carries it, and a push publishes it. Run /start, which repairs it, then retry.",
+        "Every commit carries it, and a push publishes it. Run /start-hypervibe-code, which repairs it, then retry.",
     );
   }
   if (shape.name === "missing" || shape.email === "missing") {
-    fail(`${where} ${shape.name === "missing" ? "user.name" : "user.email"} is not set. Run /start, which sets it, then retry.`);
+    fail(`${where} ${shape.name === "missing" ? "user.name" : "user.email"} is not set. Run /start-hypervibe-code, which sets it, then retry.`);
   }
 }
 
@@ -343,7 +418,7 @@ function capture(cmd, cwd, opts = {}) {
 }
 
 // ─── Step 1: preflight ────────────────────────────────────────────────
-function preflight() {
+async function preflight() {
   log("Preflight");
 
   if (existsSync(PROJECT_DIR)) {
@@ -358,45 +433,105 @@ function preflight() {
     );
   }
 
-  for (const tool of ["pnpm", "git", "gh", "vercel", "node", "npx"]) {
+  // The host's own tools, as its module declares them (its command line, when it has one).
+  let st;
+  try {
+    st = await host();
+  } catch (e) {
+    fail(`The site's host could not be opened: ${said(e)}`);
+  }
+  const hostTools = typeof st.module.requirements === "function" ? st.module.requirements().clis ?? [] : [];
+  let fg = null;
+  try {
+    fg = await forge();
+  } catch (e) {
+    if (!st.selfBuilds) fail(`The forge could not be opened: ${said(e)}`);
+    noForge = `the forge could not be opened (${said(e)})`;
+  }
+  // An OPTIONAL forge (the European stack, 18/12/2026, stack/forge-choice.mjs): the code goes there
+  // only once the person said yes at /start-hypervibe-code. A no, or no answer yet, keeps the project in this
+  // machine's git, without opening the forge (a forge signed in for other work is never used here).
+  if (st.selfBuilds && !noForge) {
+    const choice = forgeChoice({ projectDir: null });
+    if (choice === "none") noForge = "the person chose to keep the code on this computer, without a forge";
+    else if (choice === "ask") noForge = "whether the code also lives at the forge has not been answered yet (/start-hypervibe-code asks it)";
+    if (choice === "none" || choice === "ask") fg = null;
+  }
+  const forgeTools = fg && typeof fg.module.requirements === "function" ? fg.module.requirements().clis ?? [] : [];
+  for (const tool of ["pnpm", "git", "node", "npx"]) {
     const c = capture(`${tool} --version`, CWD);
-    if (c.status !== 0) fail(`CLI missing or broken: ${tool}. Install it and retry.`);
+    if (c.status !== 0) fail(`TOOL_MISSING: ${tool} is not installed, or does not answer, on this machine. Run /start-hypervibe-code: it installs it, then retry.`);
+  }
+  // The tools the forge's and the host's modules declare, each looked for where its module says it
+  // lands (scripts/forge/tool-path.mjs), as /start-hypervibe-code's audit does: a command line /start-hypervibe-code installed
+  // minutes earlier, in a session whose PATH does not know it yet, is found, never "missing".
+  for (const cli of [...forgeTools, ...hostTools]) {
+    const c = capture(cli.version ?? `${cli.name} --version`, CWD, { env: toolEnv(process.env, cli) });
+    if (c.status === 0) continue;
+    // A forge's own tool that is missing only takes the forge away where the host builds by itself.
+    if (st.selfBuilds && forgeTools.includes(cli) && !hostTools.includes(cli)) {
+      noForge ??= `${cli.name}, the forge's tool, is not installed on this machine`;
+      continue;
+    }
+    fail(`TOOL_MISSING: ${cli.name} is not installed, or does not answer, on this machine. Run /start-hypervibe-code: it installs and connects it, then retry.`);
+  }
+  // The region of the site's functions: the one asked for, else the host's default (in the EU).
+  const regions = st.module.regions();
+  hostRegion = regionArg || regions.find((r) => r.default)?.id || null;
+  if (regionArg && !regions.some((r) => r.id === regionArg)) {
+    fail(`HOST_REGION_UNKNOWN: ${st.displayName} has no region "${regionArg}". Available: ${regions.map((r) => `${r.id} (${r.label})`).join(", ")}`);
   }
 
-  // Check gh auth - robust against false negatives.
-  //
-  // `gh auth status` (no host) is flaky on Windows because:
-  //   1. it queries ALL configured hosts (github.com + GHES + …) - a single
-  //      broken host causes exit 1 even if github.com is fine
-  //   2. concurrent access to the OS credential manager (VS Code's GH extension,
-  //      another gh process, GitHub Desktop…) can transiently fail the keyring
-  //      read for ~100-500 ms - gh exits 1 then but the token is valid
-  //   3. some scope-warning code paths exit non-zero on stderr noise
-  //
-  // We do a 3-tier check: scoped status → retry → real API call. We only fail
-  // if all three fail. This eliminates the "Token expired ❌ - wait, actually
-  // it works" loop reported by users.
-  let ghOk = capture("gh auth status -h github.com", CWD).status === 0;
-  if (!ghOk) {
-    // Brief pause to let any keyring race settle, then retry the scoped status.
-    const start = Date.now();
-    while (Date.now() - start < 800) {
-      // busy-wait ~800ms (we don't have setTimeout in a sync script)
+  // Signed in to the forge: its module asks the forge itself which account this machine acts as.
+  // A real call, and the account in use only: a local status check fails as soon as ANY account
+  // the command line knows is stale, and its answer was flaky on Windows (keyring races).
+  let signedInForge = null;
+  if (fg && !noForge) {
+    try {
+      signedInForge = await fg.module.status();
+    } catch (e) {
+      if (!st.selfBuilds) throw e;
+      noForge = `${fg.displayName} could not be asked (${said(e)})`;
     }
-    ghOk = capture("gh auth status -h github.com", CWD).status === 0;
-  }
-  if (!ghOk) {
-    // Final fallback: try a real authenticated API call. If THIS works, the
-    // token is genuinely valid and the status command was a false negative.
-    ghOk = capture("gh api /user", CWD).status === 0;
-    if (ghOk) {
-      console.log("⚠️  gh auth status was flaky but `gh api /user` succeeds - continuing.");
+    if (signedInForge && (!signedInForge.signedIn || !signedInForge.account)) {
+      if (!st.selfBuilds) fail(`${fg.displayName}: this machine is not signed in (${signedInForge.detail ?? signedInForge.reason}).${signedInForge.procedure ? ` How to sign in: ${signedInForge.procedure}.` : ""} Then retry.`);
+      noForge = `${fg.displayName} is not connected on this machine (${signedInForge.detail ?? signedInForge.reason ?? "no key filed"})`;
     }
+    if (!noForge) forgeAccount = signedInForge.account;
   }
-  if (!ghOk) fail("gh is not authenticated. Run: gh auth login");
+  // A host that builds the site itself needs no forge: said now, never a refusal. With a forge
+  // connected the repository is created and pushed as before, a plain repository.
+  if (noForge) console.log(`  ℹ️  NO_FORGE: ${noForge}. ${st.displayName} builds the site itself, so this project needs none: it lives in this machine's git, and each deployment leaves the archive of its commit at the host. A forge can be connected later (/start-hypervibe-code), then the project pushed to it.`);
+  else if (st.selfBuilds) console.log(`  ℹ️  ${st.displayName} builds the site itself, from this machine: the repository at ${fg.displayName} is a plain repository (no automation, no runner needed).`);
 
-  const vc = capture("vercel whoami", CWD);
-  if (vc.status !== 0) fail("vercel is not authenticated. Run: vercel login");
+  let signedIn;
+  try {
+    signedIn = await st.module.status();
+  } catch (e) {
+    fail(`${st.displayName}: ${said(e)}`);
+  }
+  if (!signedIn.signedIn) {
+    fail(`${st.displayName} is not signed in on this machine: ${signedIn.detail ?? signedIn.reason ?? ""}${signedIn.procedure ? ` (procedure: ${signedIn.procedure})` : ""}`);
+  }
+  // What the host's key may do is checked NOW, before anything is created (19/11/2026): a right
+  // found missing at the site's creation left a repository behind, its name taken, and a script
+  // that cannot be run again in the same folder. A module that reads its key's rights says them in
+  // its status (`missing`); one that cannot says nothing, and is found out at its first gesture.
+  if (Array.isArray(signedIn.missing) && signedIn.missing.length) {
+    fail(`HOST_KEY_RIGHTS: the key of ${st.displayName} lacks what a site needs: ${signedIn.missing.join(", ")}. Nothing was created.${signedIn.procedure ? ` How to add them to the key: ${signedIn.procedure}.` : ""} Then retry (or run /start-hypervibe-code, which checks every key of the stack).`);
+  }
+  // A host that deploys only through the repository's automation needs a forge where one can run
+  // NOW: without it the script would create the repository and the site, then wait 25 minutes
+  // for a run nothing takes. Read where the forge says it; what it cannot say of itself (whether
+  // its automations can build an image) is said before the first deployment, never supposed.
+  if (await throughChain()) {
+    const a = signedInForge.automations ?? null;
+    if (a?.ready === false) {
+      fail(`FORGE_AUTOMATIONS_NOT_READY: ${st.displayName} deploys a site only through the repository's automation, and no automation can run at ${fg.displayName} now (${a.reason ?? "nothing takes its jobs"}). Nothing was created.${a.procedure ? ` What the forge needs: ${a.procedure}.` : ""} Then retry.`);
+    }
+    if (a?.ready === null) warn(`FORGE_AUTOMATIONS_UNKNOWN: whether an automation can run at ${fg.displayName} could not be read (${a.reason ?? "unknown"}): the first deployment goes through one${a.procedure ? ` (${a.procedure})` : ""}.`);
+    if (a?.builds === "unverified") console.log(`  ℹ️  ${st.displayName} runs an image that the repository's automation builds: ${fg.displayName} must give Docker to its automations' jobs${a.procedure ? ` (${a.procedure})` : ""}. Nothing read here says it does: the first deployment will tell.`);
+  }
 
   checkGitIdentity();
 
@@ -406,30 +541,24 @@ function preflight() {
   //     works on pnpm 11+; pnpm 10 hits the deprecated /audits/quick endpoint (410)
   //   - the CLI build flags below (strict-dep-builds / dangerously-allow-all-builds)
   //     exist on pnpm 11+.
-  // If an older major is found, try a one-shot self-update (non-fatal).
-  let pnpmVersion = capture("pnpm --version", CWD).stdout.trim();
-  let pnpmMajor = parseInt(pnpmVersion.split(".")[0] ?? "0", 10);
-  if (pnpmMajor < 11) {
-    console.log(`  → pnpm ${pnpmVersion || "unknown"} (<11): updating to the latest…`);
-    run("pnpm self-update", CWD, { allowFail: true });
-    pnpmVersion = capture("pnpm --version", CWD).stdout.trim();
-    pnpmMajor = parseInt(pnpmVersion.split(".")[0] ?? "0", 10);
-    if (pnpmMajor >= 11) {
-      console.log(`  → pnpm updated to ${pnpmVersion}`);
-    } else {
-      warn(
-        `pnpm is ${pnpmVersion || "unknown"} (<11) and the auto-update didn't land. ` +
-          "Update it manually (`pnpm self-update`, or `npm i -g pnpm@latest`) - " +
-          "the final dependency audit (`pnpm audit`) needs pnpm 11+ to work.",
-      );
-    }
-  }
+  // An older one is brought up to date where it is (_pnpm-current.mjs), without stopping the
+  // bootstrap: a machine can hold two pnpm, and only the first of the PATH counts.
+  const pnpm = ensurePnpm({
+    capture: (cmd) => capture(cmd, CWD),
+    run: (cmd) => {
+      console.log(`  → pnpm is older than 11: ${cmd}`);
+      run(cmd, CWD, { allowFail: true });
+    },
+  });
+  const pnpmVersion = pnpm.version ?? "unknown";
+  const pnpmMajor = majorOf(pnpm.version);
+  if (!pnpm.ok) warn(`PNPM_TOO_OLD: pnpm is ${pnpmVersion}, and the check of the dependencies needs 11 or later. ${pnpmAdvice(pnpm)}`);
   if (pnpmMajor >= 11) {
     PNPM_BUILD_FLAGS = "--config.strict-dep-builds=false --config.dangerously-allow-all-builds=true";
     console.log(`  → pnpm ${pnpmVersion} (≥11): using CLI build flags`);
   } else {
     PNPM_BUILD_FLAGS = "";
-    console.log(`  → pnpm ${pnpmVersion} (<11): onlyBuiltDependencies in package.json is sufficient`);
+    console.log(`  → pnpm ${pnpmVersion} (<11): onlyBuiltDependencies in pnpm-workspace.yaml is sufficient`);
   }
 
   ok("All prerequisites OK");
@@ -458,33 +587,22 @@ function scaffoldT3() {
 
   // Patch package.json to make pnpm happy from the start:
   //   1. Strip `"packageManager": "npm@..."` so pnpm refuses to use npm.
-  //   2. Whitelist all packages with native build scripts in `pnpm.onlyBuiltDependencies`
-  //      (pnpm ≤10 mechanism - kept for backwards compat). pnpm treats ignored builds as
-  //      a HARD ERROR (ERR_PNPM_IGNORED_BUILDS). We include the full T3-stack set:
-  //      sharp (image), esbuild (transpiler), @tailwindcss/oxide (Tailwind 4 native),
-  //      @swc/core (Next.js), @parcel/watcher (file watching), plus common transitive deps.
-  log("Patching package.json for pnpm (strip packageManager, whitelist native-build deps)");
+  //   2. No `pnpm` field: pnpm 11 no longer reads it at all, and warns at every install when it
+  //      is there (13/11/2026: `pnpm.onlyBuiltDependencies`, written
+  //      here until 3.5.0). A list the scaffold would seed there is taken off too. The packages
+  //      allowed to run their install script go to pnpm-workspace.yaml (allowBuilds, just below),
+  //      where pnpm 11 reads them; a pnpm older than 11 on this machine (its self-update failed,
+  //      the preflight has warned) reads the same names there as onlyBuiltDependencies.
+  log("Patching package.json for pnpm (strip packageManager, no pnpm field)");
   const pkgPath = join(PROJECT_DIR, "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   if (pkg.packageManager && pkg.packageManager.startsWith("npm")) {
     delete pkg.packageManager;
   }
-  pkg.pnpm ??= {};
-  const existing = new Set(pkg.pnpm.onlyBuiltDependencies ?? []);
-  const NATIVE_BUILD_DEPS = [
-    "sharp",
-    "esbuild",
-    "@tailwindcss/oxide",
-    "@swc/core",
-    "@parcel/watcher",
-    "bufferutil",
-    "utf-8-validate",
-    "better-sqlite3",
-    "core-js",
-    "core-js-pure",
-  ];
-  for (const dep of NATIVE_BUILD_DEPS) existing.add(dep);
-  pkg.pnpm.onlyBuiltDependencies = [...existing].sort();
+  if (pkg.pnpm) {
+    delete pkg.pnpm.onlyBuiltDependencies;
+    if (Object.keys(pkg.pnpm).length === 0) delete pkg.pnpm;
+  }
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
 
   // pnpm 11 changed the build-script approval mechanism in two breaking ways:
@@ -492,17 +610,21 @@ function scaffoldT3() {
   //      (replaced by `allowBuilds:` in pnpm-workspace.yaml).
   //   b) `strictDepBuilds` defaults to `true`, so any unapproved postinstall
   //      script → ERR_PNPM_IGNORED_BUILDS → exit 1.
-  // The pnpm-workspace.yaml with allowBuilds entries is generated BY `pnpm install`
-  // itself (not by `create-t3-app --noInstall`), so we can't pre-patch it.
+  // `pnpm install` adds to allowBuilds, with a placeholder value, any package it meets that
+  // the list below does not name: normalized to true after the install.
   // PNPM_BUILD_FLAGS is already set by preflight() based on pnpm major version.
-  // pnpm ≥11: CLI flags needed (onlyBuiltDependencies ignored). pnpm ≤10: empty
-  // (onlyBuiltDependencies in package.json is sufficient; the CLI flags would
-  // conflict with it and cause ERR_PNPM_CONFIG_CONFLICT_BUILT_DEPENDENCIES).
+  // pnpm ≥11: CLI flags needed. pnpm ≤10: empty (onlyBuiltDependencies in pnpm-workspace.yaml
+  // is sufficient; the CLI flags would conflict with it and cause
+  // ERR_PNPM_CONFIG_CONFLICT_BUILT_DEPENDENCIES).
   // Security overrides go into pnpm-workspace.yaml BEFORE the first install,
-  // so the very first lockfile records them. Never into package.json: Vercel's
-  // pnpm 10 would then stop on ERR_PNPM_LOCKFILE_CONFIG_MISMATCH (see
+  // so the very first lockfile records them. Never into package.json: the host's
+  // build image, still on pnpm 10, would then stop on ERR_PNPM_LOCKFILE_CONFIG_MISMATCH (see
   // PNPM_OVERRIDES in _pnpm-workspace.mjs).
   setWorkspaceBlock(join(PROJECT_DIR, "pnpm-workspace.yaml"), "overrides", PNPM_OVERRIDES);
+  // The install scripts allowed by name, before the first install (pnpm 11 reads allowBuilds;
+  // a pnpm older than 11 reads onlyBuiltDependencies in this file).
+  setWorkspaceBlock(join(PROJECT_DIR, "pnpm-workspace.yaml"), "allowBuilds", Object.fromEntries(PNPM_ALLOW_BUILDS.map((p) => [p, true])));
+  if (!PNPM_BUILD_FLAGS) setWorkspaceBlock(join(PROJECT_DIR, "pnpm-workspace.yaml"), "onlyBuiltDependencies", PNPM_ALLOW_BUILDS);
   // ESLint's plugins reachable from the project's root, or `pnpm lint` stops on "couldn't find
   // the plugin" (PNPM_PUBLIC_HOIST in _pnpm-workspace.mjs). Before the first install, which lays
   // out node_modules accordingly.
@@ -511,7 +633,7 @@ function scaffoldT3() {
   // is asked, in the project, and the same patterns go to .npmrc where it does not read the block.
   const npmrcHoist = pnpmReadsHoist(PROJECT_DIR) !== true;
   if (npmrcHoist) addLines(join(PROJECT_DIR, ".npmrc"), NPMRC_PUBLIC_HOIST);
-  const installLabel = PNPM_BUILD_FLAGS ? `with flags: ${PNPM_BUILD_FLAGS}` : "no extra flags (pnpm ≤10, onlyBuiltDependencies in package.json)";
+  const installLabel = PNPM_BUILD_FLAGS ? `with flags: ${PNPM_BUILD_FLAGS}` : "no extra flags (pnpm ≤10, onlyBuiltDependencies in pnpm-workspace.yaml)";
   log(`Installing with pnpm (${installLabel})`);
   run(`pnpm install${PNPM_BUILD_FLAGS ? ` ${PNPM_BUILD_FLAGS}` : ""}`, PROJECT_DIR);
 
@@ -568,11 +690,23 @@ function gitattributes() {
 }
 
 // ─── Step 3: bump drizzle ─────────────────────────────────────────────
+// The versions the scaffold is moved to, the same in every template that installs one of them
+// (_create-contact-page installs zod only when it is missing, with this range).
+const SCAFFOLD_PINS = ["zod@^4.6.7", "@t3-oss/env-nextjs@^0.13.11"];
+
 function bumpDrizzle() {
   log("Bumping drizzle-orm + drizzle-kit (SQL injection patch)");
   run(`pnpm add drizzle-orm@latest ${PNPM_BUILD_FLAGS}`, PROJECT_DIR);
   run(`pnpm add -D drizzle-kit@latest ${PNPM_BUILD_FLAGS}`, PROJECT_DIR);
   ok("drizzle upgraded");
+  // create-t3-app still scaffolds zod 3 with @t3-oss/env-nextjs 0.12, whose peer range stops at
+  // zod 3: `pnpm audit --prod` then reports a high advisory on every new project (zod < 4.6.6,
+  // memory exhaustion; 13/11/2026). env-nextjs 0.13 accepts zod 4, and
+  // the scaffold's own code (src/env.js, the tRPC error formatter) compiles unchanged. Every
+  // template of this harness is written for zod 4 (tests/test-pnpm-workspace.mjs).
+  log(`Pinning ${SCAFFOLD_PINS.join(" + ")} (security floor)`);
+  run(`pnpm add ${SCAFFOLD_PINS.map((p) => `"${p}"`).join(" ")} ${PNPM_BUILD_FLAGS}`, PROJECT_DIR);
+  ok("zod 4 + env-nextjs 0.13");
 }
 
 // ─── Step 4: cleanup demo ─────────────────────────────────────────────
@@ -628,7 +762,7 @@ function cleanupDemo() {
   if (existsSync(envExample)) rmSync(envExample);
 
   // Reset src/server/db/schema.ts to a bare-bones helper-only file. T3 scaffolds
-  // a demo `posts` table that setup-db.mjs would otherwise push to Neon. Later,
+  // a demo `posts` table that setup-db.mjs would otherwise push to the database. Later,
   // when Claude (or the user) replaces that table with the real app schema,
   // drizzle-kit detects "table dropped + table added" and triggers a TTY
   // interactive prompt ("is `contacts` a rename of `posts`?") - which crashes
@@ -644,7 +778,7 @@ function cleanupDemo() {
       'import { pgTableCreator } from "drizzle-orm/pg-core";\n\n' +
       "/**\n" +
       " * Multi-project schema prefix - every table name is automatically prefixed\n" +
-      " * with the project name to allow sharing a Neon DB across projects.\n" +
+      " * with the project name to allow sharing a database across projects.\n" +
       " * @see https://orm.drizzle.team/docs/goodies#multi-project-schema\n" +
       " */\n" +
       "export const createTable = pgTableCreator((name) => `" + name + "_${name}`);\n";
@@ -835,6 +969,20 @@ function runShadcn(cmd) {
   run(cmd, PROJECT_DIR);
 }
 
+/** Moves a package of the project from dependencies to devDependencies, its range kept, then one
+ *  install so that the lockfile says the same. Nothing when it is not in dependencies. */
+function moveToDevDependencies(dep) {
+  const pkgPath = join(PROJECT_DIR, "package.json");
+  const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+  const range = pkg.dependencies?.[dep];
+  if (!range) return;
+  delete pkg.dependencies[dep];
+  pkg.devDependencies = { ...(pkg.devDependencies ?? {}), [dep]: pkg.devDependencies?.[dep] ?? range };
+  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+  log(`Moving ${dep} to devDependencies`);
+  run(`pnpm install${PNPM_BUILD_FLAGS ? ` ${PNPM_BUILD_FLAGS}` : ""}`, PROJECT_DIR);
+}
+
 function shadcn() {
   log("Installing shadcn/ui");
 
@@ -850,7 +998,7 @@ function shadcn() {
   // eslint-plugin-import-x → @rspack/binding-resolver). It MUST be approved or
   // any future `pnpm install` (e.g. when the user adds a package) exits with
   // ERR_PNPM_IGNORED_BUILDS even when `strict-dep-builds=false` is in .npmrc.
-  const knownBuildPkgs = ["msw", "sharp", "esbuild", "@tailwindcss/oxide", "@swc/core", "@parcel/watcher", "unrs-resolver"];
+  const knownBuildPkgs = PNPM_ALLOW_BUILDS;
   // Only the allowBuilds block is rewritten. The overrides block written
   // before the first install must survive: dropping it here would make the
   // next `pnpm add` quietly write a lockfile without the security floors.
@@ -879,6 +1027,13 @@ function shadcn() {
   runShadcn(
     "npx shadcn@latest add button card input label dialog sheet dropdown-menu select separator badge sonner --yes",
   );
+
+  // shadcn init lists the shadcn package in dependencies (globals.css imports shadcn/tailwind.css).
+  // It is a development tool: in dependencies, `pnpm audit --prod` reports the advisories of its own
+  // dependencies (minimatch, deepmerge), which never reach production. The import is resolved at
+  // build, where devDependencies are installed (checked on 13/11/2026). Moved in
+  // package.json, then one install, so that the lockfile records it there too.
+  moveToDevDependencies("shadcn");
 
   log("Writing LinkButton (shadcn v4 has no asChild)");
   writeFileSync(
@@ -925,7 +1080,24 @@ export function LinkButton({ className, variant, size, ...props }: LinkButtonPro
     warn(`${globalsPath} not found - cannot patch Geist wiring.`);
   }
 
+  embedGeist();
+
   ok("shadcn + LinkButton + Geist fix ready");
+}
+
+// The font is embedded rather than fetched from Google at every build (bootstrap-font.mjs).
+function embedGeist() {
+  const layoutPath = join(PROJECT_DIR, "src/app/layout.tsx");
+  const before = existsSync(layoutPath) ? readFileSync(layoutPath, "utf8") : "";
+  const after = embedGeistInLayout(before);
+  if (!after) {
+    warn("src/app/layout.tsx does not load Geist from next/font/google as expected: the font was left as the scaffold wrote it (a build will fetch it from Google).");
+    return;
+  }
+  log("Embedding the Geist font (no call to Google at build)");
+  run(`pnpm add geist ${PNPM_BUILD_FLAGS}`, PROJECT_DIR);
+  writeFileSync(layoutPath, after);
+  ok("Geist embedded (package geist)");
 }
 
 // ─── Step 7 + 8: sibling scripts ──────────────────────────────────────
@@ -977,7 +1149,7 @@ function notFoundPage() {
 // JSX, responsive, slugs, database reads, pre-production audit).
 //
 // Those rules used to sit in the user's global ~/.claude/CLAUDE.md, which is
-// read at the start of EVERY session in EVERY folder: a rule about Neon egress
+// read at the start of EVERY session in EVERY folder: a rule about the database's outgoing traffic
 // was being loaded to write a slide deck. They belong here, next to the code
 // they govern, and they travel with the repository to whoever clones it. The
 // global block now holds only what is true everywhere.
@@ -985,46 +1157,65 @@ function notFoundPage() {
 // Addons (add-db, add-email, ...) keep extending this file through
 // _update-claude-md; their free-form lines live outside the managed block and
 // are never touched by it.
-function claudeMdCore() {
+async function claudeMdCore() {
   log("Writing CLAUDE.md (project-level core)");
   // Template: templates/bootstrap/claude-md-core.md
-  // Substitutes PROJECT_NAME and DESCRIPTION. Conventions are static.
+  // Substitutes PROJECT_NAME, DESCRIPTION and the name of the site's host, which the project's
+  // own documentation may name (its host module says it). Conventions are static.
+  const st = await host();
   writeFileSync(
     join(PROJECT_DIR, "CLAUDE.md"),
     render("bootstrap/claude-md-core.md", {
       PROJECT_NAME: name,
       DESCRIPTION: description,
+      HOST_NAME: st.displayName,
+      // How the project goes online: a push, or publish.mjs where the host builds from here.
+      DEPLOY: deploySection(st),
     }),
   );
-  // A T3 scaffold always ships Drizzle and is wired to Neon by /add-db, so the
+  // A T3 scaffold always ships Drizzle and gets its database from /add-db, so the
   // database rule applies from the start.
   const rapport = syncManagedBlock({
     file: join(PROJECT_DIR, "CLAUDE.md"),
     ...PROJECT_BLOCK,
-    ...buildRuleSets("project", new Set(["--with-neon"])),
+    ...buildRuleSets("project", new Set(["--with-db"]), await databaseRules(PROJECT_DIR)),
   });
   ok(`CLAUDE.md core written (+ ${rapport.added.length} project rules)`);
 }
 
-// ─── Step 10b: vercel.json (region pinning) ───────────────────────────
-// Pin serverless function execution to Frankfurt (fra1). Default Vercel region
-// is iad1 (US East Virginia), which adds ~80ms latency for EU visitors and
-// keeps data processing in the US. fra1 is the only Vercel region in the EU
-// proper (cdg1 doesn't exist on Vercel - it's a Cloudflare/CloudFront PoP).
-// Edge Functions, middleware and the static CDN are unaffected by this - they
-// still run on the global edge network closest to the visitor.
-function vercelConfig() {
-  log("Writing vercel.json (regions: fra1)");
-  writeFileSync(
-    join(PROJECT_DIR, "vercel.json"),
-    JSON.stringify({ regions: ["fra1"] }, null, 2) + "\n",
-  );
-  ok("vercel.json written");
-  // What Vercel itself loads on the site (its toolbar on previews), in the reported part of the
-  // site's Content-Security-Policy, which setup-security.mjs has written.
-  const csp = addCspHost(PROJECT_DIR);
-  if (csp.state === "written" || csp.state === "current") ok(`${csp.file}: the Content-Security-Policy lets Vercel's toolbar through`);
-  else warn(`CSP_REVIEW: ${csp.reason ?? csp.state}`);
+// ─── Step 10b: the files the host asks the project to carry ──────────
+// Written from the host module (runtime()), for the region decided at preflight: the
+// functions run there rather than in the host's own default region, which may sit outside
+// the EU. Edge functions, middleware and the static CDN are unaffected: they still run on
+// the edge network closest to the visitor.
+async function hostRuntime() {
+  const st = await host();
+  const rt = st.module.runtime({ region: hostRegion });
+  const files = rt.files ?? [];
+  log(`Writing the files ${st.displayName} reads (region ${hostRegion})`);
+  for (const f of files) {
+    mkdirSync(dirname(join(PROJECT_DIR, f.path)), { recursive: true });
+    writeFileSync(join(PROJECT_DIR, f.path), f.content);
+  }
+  ok(`${files.map((f) => f.path).join(", ") || "Nothing"} written (region ${hostRegion})`);
+  // What the host asks of the Next.js configuration (an image's standalone output), written
+  // inside the existing config object; what cannot be written is said, never a failure.
+  const nc = applyNextConfig(PROJECT_DIR, rt.nextConfig);
+  if (nc.state === "written" || nc.state === "current") ok(`${nc.file}: the build ${st.displayName} asks for is set`);
+  else if (nc.state === "review") warn(`HOST_NEXT_CONFIG_REVIEW: ${nc.reason}`);
+  // What the host itself loads on the site (the host's toolbar on previews), in the reported part of
+  // the site's Content-Security-Policy, which setup-security.mjs has just written.
+  if (st.module.meta?.csp) {
+    const csp = addCspSources(PROJECT_DIR, `host-${st.provider}`, st.module.meta.csp);
+    if (csp.state === "written" || csp.state === "current") ok(`${csp.file}: the Content-Security-Policy lets ${st.displayName}'s own scripts through`);
+    else warn(`CSP_REVIEW: ${csp.reason ?? csp.state}`);
+  }
+  // The pnpm the host's image installs the project with: this machine's, which made the lockfile.
+  if (rt.pinPackageManager) {
+    const pm = pinPackageManager(PROJECT_DIR);
+    if (pm.state === "written" || pm.state === "current") ok(`package.json: the image installs with ${pm.value}, the version that made the lockfile`);
+    else warn(`HOST_PACKAGE_MANAGER_REVIEW: ${pm.reason}`);
+  }
 }
 
 // ─── workspace-root/.claude/launch.json (Claude Preview MCP) ─────────
@@ -1139,15 +1330,15 @@ function launchJsonConfig() {
 
 // ─── Step 10c: privacy policy page + seed subprocessors registry ──────
 // Writes a data-driven privacy policy page that renders from
-// src/lib/subprocessors.ts. Then seeds that registry with Vercel - the
-// hosting provider, always present. As /add-* skills introduce new
+// src/lib/subprocessors.ts. Then seeds that registry with the site's host - always
+// present - its entry written by the host module for the region decided at preflight. As /add-* skills introduce new
 // third-party data processors, each one calls _update-privacy-policy to
 // add itself to the registry. The page picks up changes automatically,
 // no template re-rendering needed.
 //
 // If /add-i18n is invoked later, the page must be moved under [locale]/
 // alongside page/layout/not-found (add-i18n's SKILL.md handles this).
-function privacyPolicy() {
+async function privacyPolicy() {
   log("Writing privacy policy page + seeding subprocessors registry");
 
   const pageDir = join(PROJECT_DIR, "src/app/politique-de-confidentialite");
@@ -1158,14 +1349,20 @@ function privacyPolicy() {
     render("privacy-policy/plain.tsx", {
       PROJECT_NAME: name,
       LAST_UPDATED: today,
+      // Filled at /bootstrap's "Legal pages" step (7b.3) with the publisher and the contact address
+      // the person gives; until then, the project's name and the example address (/rgpd-audit flags it).
+      CONTROLLER: name,
+      CONTACT_EMAIL: "contact@example.com",
     }),
   );
 
-  // Seed the registry with Vercel. This sibling call also creates
-  // src/lib/subprocessors.json and the typed TS wrapper.
-  runSibling("update-privacy-policy.mjs", ["--add", "vercel"]);
+  // Seed the registry with the host, through its facade (the registry's own script writes it,
+  // and also creates src/lib/subprocessors.json and the typed TS wrapper).
+  const st = await host();
+  const r = await hostCli(["subprocessor", "--region", hostRegion, "--apply", "--project-dir", PROJECT_DIR]);
+  if (r.code !== 0) fail(`The privacy registry could not be seeded with ${st.displayName}: ${r.out.error}`);
 
-  ok("Privacy policy page + Vercel subprocessor written");
+  ok(`Privacy policy page + ${st.displayName} subprocessor written (region ${hostRegion})`);
 }
 
 // ─── Step 11: initial commit ──────────────────────────────────────────
@@ -1186,48 +1383,69 @@ function commit() {
   ok("Commit done");
 }
 
-// ─── Step 10: gh repo create + push ───────────────────────────────────
-function ghRepo() {
-  log(`Creating GitHub repo (${visibility})`);
-  run(
-    `gh repo create ${name} --${visibility} --source=. --remote=origin --push`,
-    PROJECT_DIR,
-  );
-  ok("GitHub repo created + initial push");
+// ─── Step 10: the repository, at the forge, and the first push ────────
+// Created EMPTY through the forge's facade, in the account signed in (a person's own), private
+// unless --public, to receive this folder's history; pushed to the address the forge gives
+// (never composed), then read back: the default branch must be at the commit just pushed.
+// Recorded in the project's manifest under the contract's neutral kind.
+async function createRepo() {
+  if (noForge) {
+    log(`No repository at a forge (${noForge}): the project lives in this machine's git`);
+    return;
+  }
+  const fg = await forge();
+  log(`Creating the repository at ${fg.displayName} (${visibility})`);
+  let made;
+  try {
+    made = await fg.module.createRepository({ owner: forgeAccount, name, private: visibility !== "public", description: "", empty: true });
+  } catch (e) {
+    fail(`The repository could not be created at ${fg.displayName}: ${said(e)}`);
+  }
+  if (!made.created) {
+    fail(`REPO_EXISTS: ${made.repo.repo} already exists at ${fg.displayName}; nothing was pushed to it. Pick another --name (the name guard of Step 1b lists the account's repositories), or remove that repository by hand first.`);
+  }
+  repository = made.repo;
+  if (!repository.remote) fail(`${fg.displayName} gave no push address for ${repository.repo}: nothing was pushed.`);
+  run(["git", "remote", "add", "origin", repository.remote].join(" "), PROJECT_DIR);
+  run("git push -u origin HEAD", PROJECT_DIR);
+  const pushed = capture("git rev-parse HEAD", PROJECT_DIR).stdout.trim();
+  const branchName = capture("git rev-parse --abbrev-ref HEAD", PROJECT_DIR).stdout.trim();
+  // A forge can show a push a moment after it accepted it (bench of 08/11/2026, a self-hosted forge: the
+  // branch read right after the push was not at the commit yet, and was a few seconds later). It is
+  // read again for about half a minute before the push is said not done.
+  let back = null;
+  let unread = null;
+  for (const wait of [0, 2, 4, 8, 15]) {
+    if (wait) await new Promise((done) => setTimeout(done, wait * 1000));
+    try {
+      back = await fg.module.branch(repository.repo, branchName);
+      unread = null;
+    } catch (e) {
+      unread = e;
+    }
+    if (back?.sha === pushed) break;
+  }
+  if (unread && back?.sha !== pushed) fail(`The push to ${repository.repo} could not be read back at ${fg.displayName}: ${said(unread)}`);
+  if (back?.sha !== pushed) fail(`${branchName} of ${repository.repo} was not read back at the commit just pushed (${pushed.slice(0, 8)}): the push is not said done.`);
+  const recorded = spawnSync(process.execPath, [join(__dirname, "manifest", "manifest.mjs"), "add", "--project-dir", PROJECT_DIR, "--kind", "repository", "--name", repository.repo, "--field", `provider=${fg.provider}`, "--field", `url=${repository.url}`, "--added-by", "bootstrap"], { encoding: "utf8", windowsHide: true });
+  if (recorded.status !== 0) warn(`The repository is not recorded in the project's manifest (${String(recorded.stdout || recorded.stderr).trim().slice(0, 200)}): /delete-project will find it from the folder.`);
+  ok(`Repository created, first push read back: ${repository.url}`);
 }
 
-// ─── Step 11: vercel link ─────────────────────────────────────────────
-// This is the ONLY scope-sensitive Vercel call in the script: every later one
-// (push-env-vars, check-deploy, pull-env-vars) reads the .vercel/project.json
-// written here, so they inherit the resolved scope for free.
+// ─── Step 11: the site, created at its host ──────────────────────────
+// Created through the host facade (host.mjs create), in the space settled here, with the
+// region decided at preflight, and recorded in the project's manifest (rule 10). Then the
+// folder is linked to THAT site, so that the host's own tool acts on it (and on no other).
 //
-// On a single-scope account the bare call works and none of the recovery below
-// runs. On a multi-scope account (personal + one or more Vercel teams) the CLI refuses
-// to pick one in non-interactive mode - a deliberate safety, not a bug - and
-// since v59 it then dies on a libuv assertion (exit 3221226505 on Windows)
-// right after printing a machine-readable diagnostic:
-//   { "status": "action_required", "reason": "missing_scope", "choices": [...] }
-// We parse that diagnostic and retry with an explicit --scope.
-//
-// The asymmetry that makes this solvable without asking: `vercel projects ls`
-// DOES resolve a scope on its own (the CLI's stored currentTeam); only the
-// write refuses to assume it. The answer is already on disk.
-//
-// Resolution order, most explicit first:
-//   1. --scope passed by the caller (the SKILL, after asking the user)
-//   2. the CLI's own currentTeam - what a read command would have used
-//   3. the orgId shared by the sibling projects sitting next to this one
-// If none of those matches a choice we do NOT guess: picking between a personal
-// account and a company Vercel team is the user's call, so we exit with a structured
-// VERCEL_SCOPE_AMBIGUOUS message the SKILL turns into a plain question.
+// The space, most explicit first: the --scope the caller passed (the SKILL, after asking the
+// user), then the one the facade settles on its own (the space the project's stack names, the
+// host tool's current one, or the only one there is), then the one shared by the neighbouring
+// projects' links. Picking between a personal space and a company's is the user's call: the
+// script does not guess, it stops with HOST_SPACE_AMBIGUOUS and the list.
 
-// The CLI's current Vercel team comes from readCliCurrentTeam (_vercel-auth.mjs),
-// which also knows the xdg.data folder of CLI v59 and keeps the freshest
-// config file: reading the pre-v59 file first returned a Vercel team the CLI had
-// since left (seen on 2026-09-17, a file untouched for a month).
-
-/** orgId shared by the already-linked projects sitting next to this one, if unanimous. */
-function siblingOrgId() {
+/** The space the already-linked projects next to this one share, if they agree (80%). */
+function siblingSpace(st) {
+  if (typeof st.module.localLink !== "function") return null;
   let entries;
   try {
     entries = readdirSync(CWD, { withFileTypes: true });
@@ -1237,251 +1455,375 @@ function siblingOrgId() {
   const counts = new Map();
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name === name) continue;
-    const linkFile = join(CWD, entry.name, ".vercel", "project.json");
-    if (!existsSync(linkFile)) continue;
-    try {
-      const orgId = JSON.parse(readFileSync(linkFile, "utf8")).orgId;
-      if (orgId) counts.set(orgId, (counts.get(orgId) ?? 0) + 1);
-    } catch {/* an unreadable sibling proves nothing */}
+    const link = st.module.localLink(join(CWD, entry.name));
+    if (link?.scope) counts.set(link.scope, (counts.get(link.scope) ?? 0) + 1);
   }
-  // A dominant majority is a real signal (a user who keeps one project in a
-  // side scope has not changed where the rest of their work lives), but a split
-  // neighbourhood is exactly the ambiguity to hand back rather than settle here.
+  // A dominant majority is a real signal (a user who keeps one project in a side space has not
+  // changed where the rest of their work lives), but a split neighbourhood is exactly the
+  // ambiguity to hand back rather than settle here.
   const total = [...counts.values()].reduce((a, b) => a + b, 0);
+  if (total === 0) return null;
   if (total < 3) return counts.size === 1 ? [...counts.keys()][0] : null;
   const [topId, topCount] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
   return topCount / total >= 0.8 ? topId : null;
 }
 
-/** Pull the first balanced JSON object out of mixed CLI output. */
-function extractJsonObject(text) {
-  const start = text.indexOf("{");
-  if (start === -1) return null;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (c === "\\") escaped = true;
-      else if (c === '"') inString = false;
-      continue;
-    }
-    if (c === '"') inString = true;
-    else if (c === "{") depth++;
-    else if (c === "}") {
-      depth--;
-      if (depth === 0) {
-        try {
-          return JSON.parse(text.slice(start, i + 1));
-        } catch {
-          return null;
-        }
-      }
-    }
+/** The project's stack names the space its site lives in: the facade then creates there. */
+function recordSpace(provider, space) {
+  const file = join(PROJECT_DIR, ".hypervibe", "stack.json");
+  let stack = {};
+  try {
+    if (existsSync(file)) stack = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    stack = {};
   }
-  return null;
+  const current = typeof stack.host === "object" && stack.host ? stack.host : {};
+  stack.host = { ...current, provider, scope: space };
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(stack, null, 2)}\n`);
 }
 
-function vercelLink() {
-  log("Linking Vercel project");
-  // --yes accepts the "link or create" prompt; --project pins the name.
-  const base = "vercel link --yes --project " + name;
-
-  // A caller-supplied scope is a decision already made: use it, no probing.
+async function createSite() {
+  let st = await host();
+  log(`Creating the site at ${st.displayName}`);
+  let s;
+  try {
+    s = await st.module.scope();
+  } catch (e) {
+    fail(`The spaces of the ${st.displayName} account could not be read: ${said(e)}`);
+  }
+  const label = (c) => c.name ?? c.slug ?? c.id ?? "personal space";
+  const available = s.candidates.map((c) => `${label(c)} (${c.id ?? "personal"})`).join(", ");
+  let picked = null;
+  let source = null;
   if (scopeArg) {
-    log("  using the scope passed by the caller: " + scopeArg);
-    run(base + " --scope " + scopeArg, PROJECT_DIR);
-    ok("Vercel linked (scope " + scopeArg + ")");
-    return;
+    picked = s.candidates.find((c) => [c.id, c.name, c.slug].includes(scopeArg)) ?? null;
+    if (!picked) fail(`HOST_SPACE_UNKNOWN: "${scopeArg}" is not a space of this ${st.displayName} account. Available: ${available}`);
+    source = "the caller";
+  } else if (s.chosen) {
+    picked = s;
+    source = s.source;
+  } else {
+    const shared = siblingSpace(st);
+    picked = shared ? s.candidates.find((c) => c.id === shared) ?? null : null;
+    source = "the neighbouring projects";
   }
-
-  const first = capture(base, PROJECT_DIR);
-  if (first.status === 0) {
-    ok("Vercel linked");
-    return;
-  }
-
-  const output = (first.stdout || "") + "\n" + (first.stderr || "");
-  const diagnostic = extractJsonObject(output);
-  const choices = Array.isArray(diagnostic?.choices) ? diagnostic.choices : [];
-
-  if (diagnostic?.reason !== "missing_scope" || choices.length === 0) {
-    // Not the ambiguity we know how to repair: surface the real error as before.
-    process.stderr.write(output);
-    fail("Command failed (exit " + first.status + "): " + base);
-  }
-
-  const labels = choices.map((c) => c.name).join(", ");
-  log("  several Vercel scopes available (" + labels + "), resolving");
-
-  const currentTeam = readCliCurrentTeam();
-  const wanted = currentTeam ?? siblingOrgId();
-  const picked = wanted ? choices.find((c) => c.id === wanted) : null;
-
   if (!picked) {
     fail(
-      "VERCEL_SCOPE_AMBIGUOUS: this Vercel account has several scopes (" +
-        labels +
-        ") and none of them could be resolved automatically. Re-run this script " +
-        "with --scope <name> once the user has picked one. Available: " +
-        choices.map((c) => c.name + " (" + c.id + ")").join(", "),
+      `HOST_SPACE_AMBIGUOUS: this ${st.displayName} account has several spaces and none of them could be ` +
+        `settled automatically. Re-run this script from a fresh folder with --scope <name> once the user ` +
+        `has picked one. Available: ${available}`,
     );
   }
+  if (picked.id === null && !(s.chosen && s.id === null)) {
+    fail(`HOST_SPACE_PERSONAL: the personal space can only be picked when it is the host tool's current one. Available: ${available}`);
+  }
+  if (picked.id) {
+    recordSpace(st.provider, picked.id);
+    hostSt = null;
+    st = await host();
+  }
+  log(`  space: ${label(picked)} (from ${source}), region ${hostRegion}`);
 
-  const source = currentTeam === picked.id ? "the Vercel CLI default" : "the neighbouring projects";
-  log("  scope resolved from " + source + ": " + picked.name);
-  run(base + " --scope " + picked.name, PROJECT_DIR);
-  ok("Vercel linked (scope " + picked.name + ")");
+  const created = await hostCli(["create", "--name", name, "--region", hostRegion, "--project-dir", PROJECT_DIR]);
+  if (created.code !== 0) fail(`The site could not be created at ${st.displayName}: ${created.out.error}${created.out.procedure ? ` (procedure: ${created.out.procedure})` : ""}`);
+  if (!created.out.created) {
+    fail(
+      `HOST_SITE_EXISTS: a site named "${name}" already exists in the space ${label(picked)} at ${st.displayName}: ` +
+        "nothing was linked to it. Pick another name, or delete that site first.",
+    );
+  }
+  hostApp = created.out.app;
+  // The link the host's own tool reads in the folder, for a host that has one: the manifest is
+  // enough for the others (their tool never acts on a folder).
+  const linkable = typeof st.module.linkFolder === "function";
+  if (linkable) {
+    try {
+      await st.module.linkFolder(hostApp, PROJECT_DIR);
+    } catch (e) {
+      fail(`The site was created, but the folder could not be linked to it: ${said(e)}`);
+    }
+  }
+  ok(`Site created at ${st.displayName} (space ${label(picked)}, region ${created.out.region ?? hostRegion}), recorded in the manifest (${created.out.manifest})${linkable ? ", folder linked" : ""}`);
+  await settleClock();
 }
 
+// The clock the project's scheduled tasks and backups run on. When nobody chose one, the clock
+// that works with the same account as the site just created is written in the project's manifest
+// (clock.mjs settle): it is the project's own choice from then on, whatever is chosen elsewhere
+// later. Nothing is asked of a provider. Never fatal: without it the project runs on the clock
+// chosen elsewhere, or on the stack's fallback.
+let clockTaken = null;
 
-// ─── Step 11b: vercel git connect (auto-deploy wiring) ────────────────
-// `vercel link` only binds the LOCAL FOLDER to the Vercel project - it does NOT
-// connect the GitHub repository. Without an explicit connection, auto-deploy
-// relies on Vercel's implicit auto-link at deploy time, which only works when
-// the user's Vercel GitHub App is installed AND covers this brand-new repo.
-// Most first-time users either have no app at all (email signup, or "logged in
-// with GitHub" which is OAuth, not the integration app) or installed it with
-// "Only select repositories" - both break the implicit link. Connecting
-// explicitly here surfaces the problem in seconds instead of after a 90s poll
-// at the very end, and verifyAutoDeploy() then merely confirms the webhook.
-let gitConnectOk = false;
-
-function gitConnect() {
-  log("Connecting GitHub repo to Vercel project (auto-deploy)");
-  const res = capture("vercel git connect --yes", PROJECT_DIR);
-  const out = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
-  if (out) console.log(out.split("\n").map((l) => `  ${l}`).join("\n"));
-  if (res.status === 0) {
-    gitConnectOk = true;
-    ok("Git repository connected - pushes will auto-deploy");
+async function settleClock() {
+  const r = await clockCli(["settle", "--project-dir", PROJECT_DIR]);
+  if (r.code !== 0) {
+    warn(
+      `CLOCK_NOT_SETTLED: the clock this project's scheduled tasks and backups run on could not be settled (${r.out.error}). ` +
+        "Nothing was written. Claude: follow the CLOCK_NOT_SETTLED procedure in the bootstrap SKILL (Step 3) before any skill registers a task or a backup.",
+    );
     return;
   }
-  // Non-fatal: the first deploy goes through `vercel --prod` anyway. Claude
-  // handles the GitHub-App installation with the user at SKILL Étape 3, then
-  // re-runs `vercel git connect --yes`.
-  warn(
-    "GH_VERCEL_CONNECT_FAILED: `vercel git connect` could not attach the GitHub repo " +
-      "to the Vercel project. Typical causes: Vercel's GitHub App is not installed on the " +
-      "user's GitHub account, or it is restricted to selected repositories that do not " +
-      "include this brand-new repo. The bootstrap continues (first deploy is CLI-direct), " +
-      "but future `git push` will NOT auto-deploy until this is fixed. Claude: follow the " +
-      "GH_VERCEL_INTEGRATION_MISSING procedure in the bootstrap SKILL (Étape 3), then " +
-      "re-run `vercel git connect --yes` in the project directory.",
-  );
+  if (!r.out.recorded) return;
+  clockTaken = r.out;
+  ok(`Scheduled tasks and backups: at ${r.out.displayName}, the same account as the site (recorded in the project's stack)`);
+}
+
+// ─── Step 11b: the repository, linked to the site (auto-deploy wiring) ──
+// Creating the site does not link the forge's repository: without it, pushes do not deploy.
+// Linking explicitly here surfaces a missing integration (the host's application absent from
+// the user's forge account, or given selected repositories only) in seconds instead of after a
+// long poll at the very end, and verifyAutoDeploy() then merely confirms it. The link is read
+// back at the host: one the host does not show is not made.
+let gitConnectOk = false;
+
+async function connectRepo() {
+  const st = await host();
+  if (await throughChain()) {
+    // Nothing to link: the repository's automation is this host's only way to deploy, and it is
+    // put in place with the first deployment (deploySite), once the values are there.
+    log(`${st.displayName} deploys only through the repository's automation: it is put in place with the first deployment`);
+    return;
+  }
+  if (st.selfBuilds) {
+    // Nothing to link either: a deployment is a command of the harness, never a push.
+    log(`${st.displayName} builds the site itself, started from this machine: nothing to link, a push does not deploy`);
+    return;
+  }
+  log(`Linking the repository to the site at ${st.displayName} (auto-deploy)`);
+  if (typeof st.module.connectRepository !== "function") {
+    warn(`HOST_REPO_CONNECT_UNSUPPORTED: ${st.displayName} deploys from the forge's CI, not from its own integration: nothing to link here.`);
+    return;
+  }
+  // The forge contract's ONE analysis of the address (a dot kept in a name: a project named after
+  // its domain was linked to nothing).
+  const m = parseRemote(capture("git remote get-url origin", PROJECT_DIR).stdout?.trim() || "");
+  try {
+    const r = await st.module.connectRepository(hostApp, m ? { owner: m.owner, name: m.name } : {});
+    gitConnectOk = r.connected === true;
+    ok(`Repository linked${r.repo ? ` (${r.repo})` : ""} - pushes will deploy`);
+  } catch (e) {
+    // Non-fatal: the first deploy goes from the folder. Claude handles the integration with the
+    // user at SKILL Step 3, then links again.
+    warn(
+      `HOST_REPO_CONNECT_FAILED: the repository could not be linked to the site at ${st.displayName} (${said(e)}). ` +
+        "Typical causes: the host's application is not installed on the user's forge account, or it is " +
+        "restricted to selected repositories that do not include this brand-new repo. The bootstrap continues " +
+        "(the first deploy goes from the folder), but future `git push` will NOT deploy until this is fixed. " +
+        "Claude: follow the HOST_AUTODEPLOY_MISSING procedure in the bootstrap SKILL (Step 3).",
+    );
+  }
 }
 
 // ─── Step 14: push placeholder env vars ───────────────────────────────
 function pushEnvVars() {
-  log("Generating env vars + pushing to .env and Vercel");
+  log("Generating env vars + pushing to .env and the site's host");
   // T3 with `--trpc --drizzle --appRouter --dbProvider postgres` (no --nextAuth)
   // only requires DATABASE_URL in src/env.js. NextAuth-related vars (AUTH_SECRET,
   // AUTH_DISCORD_*) are not scaffolded - /add-auth pushes real ones later when the
   // user opts into auth. Keeping the placeholder set minimal:
   //   - DATABASE_URL: syntactically-valid postgres URL so Drizzle's z.string().url()
   //     validation passes at build time without ever opening a connection.
-  //   - NEXT_PUBLIC_APP_URL: the real Vercel URL for prod+preview (so SEO metadata,
-  //     sitemap, JSON-LD all resolve to the live domain on first deploy), and
-  //     localhost:3000 for dev. The default Vercel project URL is deterministic
-  //     (https://<name>.vercel.app) right after `vercel link`, so we can push it
-  //     here BEFORE the first deploy.
+  //   - NEXT_PUBLIC_APP_URL: localhost for development. Production and preview get the
+  //     site's address once the host has given it (fixAppUrl, after the first deployment):
+  //     an address composed from the project's name may be another site's. Until then the
+  //     app's own fallback (localhost) is used, and nothing fails without the variable.
   const dbPlaceholder = "postgresql://placeholder:placeholder@localhost:5432/placeholder";
-  const vercelUrl = `https://${name}.vercel.app`;
   const localUrl = "http://localhost:3000";
 
   // DATABASE_URL: no NEXT_PUBLIC_ prefix → push-env-vars defaults to production+preview
-  // (dev untouched, replaced later by /add-db with the real Neon connection).
+  // (dev untouched, replaced later by /add-db with the real connection).
   runSibling("push-env-vars.mjs", [`"DATABASE_URL=${dbPlaceholder}"`]);
-
-  // NEXT_PUBLIC_APP_URL: different value per environment. Two calls - one for
-  // production+preview (real Vercel URL), one for development (localhost).
-  // push-env-vars uses --target=<env>[,<env>...] for explicit targeting, and is
-  // idempotent across re-runs.
-  runSibling("push-env-vars.mjs", [
-    "--target=production,preview",
-    `"NEXT_PUBLIC_APP_URL=${vercelUrl}"`,
-  ]);
   runSibling("push-env-vars.mjs", [
     "--target=development",
     `"NEXT_PUBLIC_APP_URL=${localUrl}"`,
   ]);
 
-  ok("Env vars written locally + pushed to Vercel (DATABASE_URL + NEXT_PUBLIC_APP_URL)");
+  ok("Env vars written locally + pushed to the site's host (DATABASE_URL, NEXT_PUBLIC_APP_URL for development)");
 }
 
 // ─── Step 13: local build (gate) ──────────────────────────────────────
 function localBuild() {
   if (skipLocalBuild) {
-    log("Local build skipped (--skip-local-build): Vercel builds the first deploy remotely");
+    log("Local build skipped (--skip-local-build): the host builds the first deploy remotely");
     return;
   }
   log("Local build (pnpm build) - gate before deploy");
   const res = run("pnpm build", PROJECT_DIR, { allowFail: true });
   if (res.status !== 0) {
-    console.error(
-      "\n❌ Local build failed. Read the error above.\n" +
-        "   The partial state is on disk at:\n" +
-        `     ${PROJECT_DIR}\n` +
-        "   Vercel deploy NOT attempted. Fix the issue, then either re-run this script\n" +
-        "   in a fresh directory, or let Claude take over from here manually.\n",
+    // Through fail(), like every other step: the handoff banner says "Failed at: localBuild", which
+    // the skill's watcher waits for (final review, 3.16: it ran until its own timeout).
+    fail(
+      `Local build failed: read the error above. The partial state is on disk at ${PROJECT_DIR}. ` +
+        "Deployment NOT attempted. Fix the issue, then either re-run this script in a fresh directory, or let Claude take over from here manually.",
     );
-    process.exit(1);
   }
   ok("Local build passed");
 }
 
-// ─── Step 16: vercel --prod ───────────────────────────────────────────
-// Capture stdout so we can extract the actual alias URL - Vercel often
-// suffixes the alias (crm-perso-henna.vercel.app, crm-perso-nine.vercel.app)
-// when the bare ${name}.vercel.app subdomain is already taken by another user.
-// Constructing `https://${name}.vercel.app` would hit someone else's project.
+// ─── Step 16: the first production deployment ────────────────────────
+// From the repository when it is linked (the pushed commit), else from the folder, through
+// the host facade; then THAT deployment is followed by its identifier until it is ready (rule 7),
+// and the site's address is read at the host (rule 5): never composed from the project's name,
+// which may be another site's when the host suffixes a name already taken.
 let deployedUrl = null;
 
-function deploy() {
+async function deploySite() {
   if (skipDeploy) {
-    log("--skip-deploy was passed; stopping before vercel --prod.");
+    log("--skip-deploy was passed; stopping before the first deployment.");
     return;
   }
-  log("Deploying to Vercel production");
-  const res = capture("vercel --prod --yes", PROJECT_DIR);
-  // Tee output to our log for debugging (we lose live streaming during the
-  // deploy itself - ~45-90s - but the Monitor doesn't watch Vercel CLI lines
-  // anyway, only our own ▸ step markers).
-  if (res.stdout) process.stdout.write(res.stdout);
-  if (res.stderr) process.stderr.write(res.stderr);
-  if (res.status !== 0) {
-    fail(`vercel --prod failed (exit ${res.status})`);
+  const st = await host();
+  if (await throughChain()) return deployThroughChain(st);
+  if (st.selfBuilds) {
+    deployedUrl = await deployFromHere(st, "the first deployment");
+    ok(`Deployed to production, built at ${st.displayName}: ${deployedUrl ?? "(address unknown)"}`);
+    return;
   }
+  log(`Deploying to ${st.displayName} production`);
+  const branch = capture("git rev-parse --abbrev-ref HEAD", PROJECT_DIR).stdout?.trim() || "main";
+  let d;
+  try {
+    d = await st.module.deploy(hostApp, { environment: "production", ref: gitConnectOk ? branch : undefined, folder: PROJECT_DIR });
+  } catch (e) {
+    fail(`The first deployment could not start: ${said(e)}`);
+  }
+  let w;
+  try {
+    w = await st.module.waitFor(hostApp, { id: d.id, environment: "production", timeoutSeconds: 900 });
+  } catch (e) {
+    fail(`The first deployment could not be followed: ${said(e)}`);
+  }
+  if (w.state !== "ready") {
+    fail(`The first deployment ended ${w.state}${w.reason ? ` (${w.reason})` : ""}${w.logUrl ? `: ${w.logUrl}` : ""}`);
+  }
+  try {
+    deployedUrl = (await st.module.address(hostApp, { environment: "production" })).url;
+  } catch (e) {
+    deployedUrl = w.url ?? d.url ?? null;
+    warn(`The site's production address could not be read at the host (${said(e)}): the deployment's own address is used for the smoke test.`);
+  }
+  ok(`Deployed to production: ${deployedUrl ?? "(address unknown)"}`);
+}
 
-  // Alias first: it is the stable production URL, while the unique deployment
-  // URL may sit behind Vercel's deployment protection. CLI 59 prints both
-  // without a colon and after ANSI codes; parseDeployOutput reads every form.
-  const { aliasUrl, productionUrl } = parseDeployOutput((res.stdout || "") + (res.stderr || ""));
-  deployedUrl = aliasUrl ?? productionUrl ?? null;
+// The first deployment of a host that deploys only through the repository's automation (an image
+// the forge's CI builds): the chain put in place by setup-ci.mjs (a key limited to the site in the
+// repository's secrets, the workflows and the host's script in the folder, the Next.js
+// configuration the image needs), committed and pushed, then THIS commit followed through the
+// forge (rule 7: wait-deploy.mjs, which says at once a run that failed), and the address read at
+// the host (rule 5). The values are already at the host (pushEnvVars): the CI reads them there.
+// Two builds follow each other (this one, then verifyAutoDeploy's): each takes a few minutes.
+const CHAIN_DEPLOY_SECONDS = 1500;
 
-  if (deployedUrl) {
-    ok(`Deployed to production: ${deployedUrl}`);
-  } else {
-    warn(
-      `Could not parse deploy URL from vercel output. Smoke test will fall back to https://${name}.vercel.app (likely wrong).`,
+// A deployment built at the host by a task started from this machine (meta.selfBuild): the commit
+// at HEAD is sent as its archive (never the working tree), the task installs, builds and pushes
+// the image, the site receives it. What it costs and how long it takes are said BEFORE it starts
+// (the module's own words, dated), each step is said as it ends, and a failure comes with the end
+// of what the failing command printed and the gesture that follows.
+async function deployFromHere(st, what) {
+  const facts = st.module.meta.selfBuild ?? {};
+  log(`Building the site at ${st.displayName}, from this machine (${what})`);
+  if (facts.estimate?.minutes) console.log(`  ⏱  expect ${facts.estimate.minutes[0]} to ${facts.estimate.minutes[1]} minutes (${facts.estimate.measured})`);
+  if (facts.cost?.perBuild) console.log(`  💶 ${facts.cost.perBuild}`);
+  let d;
+  try {
+    d = await st.module.deploy(hostApp, { environment: "production", folder: PROJECT_DIR });
+  } catch (e) {
+    fail(`${what} could not start: ${said(e)}`);
+  }
+  let w;
+  try {
+    w = await st.module.waitFor(hostApp, { id: d.id, environment: "production", timeoutSeconds: CHAIN_DEPLOY_SECONDS, onProgress: (line) => console.log(`  · ${line}`) });
+  } catch (e) {
+    fail(`${what} could not be followed: ${said(e)}`);
+  }
+  if (w.state !== "ready") {
+    fail(
+      `HOST_BUILD_FAILED: ${what} ended ${w.state}${w.step ? ` at the step "${w.step}"` : ""}${w.reason ? `: ${w.reason}` : ""}.` +
+        `${w.output ? `\nThe end of what it printed:\n${w.output}\n` : " "}` +
+        `${w.next ? `What to do: ${w.next}.` : ""} To deploy again: host.mjs deploy, then host.mjs wait --id <the id it gives> (the site, its values and its repository are in place).`,
     );
-    ok("Deployed to production");
+  }
+  if (w.resized) warn(`HOST_BUILD_RESIZED: the build lacked memory at ${w.resized.from} MB and was started again with ${w.resized.to} MB: this site's later deployments start at that size (they cost about twice as much per minute).`);
+  try {
+    return (await st.module.address(hostApp, { environment: "production" })).url;
+  } catch (e) {
+    warn(`The site's production address could not be read at the host (${said(e)}): the deployment's own address is used for the smoke test.`);
+    return w.url ?? null;
   }
 }
 
+async function deployThroughChain(st) {
+  log(`Putting in place the repository's automation, the only way ${st.displayName} deploys`);
+  const res = capture(`node "${join(__dirname, "setup-ci.mjs")}" apply --project-dir "${PROJECT_DIR}"`, PROJECT_DIR);
+  let out = null;
+  try {
+    out = JSON.parse(res.stdout || "null");
+  } catch {
+    out = null;
+  }
+  if (res.status === EXIT.NOT_CONFIGURED && out?.key === "needed") {
+    const file = out.window?.file ?? ".env.ci-key";
+    fail(
+      `HOST_CI_KEY_NEEDED: the key of ${st.displayName} on this machine cannot make the site's own key (${out.why}). Nothing was changed. ` +
+        (out.rightsProcedure ? `Either give that key the rights it lacks (${out.rightsProcedure}) and run setup-ci.mjs apply again, or make` : "The person makes") +
+        ` the site's key by hand (${out.procedure ?? "the host's setup sheet"}${out.keyName ? `, named ${out.keyName}` : ""}${out.keysPage ? `, at ${out.keysPage}` : ""}) ` +
+        `and types it in the masked window (collect-env --keys "${out.window?.keys ?? "HOST_TOKEN:secret"}" --file ${file}), then ` +
+        `setup-ci.mjs apply --key-file ${file}. Then a commit and a push of what it wrote, and the deployment followed (wait-deploy.mjs). ` +
+        "Claude: follow the HOST_CI_KEY_NEEDED procedure of the bootstrap SKILL.",
+    );
+  }
+  if (res.status !== 0 || !out?.ok) {
+    fail(`The repository's automation could not be put in place: ${out?.error ?? String(res.stderr || "no answer").trim()}${out?.procedure ? ` (procedure: ${out.procedure})` : ""}`);
+  }
+  if (out.review?.length) {
+    warn(`HOST_CHAIN_REVIEW: ${out.review.join(", ")} not written by the harness (see \`setup-ci.mjs status\` in the project): the image may not build until it is.`);
+  }
+  const files = out.commit ?? [];
+  ok(`Automation in place (the site's own key: ${out.key}${files.length ? `; ${files.join(", ")}` : ""})`);
+  // A host that caps the life of its keys: the day the site's key expires goes on the clock, as
+  // _setup-ci-deploy does it (its Step 3b). Without it, every deployment through the repository
+  // stops that day without a word (final review, 3.3). Said for the skill, which registers it.
+  if (out.keyExpiresAt) {
+    warn(`HOST_CI_KEY_EXPIRES: ${out.keyExpiresAt}: the site's key the repository deploys with expires that day (${st.displayName} caps the life of its keys). Claude: put the reminder on the clock (bootstrap SKILL, HOST_CI_KEY_EXPIRES).`);
+  }
+  if (files.length) {
+    run(["git", "add", "--", ...files.map((f) => `"${f}"`)].join(" "), PROJECT_DIR);
+    run(["git", "commit", "-m", '"chore: deploy through the repository automation"'].join(" "), PROJECT_DIR);
+  } else {
+    run(["git", "commit", "--allow-empty", "-m", '"chore: first deployment"'].join(" "), PROJECT_DIR);
+  }
+  run("git push", PROJECT_DIR);
+  const sha = capture("git rev-parse HEAD", PROJECT_DIR).stdout?.trim() || "";
+  log(`Following the first deployment (commit ${sha.slice(0, 8)}): the repository's automation builds the image, then ${st.displayName} runs it`);
+  const w = await waitDeploy({ projectDir: PROJECT_DIR, target: "production", sha, timeoutSeconds: CHAIN_DEPLOY_SECONDS });
+  if (w.out.status !== "ready") {
+    fail(`The first deployment ended ${w.out.status}${w.out.reason ? ` (${w.out.reason})` : ""}${w.out.deployment?.inspectorUrl ? `: ${w.out.deployment.inspectorUrl}` : ""}`);
+  }
+  try {
+    deployedUrl = (await st.module.address(hostApp, { environment: "production" })).url;
+  } catch (e) {
+    deployedUrl = w.out.deployment?.url ?? null;
+    warn(`The site's production address could not be read at the host (${said(e)}): the run's own address is used for the smoke test.`);
+  }
+  ok(`Deployed to production through the repository's automation: ${deployedUrl ?? "(address unknown)"}`);
+}
+
 // ─── Step 17: smoke test the live deployment ──────────────────────────
-// Curl the deployed URL with retry (Vercel can take 30-90s to serve the first
-// deploy from a fresh project), check HTTP 200 and that the project name
-// appears in the rendered HTML - proves the page rendered our code, not a
-// Vercel default landing.
+// Curl the site's address with retry (a host can take 30-90s to serve the first
+// deploy of a fresh site), check HTTP 200 and that the project name appears in
+// the rendered HTML - proves the page rendered our code, not the host's default
+// landing page.
 async function smokeTest() {
   if (skipDeploy) {
     log("--skip-deploy was passed; skipping smoke test too.");
     return;
   }
-  const url = deployedUrl ?? `https://${name}.vercel.app`;
+  if (!deployedUrl) {
+    warn("Smoke test skipped: the site's address is unknown (see the deployment step).");
+    return;
+  }
+  const url = deployedUrl;
   log(`Smoke-testing ${url}`);
 
   const MAX_ATTEMPTS = 8;
@@ -1499,7 +1841,7 @@ async function smokeTest() {
           ok(`HTTP 200 + project name "${name}" present in HTML (attempt ${attempt}/${MAX_ATTEMPTS})`);
           return;
         }
-        lastStatus = `200 but body missing "${name}" (likely Vercel propagation page)`;
+        lastStatus = `200 but body missing "${name}" (likely the host's propagation page)`;
       }
     } catch (e) {
       lastStatus = `network error: ${e.message}`;
@@ -1519,147 +1861,119 @@ async function smokeTest() {
   );
 }
 
-// ─── Step 18: fix NEXT_PUBLIC_APP_URL if Vercel suffixed the alias ────
-// pushEnvVars (step 12) pushed `https://${name}.vercel.app` as best-guess,
-// but Vercel often suffixes when the bare subdomain is taken (henna, nine, …).
-// If so, re-push the corrected URL - verifyAutoDeploy's empty commit + push
-// will then trigger a 2nd auto-deploy that bakes the right value into the
-// client bundle (NEXT_PUBLIC_* is bundled at build time, so the 1st deploy
-// has the wrong value briefly, but the 2nd build picks up the correction).
+// ─── Step 18: NEXT_PUBLIC_APP_URL, the address the host gave ─────────
+// Pushed for production + preview now that the host has given the site's address:
+// verifyAutoDeploy's empty commit + push then triggers the NEXT deployment, which bakes it
+// into the client bundle (NEXT_PUBLIC_* is bundled at build time). The first deployment used
+// the app's own fallback in the meantime. The local .env is left as it is (--no-local): it keeps
+// the development address (step 14), so that a test run on this machine (a test payment, a reset
+// link) comes back to this machine, never to the site online (decision 3 of the pass before lot 9).
 function fixAppUrl() {
   if (skipDeploy) {
-    log("--skip-deploy was passed; skipping NEXT_PUBLIC_APP_URL fixup.");
+    log("--skip-deploy was passed; skipping NEXT_PUBLIC_APP_URL.");
     return;
   }
-  const bestGuess = `https://${name}.vercel.app`;
-  if (!deployedUrl || deployedUrl === bestGuess) {
-    log(`NEXT_PUBLIC_APP_URL already matches deployed URL (${bestGuess}) - no fix needed`);
+  if (!deployedUrl) {
+    warn("NEXT_PUBLIC_APP_URL not set for production: the site's address is unknown. Set it once the address is known (_push-env-vars).");
     return;
   }
-  log(`Correcting NEXT_PUBLIC_APP_URL: ${bestGuess} → ${deployedUrl}`);
+  log(`Setting NEXT_PUBLIC_APP_URL to the site's address: ${deployedUrl}`);
   runSibling("push-env-vars.mjs", [
     "--target=production,preview",
+    "--no-local",
     `"NEXT_PUBLIC_APP_URL=${deployedUrl}"`,
   ]);
-  ok(`NEXT_PUBLIC_APP_URL corrected to ${deployedUrl} (will be baked into next build)`);
+  ok(`NEXT_PUBLIC_APP_URL set to ${deployedUrl} (baked into the next build)`);
 }
 
-// ─── Step 19: verify GitHub↔Vercel auto-deploy integration ────────────
-// Push an empty commit and check whether vercel[bot] picks it up via the
-// GitHub deployments API. If not, the GitHub↔Vercel integration is missing
-// and the user will need to authorize it in their Vercel account. Non-blocking
-// - adds a structured warning to the handoff banner so Claude can guide the
-// user through the manual fix.
+// ─── Step 19: does a push deploy? ────────────────────────────────────
+// Push an empty commit and ask the host for a deployment of THAT commit (rule 7). If none comes,
+// the integration between the forge and the host is missing and the user will need to authorize
+// it. Non-blocking: adds a structured warning to the handoff banner so Claude can guide the user.
 async function verifyAutoDeploy() {
   if (skipDeploy) {
     log("--skip-deploy was passed; skipping auto-deploy verification.");
     return;
   }
-  log("Verifying GitHub↔Vercel auto-deploy integration");
+  const st = await host();
+  if (await throughChain()) {
+    // The first deployment was already a push through the repository's automation: this second
+    // one builds the site's address (NEXT_PUBLIC_APP_URL, fixAppUrl) into the pages it serves.
+    log(`Redeploying through the repository's automation, so that the site's address is built into its pages`);
+    run(["git", "commit", "--allow-empty", "-m", '"chore: build the site address into its pages"'].join(" "), PROJECT_DIR);
+    run("git push", PROJECT_DIR);
+    const sha = capture("git rev-parse HEAD", PROJECT_DIR).stdout?.trim() || "";
+    const w = await waitDeploy({ projectDir: PROJECT_DIR, target: "production", sha, timeoutSeconds: CHAIN_DEPLOY_SECONDS });
+    if (w.out.status === "ready") {
+      ok(`Redeployed (commit ${sha.slice(0, 8)}): every push to main deploys through the repository's automation`);
+    } else {
+      warn(
+        `HOST_REDEPLOY_FAILED: the redeployment of commit ${sha.slice(0, 8)} ended ${w.out.status}${w.out.reason ? ` (${w.out.reason})` : ""}` +
+          `${w.out.deployment?.inspectorUrl ? `: ${w.out.deployment.inspectorUrl}` : ""}. The first deployment keeps serving; Claude should read the run.`,
+      );
+    }
+    return;
+  }
+  if (st.selfBuilds) {
+    // No push deploys here: the second deployment is the harness's own command again, so that the
+    // site's address (NEXT_PUBLIC_APP_URL, fixAppUrl) is built into the pages it serves. With a
+    // forge, the commit goes there too: a plain copy of the code.
+    run(["git", "commit", "--allow-empty", "-m", '"chore: build the site address into its pages"'].join(" "), PROJECT_DIR);
+    if (!noForge) run("git push", PROJECT_DIR);
+    await deployFromHere(st, "the redeployment that builds the site's address into its pages");
+    ok(`Redeployed: a deployment is a command of the harness (host.mjs deploy), never a push`);
+    return;
+  }
+  log(`Verifying that a push deploys at ${st.displayName}`);
 
-  // Empty commit + push to trigger the integration (if connected).
+  // Empty commit + push to trigger the integration (if linked).
   run(
     ["git", "commit", "--allow-empty", "-m", '"chore: verify auto-deploy"'].join(" "),
     PROJECT_DIR,
   );
   run("git push", PROJECT_DIR);
+  const sha = capture("git rev-parse HEAD", PROJECT_DIR).stdout?.trim() || "";
 
-  // Resolve owner/repo from origin URL.
-  const remote = capture("git remote get-url origin", PROJECT_DIR).stdout?.trim() || "";
-  const m = remote.match(/github\.com[:/]([^/]+)\/([^/.]+)(?:\.git)?$/);
-  if (!m) {
-    warn(
-      "Could not parse GitHub owner/repo from origin remote. Skipping vercel[bot] check; " +
-        "Claude should verify auto-deploy is wired in the final summary.",
-    );
+  // The host's webhook can take 30-120s on the FIRST push to a freshly linked site (cold start,
+  // the forge application's propagation, a build queue under load): a wide window avoids a false
+  // alarm, and even an unconfirmed link gets a real chance (it often works anyway).
+  const seconds = gitConnectOk ? 150 : 100;
+  let w;
+  try {
+    w = await st.module.waitFor(hostApp, { sha, environment: "production", timeoutSeconds: seconds });
+  } catch (e) {
+    warn(`The deployment of the push could not be followed (${said(e)}): Claude should check it in the final summary.`);
     return;
   }
-  const [, owner, repo] = m;
-
-  // Vercel's webhook → GitHub deployment registration can take 30-120s on the FIRST
-  // push to a freshly-linked project (cold start, GitHub App propagation, Vercel
-  // build queue under load). Earlier versions waited only 12s, then 30/90s, and still
-  // emitted false-positive warnings when the user re-ran the same check 1-2 minutes
-  // later (without changing anything) and it succeeded. Now: poll up to ~120s total -
-  // exit on the first success.
-  // Even when gitConnect() reported failure, the implicit auto-link often works anyway
-  // (connect can error for a cosmetic/API reason while the webhook is fine). So we no
-  // longer cut that branch down to a short net - we give it a real ~90s window before
-  // declaring the integration broken, which is what eliminated the observed false
-  // positive (webhook landed at ~30-120s, past the old 30s cutoff).
-  const MAX_ATTEMPTS = gitConnectOk ? 12 : 9;
-  const DELAY_MS = 10000;
-  // per_page=10 to be safe in case there are stale deployments ahead in the list.
-  const cmd = `gh api "repos/${owner}/${repo}/deployments?per_page=10" --jq "[.[] | .creator.login]"`;
-
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    log(`  attempt ${attempt}/${MAX_ATTEMPTS}: waiting ${DELAY_MS / 1000}s for vercel[bot]`);
-    await new Promise((r) => setTimeout(r, DELAY_MS));
-
-    const res = capture(cmd, PROJECT_DIR);
-    const creators = res.stdout?.trim() || "";
-
-    if (creators.includes("vercel[bot]")) {
-      ok(
-        `vercel[bot] picked up the push - GitHub↔Vercel auto-deploy is wired ` +
-          `(detected after ~${attempt * (DELAY_MS / 1000)}s)`,
-      );
-      // The webhook is proven working, so any earlier `vercel git connect`
-      // failure was cosmetic (API/CLI hiccup). Retract its warning so the
-      // handoff banner doesn't scare the user with a contradicted alarm.
-      if (unwarn("GH_VERCEL_CONNECT_FAILED") > 0) {
-        ok(
-          "Earlier `vercel git connect` warning retracted - auto-deploy is " +
-            "proven working, the connect error was cosmetic.",
-        );
-      }
-      return;
-    }
+  if (w.id) {
+    ok(`${st.displayName} picked up the push - every push deploys (deployment ${w.state})`);
+    if (w.state === "failed") warn(`The deployment of the push FAILED: ${w.logUrl ?? "see the host's dashboard"}`);
+    // The push is proven to deploy, so an earlier link failure was cosmetic: retract it so the
+    // handoff banner does not scare the user with a contradicted alarm.
+    if (unwarn("HOST_REPO_CONNECT_FAILED") > 0) ok("Earlier repository link warning retracted - pushes are proven to deploy.");
+    return;
   }
-
-  // No vercel[bot] in the last 10 deployments after ~90s.
   warn(
-    "GH_VERCEL_INTEGRATION_MISSING: a `git push` did not trigger a Vercel deployment " +
-      `within ~${(MAX_ATTEMPTS * DELAY_MS) / 1000}s (no vercel[bot] in the last 10 deployments on GitHub). ` +
-      "The first deploy via `vercel --prod` succeeded, but future pushes won't auto-deploy " +
-      "until the user installs Vercel's GitHub app from GitHub's own page, https://github.com/apps/vercel/installations/new (never vercel.com/integrations/github, which shows a third party's integration). " +
-      "Claude should walk the user through this in the bootstrap SKILL flow. " +
-      "Note: false positives are possible if the webhook is just slow - Claude's retry in Step 3 " +
-      "should poll for another ~90s before declaring the integration broken.",
+    `HOST_AUTODEPLOY_MISSING: a \`git push\` did not trigger a deployment at ${st.displayName} within ~${seconds}s. ` +
+      "The first deployment succeeded, but future pushes won't deploy until the user authorizes the host's " +
+      "application on the forge. Claude should walk the user through this in the bootstrap SKILL flow. " +
+      "False positives are possible if the webhook is just slow: Claude's retry in Step 3 waits again " +
+      "before declaring the integration broken.",
   );
 }
 
-// ─── Detect actual GitHub user + Vercel scope for the final summary ───
+// ─── The site's space for the final summary ─────────────────────────
 async function detectIdentities() {
-  const ghUser = capture("gh api user --jq .login", PROJECT_DIR).stdout?.trim() || "<your-gh-user>";
-  // The Vercel CLI doesn't expose teams as JSON, so we hit the REST API directly
-  // using the CLI's stored auth token (same approach as push-env-vars.mjs).
-  let vercelScope = "<your-vercel-scope>";
+  let space = "<your-space>";
+  let hostName = "the host";
   try {
-    const projectJson = JSON.parse(
-      readFileSync(join(PROJECT_DIR, ".vercel/project.json"), "utf8"),
-    );
-    const orgId = projectJson.orgId;
-    if (orgId?.startsWith("team_")) {
-      // Same token reader as every other script: the freshest auth file, the
-      // xdg.data folder of CLI v59 included. The first file found used to be
-      // the pre-v59 one, frozen with a dead token.
-      const token = loadAuthToken();
-      if (!token) throw new Error("Vercel auth file not found in any known location.");
-      const res = await fetch("https://api.vercel.com/v2/teams", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const t = (data.teams || []).find((x) => x.id === orgId);
-        if (t?.slug) vercelScope = t.slug;
-      }
-    } else {
-      const who = capture("vercel whoami", PROJECT_DIR).stdout?.trim();
-      if (who) vercelScope = who;
-    }
-  } catch {/* keep placeholder - the run still succeeded, only the URL hint is approximate */}
-  return { ghUser, vercelScope };
+    const st = await host();
+    hostName = st.displayName;
+    const s = await st.module.scope();
+    const c = s.candidates.find((x) => x.id === (hostApp?.scope ?? null));
+    if (c) space = c.name ?? c.slug ?? c.id ?? space;
+  } catch {/* keep the placeholder - the run still succeeded, only the hint is approximate */}
+  return { space, hostName };
 }
 
 // ─── MAIN ─────────────────────────────────────────────────────────────
@@ -1675,29 +1989,50 @@ await step("security", security);
 await step("seo", seo);
 await step("notFoundPage", notFoundPage);
 await step("claudeMdCore", claudeMdCore);
-await step("vercelConfig", vercelConfig);
+await step("hostRuntime", hostRuntime);
 await step("launchJsonConfig", launchJsonConfig);
 await step("privacyPolicy", privacyPolicy);
 await step("commit", commit);
-await step("ghRepo", ghRepo);
-await step("vercelLink", vercelLink);
-await step("gitConnect", gitConnect);
+await step("createRepo", createRepo);
+await step("createSite", createSite);
+await step("connectRepo", connectRepo);
 await step("pushEnvVars", pushEnvVars);
 await step("localBuild", localBuild);
-await step("deploy", deploy);
+await step("deploySite", deploySite);
 await step("smokeTest", smokeTest);
 await step("fixAppUrl", fixAppUrl);
 await step("verifyAutoDeploy", verifyAutoDeploy);
 
-const { ghUser, vercelScope } = await detectIdentities();
+const { space, hostName } = await detectIdentities();
+
+// A site that sleeps when nobody visits it (the default where the host bills running instances):
+// said, with what keeping it awake costs, so that nobody takes a slow first visit for a failure.
+async function sleepNote() {
+  try {
+    const st = await host();
+    if (typeof st.module.alwaysOn !== "function" || !hostApp) return "";
+    const s = (await st.module.limits()).sleep;
+    const a = await st.module.alwaysOn(hostApp);
+    if (!s || a.on) return "";
+    const wake = Number.isFinite(s.wakeSeconds) ? `about ${s.wakeSeconds} s` : "a few seconds";
+    return `\n   Asleep:   after ${s.afterMinutes} min without a visit (free within the host's monthly allowance), the next visitor waits ${wake} while it wakes;` +
+      `\n             one instance always on: host.mjs always-on --on (${a.cost ?? s.alwaysOnCost})`;
+  } catch {
+    return "";
+  }
+}
+const asleep = await sleepNote();
+// Said only when the clock was taken with the site: otherwise it is the one chosen elsewhere, or
+// today's, and there is nothing new to tell.
+const clockNote = clockTaken ? `\n   Clock:    ${clockTaken.displayName}, taken with the site (the same account as ${clockTaken.withSite}): scheduled tasks and backups run there` : "";
 
 console.log(`
 🎉 bootstrap-init complete.
 
    Project:  ${PROJECT_DIR}
-   GitHub:   https://github.com/${ghUser}/${name}
-   Vercel:   https://vercel.com/${vercelScope}/${name}
-   Live:     ${deployedUrl ?? `https://${name}.vercel.app (UNRESOLVED - deploy URL was not captured)`}
+   Code:     ${repository?.url ?? (noForge ? "this machine's git only (no forge connected: NO_FORGE above); each deployment keeps the archive of its commit at the host" : "(UNRESOLVED - the repository's address was not read)")}
+   Host:     ${hostName}, space ${space}, site ${name}
+   Live:     ${deployedUrl ?? "(UNRESOLVED - the site's address was not read)"}${asleep}${clockNote}
 
 Next: Claude takes over for the cahier-des-charges step, addon invocations
 (add-db to replace the DATABASE_URL placeholder, add-auth, add-email,

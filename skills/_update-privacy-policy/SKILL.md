@@ -1,9 +1,9 @@
 ---
 name: _update-privacy-policy
-description: Internal helper to add or remove subprocessors in the project's RGPD privacy policy registry idempotently. Delegates to the bundled scripts/update-privacy-policy.mjs. Triggered by every add-* skill that introduces a third-party data processor (add-db, add-auth, add-google-auth, add-github-auth, add-stripe, add-email, add-storage, add-analytics, add-agent, add-automation). Not meant to be invoked directly by users.
+description: Internal helper to add or remove subprocessors in the project's RGPD privacy policy registry idempotently. Delegates to the bundled scripts/update-privacy-policy.mjs. Triggered by every add-* skill that introduces a third-party data processor (add-db, add-auth, add-google-auth, add-github-auth, add-stripe, add-email, add-storage, add-analytics, _ensure-ai). Not meant to be invoked directly by users.
 user-invocable: false
 allowed-tools: Bash
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Update Privacy Policy - Internal helper
@@ -35,32 +35,31 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --add <key>
 Multiple keys can be added in one call:
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --add neon --add resend
+node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --add stripe --add google-analytics
 ```
 
 ## Known keys (catalog)
 
 | Key | Trigger skill | Notes |
 |---|---|---|
-| `vercel` | `/bootstrap` | Always present - added by bootstrap, never by add-* |
-| `neon` | `/add-db` | |
+| (the site's host) | `/bootstrap` | **Not a catalog key**: its entry is supplied by the host's module, worded for the region the site really runs in: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" subprocessor --apply` (the region the project's resource manifest recorded, or `--region <r>`; `--add` refuses it). Always present - added by bootstrap, never by add-* |
+| (the database provider) | `/add-db` | **Not a catalog key**: its entry is supplied by the project's database module, worded for where the database really lives: `node "${CLAUDE_SKILL_DIR}/../../scripts/db/db.mjs" subprocessor --residency <r> --apply` (`--add` refuses it) |
 | `stripe` | `/add-stripe` | |
 | `google-oauth` | `/add-google-auth` | |
 | `github-oauth` | `/add-github-auth` | |
-| `resend` | `/add-email` (Resend variant) | |
-| `brevo` | `/add-email` (Brevo variant) | EU-resident, lighter compliance |
-| `cloudflare-r2` | `/add-storage` | |
-| `vercel-analytics` | `/add-analytics` (no-cookie variant) | |
+| (the email sender) | `/add-email` | Not a `--add` key: the entry comes from the sender's module, written by `email.mjs subprocessor --provider <p> --apply` |
+| (the file storage's provider) | `/add-storage` | Not a `--add` key: the entry comes from the storage's module, worded for the residency its bucket was created in (`storage.mjs subprocessor --residency <r> --apply`); a catalog entry would replace it and lose that residency |
+| (the host's own audience measurement) | `/add-analytics` (no-cookie variant) | A catalog key named after the host: `--catalog` lists it |
 | `google-analytics` | `/add-analytics` (cookie variant) | Marks `requiresConsent: true` |
-| `openrouter` | `_ensure-ai`, and therefore every skill that adds intelligence (`add-ai`, `_create-workflow`, `_create-agent`) | Added by `_ensure-ai` itself; the calling skill has nothing to do |
+| `openrouter` | `_ensure-ai`, and therefore every skill that adds intelligence (`add-ai`) | Added by `_ensure-ai` itself; the calling skill has nothing to do |
+| (the AI provider of another stack) | `_ensure-ai` | **Not a catalog key**: its entry is supplied by the AI module, worded by it: `node "${CLAUDE_SKILL_DIR}/../../scripts/ai/ai.mjs" subprocessor --apply` (`--add` refuses it). `/rgpd-audit` prints that command ready-made in `moduleSupplied` |
 | `anthropic` | a project that deliberately calls Anthropic directly | |
-| `render` | `/add-automation` (Render variant), `_create-agent` | Free web service or paid worker, same legal entity either way |
 | `openfreemap` | `/add-map` | The visitor's own browser fetches the tiles, so a third party gets their IP on every page carrying a map |
-| `cloudflare` | `/new-email-address`, and `/rgpd-audit` asks for it | Email relay: the messages sent to the domain's addresses pass through it. **Distinct from `cloudflare-r2`**: same company, different processing. Flagged `manuallyDeclared` |
+| (the zone host, while it routes the domain's mail) | `/new-email-address`, and `/rgpd-audit` sees it | **Not a catalog key**: its entry is supplied by the zone host's module, and written only while its routing carries the domain's mail (decision C20): `node "${CLAUDE_SKILL_DIR}/../../scripts/dns/dns.mjs" subprocessor --apply --domain <d>` (`--add` refuses it). The messages sent to the domain's addresses pass through it. Distinct from the file storage's entry, even at the same company: a different processing. Flagged `manuallyDeclared` |
 | `web-push` | `/add-push-notification` | The browser vendor's push service carries the payload. Encrypted (VAPID), so it cannot read it |
 | `sentry` | none: `/rgpd-audit` finds it | Error monitoring, when a project adds it on its own. Its DPA applies only once accepted in the Sentry organisation's settings (Legal & Compliance), and its storage region is final once the organisation exists (the EU one has to be picked at creation): tell the person |
 | `upstash` | none: `/rgpd-audit` finds it | Serverless Redis (rate limiting, cache), often installed from the host's marketplace |
-| `vercel-speed-insights` | none: `/rgpd-audit` finds it | Performance measured in the visitors' browsers |
+| (the host's own performance measurement) | none: `/rgpd-audit` finds it | Performance measured in the visitors' browsers. A catalog key named after the host: `--catalog` lists it |
 
 A service outside this table is documented for one project with `--entry <file.json>`: a full entry, researched from the provider's official pages and validated by the person (`/rgpd-audit`, Step 4b).
 
@@ -91,7 +90,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --catalog
 node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --list
 
 # Remove a subprocessor (e.g., when a service is retired from the project)
-node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --remove brevo
+node "${CLAUDE_SKILL_DIR}/../../scripts/update-privacy-policy.mjs" --remove google-analytics
 ```
 
 Removals are typically triggered by `/clean` or by manual cleanup, not by add-* skills.

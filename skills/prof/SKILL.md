@@ -1,7 +1,7 @@
 ---
 name: prof
 description: "Explains how Hypervibe works in simple, non-technical terms. Use when the user wants to understand the system, the stack, or how things work under the hood."
-compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (vercel, gh)."
+compatibility: "Agent Skills standard (Claude Code or Codex). Requires Node.js; most workflows also use pnpm, git, and project CLIs (the forge's and the hosting provider's)."
 ---
 
 # Prof - Understanding Hypervibe
@@ -22,6 +22,11 @@ You are a patient, enthusiastic teacher. Your role is to explain to a non-techni
 - If the user asks a question, answer it before continuing
 
 ---
+
+## Rules of use
+
+- **The source of truth.** For each piece of data, say which tool holds the reference and read it there, never in a copy and never from memory. When that tool cannot be reached, say so and stop instead of answering from elsewhere.
+- **A result with its proof.** Announce a result with what proves it: where it was read, when, and the figure or the line itself. Never say that something is done or checked without it.
 
 ## Initial presentation
 
@@ -45,6 +50,10 @@ Start by displaying this message:
 > You can ask me for a topic by its number, or ask me any question at all. Shall we get started?
 
 Wait for the user's reply, then explain the requested topic using the content below. If the user says "everything" or "start from the beginning", go through them in order.
+
+Wherever a topic below says `<displayName>` and `<default residency>`, say who keeps the database and where it lives by default: `node "${CLAUDE_SKILL_DIR}/../../scripts/db/db.mjs" residencies` returns the provider's `displayName` and its residencies, keep the `label` of the one marked `default`. If the command cannot run, say "your database provider" and "the European Union".
+
+Wherever a topic below says `<host>` and `<host region>`, say who hosts the site and where its functions run by default: `node "${CLAUDE_SKILL_DIR}/../../scripts/host/host.mjs" regions` returns the host's `displayName` and its regions, keep the `label` of the one marked `default`. If the command cannot run, say "your hosting provider" and "the European Union".
 
 ---
 
@@ -73,22 +82,21 @@ Wait for the user's reply, then explain the requested topic using the content be
 > - **Tailwind CSS** - The decorator. This is what makes your app look good: colors, spacing, fonts, layout.
 > - **shadcn/ui** - Prefabricated components (buttons, forms, menus, cards...) like IKEA furniture: beautiful, functional, ready to use.
 > - **tRPC** - The internal communication system. This is what lets the frontend (what the user sees) talk to the backend (the invisible logic).
-> - **GitHub** - The vault for your code. Everything is saved there, with a complete history. You can always go back.
-> - **Vercel** - The host. It's the company that puts your app online and makes it accessible to the whole world. Every time you update your code, Vercel updates your app automatically.
-> - **Bitwarden (the key vault)** - Where your access keys to services (Cloudflare, database, email...) are stored **encrypted**, never in plain text on your computer. You type a single master password, the vault stays open twelve hours and then locks itself again, and in between Claude fetches the right keys on its own whenever it needs them. `/start` sets it up for you at the very beginning (free account). This is what lets you never have to handle or copy your keys by hand.
+> - **The forge** - The vault for your code. Everything is saved there, with a complete history. You can always go back.
+> - **<host>** - The host. It's the company that puts your app online and makes it accessible to the whole world. Every time you update your code, it updates your app automatically.
+> - **The key vault** - Where your access keys to services (domains, database, email...) are stored **encrypted**, never in plain text on your computer. You type a single master password when the vault is closed (the default vault then stays open twelve hours, and locks itself again), and in between Claude fetches the right keys on its own whenever it needs them. `/start-hypervibe-code` sets it up for you at the very beginning (free account). This is what lets you never have to handle or copy your keys by hand.
 >
-> 💡 **European hosting by default**: Hypervibe configures your app so that its functions run in **Frankfurt** (region `fra1` at Vercel) and your database in the same datacenter (`aws-eu-central-1` at Neon). Ultra-low latency between the code and the DB, and your data stays in Europe - better for GDPR.
+> 💡 **European hosting by default**: Hypervibe configures your app so that its functions run in **<host region>**, at <host>, and your database close by, in <default residency>, at <displayName>. Low latency between the code and the DB, and your data stays in Europe - better for GDPR.
 >
 > And the optional building blocks (the add-ons):
 >
-> - **Neon** - The database. Where your app stores its information (users, orders, messages...). Like a giant filing cabinet. Hosted in Frankfurt.
+> - **<displayName>** - The database. Where your app stores its information (users, orders, messages...). Like a giant filing cabinet. Hosted in <default residency>.
 > - **NextAuth** - The bouncer. It manages who is allowed in: login, signup, protected areas.
-> - **Resend** - The mail carrier. It sends emails from your app (confirmations, notifications, contact forms).
+> - **The email service** - The mail carrier. It sends emails from your app (confirmations, notifications, contact forms).
 > - **Stripe** - The cash register. To accept payments online.
-> - **Cloudflare R2** - The storage unit. To store files, images, and documents uploaded by your users.
+> - **The file storage** - The storage unit. To store files, images, and documents uploaded by your users.
 > - **Google Analytics** - The visitor counter. To know how many people visit your site and what they do there (with a GDPR cookie banner).
-> - **OpenRouter** - The door to the AI models. Whenever your app needs to understand, classify or write something (an intelligent chain, an autonomous agent, a chat assistant), the call goes through OpenRouter, which routes it to the model of your choice. Changing model is one line to edit, and the key carries a spending cap held by them.
-> - **Render** - The background engine. To host AI agents and automations that run continuously, outside the classic lifecycle of a web page.
+> - **OpenRouter** - The door to the AI models. Whenever your app needs to understand, classify or write something (a chat assistant, a document to sort, a chain of steps), the call goes through OpenRouter, which routes it to the model of your choice. Changing model is one line to edit, and the key carries a spending cap held by them.
 > - **MapLibre + OpenFreeMap** - The cartographer. Displays interactive maps (a single point, multiple branches, a map-first app) with European OpenStreetMap data. Free, no API key, no cookies - no Google Maps.
 
 ---
@@ -101,13 +109,13 @@ Wait for the user's reply, then explain the requested topic using the content be
 > 2. **I automatically work out what you need** - database, authentication, payments, etc. You don't need to choose the technologies yourself: you describe what you want, I propose a plan, you validate it.
 > 3. **I create the skeleton of the app** - the basic structure with all the technical building blocks
 > 4. **I configure the basic SEO** - the metadata, the sitemap, the robots.txt so that Google can find your site
-> 5. **I create a GitHub repository** - your code is saved online, safely
-> 6. **I deploy to Vercel** - your app is immediately accessible on the internet with a URL
+> 5. **I create your code's repository** - your code is saved online, safely
+> 6. **I deploy to <host>** - your app is immediately accessible on the internet with a URL
 > 7. **I enable the requested add-ons** - database, authentication, emails, etc.
-> 8. **I build what we defined together**: the core of your app (one or two screens) if you chose it, or everything the full spec describes
+> 8. **If you provided a specification**, I build the pages and features described in it
 > 9. **I create a CLAUDE.md file** - it's my "memory" of the project. Each time you talk to me about this project, I re-read it to remind myself how everything works
 > 10. **I create the legal pages** - legal notices and a **data-driven privacy policy**: it is fed by a central registry (`src/lib/subprocessors.json`) that updates automatically each time a service is added via the `/add-*` skills. You will no longer have to wonder "is Stripe in my policy?" - the answer will be yes as soon as you run `/add-stripe`.
-> 11. **I configure everything for Europe**: your app runs in Frankfurt (region `fra1` at Vercel) and your database in Frankfurt as well (region `aws-eu-central-1` at Neon). Low latency and GDPR compliance on the data residency side.
+> 11. **I configure everything for Europe**: your app runs in <host region>, at <host>, and your database in <default residency>, at <displayName>. Low latency and GDPR compliance on the data residency side.
 >
 > The whole thing takes between 5 and 30 minutes depending on the complexity. At the end, you have a working app online.
 
@@ -119,7 +127,7 @@ Wait for the user's reply, then explain the requested topic using the content be
 >
 > **To get started and learn**
 >
-> - **/start** - The very first skill to run after installing the plugin. It checks that everything is properly installed on your computer (accounts, tools, access) and introduces you to the available commands.
+> - **/start-hypervibe-code** - The very first skill to run after installing the plugin. It checks that everything is properly installed on your computer (accounts, tools, access) and introduces you to the available commands.
 > - **/prof** - That's me! To understand how the plugin works, the stack, or any concept that seems obscure to you.
 >
 > **To evolve your project**
@@ -137,11 +145,11 @@ Wait for the user's reply, then explain the requested topic using the content be
 >
 > - **/security** - Security audit across 11 categories (exposed secrets, unprotected pages, headers, dependencies, GDPR...). I fix what I find. Note: it catches common errors, but it does not replace a professional audit if your app handles sensitive data.
 > - **/rgpd-audit** - A GDPR compliance audit specifically: I detect every third-party service your app actually uses, I compare it with your privacy policy, and I propose the fixes (add/remove subprocessors, generate or refresh the page if needed).
-> - **/rotate-secret** - Renew a secret key (Stripe, Brevo, Google, etc.) everywhere it is used. Useful in case of a leak, after a collaborator leaves, or for a periodic rotation.
+> - **/rotate-secret** - Renew a secret key (Stripe, the email sender, Google, etc.) everywhere it is used. Useful in case of a leak, after a collaborator leaves, or for a periodic rotation.
 >
 > **To track your limits**
 >
-> - **/quotas** - Displays your current usage against the free limits of each service (Neon, Cloudflare, Brevo, Resend, Vercel) with a verdict per gauge to anticipate going over.
+> - **/quotas** - Displays your current usage against the free limits of each service (the database, the file storage, the clock of the scheduled tasks, the email service, <host>) with a verdict per gauge to anticipate going over.
 >
 > 💡 **Reflex**: the first time you use a skill, run `/prof` beforehand to ask me to explain what it does. You'll understand the result better.
 
@@ -153,18 +161,18 @@ Wait for the user's reply, then explain the requested topic using the content be
 >
 > **Data and user accounts**
 >
-> - **/add-db** - Adds a database (Neon PostgreSQL + Drizzle ORM). Essential if your app stores information. Also automatically enables full backups every 2 weeks, with nothing to configure.
+> - **/add-db** - Adds a database (PostgreSQL at <displayName> + Drizzle ORM). Essential if your app stores information. Also automatically enables full backups every 2 weeks, with nothing to configure.
 > - **/add-auth** - Adds login and signup. Two modes to choose from: either a simple admin password for a private dashboard, or a complete system with user accounts (signup, forgot password, account page, etc.).
 > - **/add-google-auth** - Enables login via Google (plugs into `/add-auth`).
 > - **/add-github-auth** - Enables login via GitHub (plugs into `/add-auth`).
 >
 > **Communication and content**
 >
-> - **/add-email** - Adds email sending via Resend. For contact forms, confirmations, transactional newsletters.
-> - **/add-domain** - To connect a custom domain name (`mysite.com` instead of `mysite.vercel.app`). I guide you step by step depending on your registrar (Cloudflare, OVH, Hostinger, Namecheap, GoDaddy).
-> - **/new-email-address** - Creates a new email address (e.g. `contact@mysite.com`) that forwards to your real inbox (Gmail, Outlook). Uses Cloudflare Email Routing - free.
+> - **/add-email** - Adds email sending through your email service. For contact forms, confirmations, transactional newsletters.
+> - **/add-domain** - To connect a custom domain name (`mysite.com` instead of the address your host gave by default). I guide you step by step depending on your registrar: the harness drives a dozen of them through their API, and guides the others by hand.
+> - **/new-email-address** - Creates a new email address (e.g. `contact@mysite.com`) that forwards to your real inbox (Gmail, Outlook). Uses the address routing of your zone host - free with the default one.
 > - **/add-i18n** - Makes your app multilingual. French, English, and as many languages as you want.
-> - **/add-storage** - Adds file storage (images, PDFs, videos) via Cloudflare R2. The free plan is very generous.
+> - **/add-storage** - Adds file storage (images, PDFs, videos). The default provider's free plan is very generous.
 > - **/add-dark-mode** - Enables a dark mode (light / dark / system) on your site, with a ready-to-use selector.
 >
 > **Measurement and payment**
@@ -172,12 +180,13 @@ Wait for the user's reply, then explain the requested topic using the content be
 > - **/add-analytics** - Adds Google Analytics to track your traffic, with a GDPR-compliant cookie banner.
 > - **/add-stripe** - Adds payments via Stripe Checkout. To sell products, subscriptions, or accept donations.
 >
-> **Automation and AI agents**
+> **Automation and AI**
 >
+> - **/add-ai** - Puts AI inside your app: an assistant that answers, content sorted or written, or a few steps that follow one another when something happens. You approve a budget before any code, and the key carries a spending cap.
 > - **/add-cron** - To run code at a fixed time, with no human intervention: sending a daily newsletter, nightly cleanup, periodic synchronization.
-> - **/add-automation** - For heavier or continuous background tasks. Depending on your need, I choose between a Cloudflare Worker (fast, event-driven) or a Render Background Worker (long-running, persistent state). If you actually describe an AI agent, I build that instead: its own server, its own capped budget.
-> - **Autonomous agents** (through `/add-automation`) - The agent runs on Render, calls its model through OpenRouter with a key capped for it alone, with its own tools (read a website, send an email, read your DB), an optional memory (semantic search via Cloudflare Workers AI), a budget circuit breaker ($5/day, $50/month by default - it auto-pauses if you exceed it), and complete persistence of every execution.
-> - **/add-agent-dashboard** - A monitoring dashboard for your agents in `/admin/agents`: cost, executions, turn-by-turn detail of every agent decision, "run now" button.
+> - **/add-routine** - A recurring mission for you, done by your own AI: a morning brief, a Friday analysis.
+> - **/add-automation** - Not sure which one you need? Describe what should happen on its own, I pick the right shape.
+> - **/add-module** - Plugs in a service I do not know yet (another email sender, another host): I write what it takes, and nothing runs without your approval. Experimental.
 >
 > **Visual**
 >
@@ -186,9 +195,9 @@ Wait for the user's reply, then explain the requested topic using the content be
 >
 > **Collaboration**
 >
-> - **/add-collab** - To add GitHub collaborators who can deploy, without you paying for a Vercel seat per person (via GitHub Actions).
+> - **/add-collab** - To add collaborators who can deploy by pushing to the repository, without you paying for a seat per person at <host>.
 > - **/add-google-auth** and **/add-github-auth** - To add login via Google or GitHub to your existing authentication system.
-> - **/new-email-address** - To create a receiving address (`contact@mysite.com`) forwarded to your real inbox (Gmail, Outlook...) via Cloudflare Email Routing.
+> - **/new-email-address** - To create a receiving address (`contact@mysite.com`) forwarded to your real inbox (Gmail, Outlook...) by your zone host's address routing.
 >
 > During the `/bootstrap`, I propose the add-ons suited to your project. But nothing is set in stone: you can enable others later, or remove some.
 
@@ -201,9 +210,9 @@ Wait for the user's reply, then explain the requested topic using the content be
 > Your app exists in two places at the same time:
 >
 > - **Locally** (on your computer) - This is your workshop. You test, you modify, no one else sees it. You access it with `pnpm dev` and the address `localhost:3000`.
-> - **In production** (on Vercel) - This is the storefront. Everyone can access it. The address looks like `my-project.vercel.app` (or your own domain name).
+> - **In production** (at <host>) - This is the storefront. Everyone can access it. Its address is the one your host gave it (or your own domain name).
 >
-> The normal flow: you work locally → you test → when it's good, you simply tell me "deploy" → Vercel detects the change and updates the app online automatically. It's magic and it takes about 1 minute.
+> The normal flow: you work locally → you test → when it's good, you simply tell me "deploy" → <host> detects the change and updates the app online automatically. It's magic and it takes about 1 minute.
 >
 > Important: I never deploy without you explicitly asking me to. I work locally, and you're the one who decides when to put things online.
 

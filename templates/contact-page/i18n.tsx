@@ -12,6 +12,7 @@ import { Textarea } from "~/components/ui/textarea";
 import { Button } from "~/components/ui/button";
 import { Label } from "~/components/ui/label";
 import { Alert, AlertDescription } from "~/components/ui/alert";
+import { HumanCheck } from "~/components/human-check";
 
 export default function ContactPage() {
   const t = useTranslations("contact");
@@ -25,6 +26,9 @@ export default function ContactPage() {
 
   const [state, setState] = useState<"idle" | "success" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string>("");
+  // The anti-robot check's token (none on a stack without a check): redeemed once, renewed after each post.
+  const [humanToken, setHumanToken] = useState<string>("");
+  const [checkRound, setCheckRound] = useState(0);
   const form = useForm<FormData>({
     resolver: zodResolver(schema),
     defaultValues: { name: "", email: "", message: "", website: "" },
@@ -33,11 +37,17 @@ export default function ContactPage() {
     onSuccess: () => {
       setState("success");
       form.reset();
+      setCheckRound((n) => n + 1);
     },
     onError: (err) => {
       setState("error");
+      setCheckRound((n) => n + 1);
       setErrorMsg(
-        err.data?.code === "TOO_MANY_REQUESTS" ? t("errors.rateLimit") : t("errors.generic"),
+        err.data?.code === "TOO_MANY_REQUESTS"
+          ? t("errors.rateLimit")
+          : err.data?.code === "FORBIDDEN"
+            ? t("errors.humanCheck")
+            : t("errors.generic"),
       );
     },
   });
@@ -59,7 +69,7 @@ export default function ContactPage() {
               <AlertDescription>{errorMsg}</AlertDescription>
             </Alert>
           )}
-          <form onSubmit={form.handleSubmit((data) => mutation.mutate(data))} className="space-y-4">
+          <form onSubmit={form.handleSubmit((data) => mutation.mutate({ ...data, humanToken }))} className="space-y-4">
             <div>
               <Label htmlFor="name">{t("name")}</Label>
               <Input id="name" {...form.register("name")} />
@@ -92,6 +102,7 @@ export default function ContactPage() {
                 {...form.register("website")}
               />
             </div>
+            <HumanCheck onToken={setHumanToken} resetKey={checkRound} />
             <Button type="submit" disabled={mutation.isPending} className="cursor-pointer">
               {mutation.isPending ? t("sending") : t("submit")}
             </Button>
