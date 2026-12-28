@@ -183,6 +183,8 @@ const served = (computerDir) => {
   return { manifest: { version: OLD, sha256: createHash("sha256").update(content).digest("hex"), signature: copy.sign(at) }, bytes: content };
 };
 const APP = ["AppData", "Local", "Claude-Data", "claude_x", "rpm", "a859f234", "c851960e", "plugin_01UVkjmZuD76Yg1jejTikWSY"];
+// The same archive on a Mac: the registry comes after the account and the organisation.
+const APP_MAC = ["Library", "Application Support", "Claude", "local-agent-mode-sessions", "a859f234", "c851960e", "rpm", "plugin_01UVkjmZuD76Yg1jejTikWSY"];
 
 try {
   console.log("── Le crochet ──");
@@ -221,6 +223,17 @@ try {
   check("le lendemain, il regarde de nouveau et ne trouve rien", await until(() => Date.parse(pc.state().lastOkAt) > Date.now() - 60_000), JSON.stringify(pc.state()));
   r = await pc.run(["start"]);
   check("... et n'en dit rien", r.out === "" && pc.version() === NEW, r.out);
+
+  console.log("\n── Là où l'app range l'archive sur un Mac ──");
+  pc = computer(APP_MAC);
+  r = await pc.run(["state"]);
+  check("reconnue, et la question peut être posée", r.json?.place === "upload" && r.json.canInstall === true, r.out);
+  await pc.run(["set", "on"]);
+  Object.assign(site, served(pc.dir));
+  await pc.run(["run"]);
+  Object.assign(site, { manifest: good, bytes });
+  r = await pc.run(["run"]);
+  check("avec le oui de la personne, la nouvelle version s'installe d'elle-même", r.json?.installed === NEW && pc.version() === NEW, r.out + r.err);
 
   console.log("\n── Un autre programme tient le dossier du plugin (un antivirus, l'indexation) ──");
   for (const [combien, ms, pris] of [["deux secondes", 2000, true], ["trop longtemps", 60_000, false]]) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.1 (2026-12-28)
+
+### Corrections
+
+- **Les mises à jour automatiques fonctionnent aussi sur Mac** : sur un Mac, le plugin ajouté par fichier dans l'app Claude n'était pas reconnu. Une nouvelle version était annoncée sans jamais s'installer, même avec votre accord. Si vous êtes sur Mac, installez cette version avec `/update-hypervibe-code` : les suivantes pourront ensuite s'installer toutes seules, si vous le voulez.
+
 ## 4.0.0 (2026-12-26)
 
 ### Nouveautés

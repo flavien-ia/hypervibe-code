@@ -1,7 +1,7 @@
 {
   "name": "hypervibe-code",
   "description": "Bootstrap a full-stack T3 project (Next.js + tRPC + Drizzle + Tailwind + shadcn/ui) with modular addons for database, auth, payments, email, storage, i18n, analytics, domain, and SEO. Two stacks to choose from: Vercel with GitHub integration, or a European one hosted by Scaleway.",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "author": {
     "name": "Flavien Chervet"
   },
